@@ -1,0 +1,1637 @@
+/* 見た目ラウンド（2026-11-27、subtask 1657）：数字専用フォント Inter。
+   読み込みに失敗してもシステムフォントへ落ちる指定にする（Z-8）。
+   @import は Tailwind import より前に置く必要がある。 */
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400..900&display=swap');
+@import "tailwindcss";
+@import "tailwindcss-safe-area";
+
+@theme {
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 14px;
+  --text-sm--line-height: 20px;
+  --text-base: 16px;
+  --text-base--line-height: 24px;
+  --text-lg: 18px;
+  --text-lg--line-height: 28px;
+  --text-xl: 20px;
+  --text-xl--line-height: 28px;
+  --text-2xl: 24px;
+  --text-2xl--line-height: 32px;
+  --text-3xl: 30px;
+  --text-3xl--line-height: 36px;
+  --text-4xl: 36px;
+  --text-4xl--line-height: 40px;
+  --text-5xl: 48px;
+  --text-5xl--line-height: 52px;
+}
+
+:root {
+  color-scheme: light dark;
+  /* INBOX パレットの最終調整（2026-11-27、ステージ7・確定事項6）：
+     ライト側の基底色を INBOX のウォームグレー基調へ寄せる
+     （--bg #f8f7f4／--text #262624／--dim #6f6d68／
+     --border #e5e2dc／--surface #ffffff）。 */
+  --bg: #f8f7f4;
+  --surface: #ffffff;
+  /* 面のバリエーション（統一トークンセットの追加分、段1）：
+     --surface-alt は背景の濃い側、--surface-raised はシート等の
+     浮く面。値の正は仕様 §4.3（ダーク側）。 */
+  --surface-alt: #f4f1ec;
+  --surface-raised: #ffffff;
+  --text: #262624;
+  --dim: #6f6d68;
+  --border: #e5e2dc;
+  /* Z-13（2026-11-27、見た目ラウンド）：アクセントは現行ティール
+     #0f766e を固定せず、ウォーム基調＋状態色体系に馴染む深い藍紫へ
+     差し替える（本人の委任「なんか合う色で」）。状態色の意味
+     （対応待ち＝暖色／結果待ち＝紫灰／作業中＝緑系）は壊さない。 */
+  --accent: #5046c8;
+  --radius: 12px;
+  --space-surface: var(--surface);
+  --space-surface-alt: var(--surface);
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
+  /* Status / priority / action text colors (badges are gone; meaning is
+     carried by colored text + dots, tuned per color scheme).
+     作業中の色は旧世代の青を廃し、稼働中の緑系
+     （--working、下の見た目ラウンド由来の定義）へ一本化した
+     （見た目ラウンド第2段・段1、仕様 §4.2 の回収）。 */
+  /* 【段3fix1、中8】要約帯の確認依頼セルの待ち時間（この色×
+     --waiting 12% の面）で約4.4:1 と 4.5 を割っていたため、
+     --waiting-deep と同値まで濃くした（白地で約6.0:1、面の上で
+     約5.1:1。実測は実施記録）。 */
+  --waiting-text: #b23a00;
+  /* 結果待ちの文字色（段2で統一）：旧世代の茶（#854d0e）を廃し、
+     統一セットの結果待ち文字色（--result-text）へ一致させた。
+     ダーク側は段1で既に --result-text と同値。 */
+  --result-label: #55586e;
+  /* 完了の灰色化（見た目ラウンド第2段・段3、仕様 §6／くろにゃん
+     指定）：段1で見送った分を段3で実施する。完了は緑ではなく灰で
+     表し、チップは塗らず輪郭だけにする（--done-chip-bg は透明、
+     --done-text が輪郭と文字の色）。値は暖灰（--sub と同値）。 */
+  --done: #6e6a61;
+  /* 「進行中」ラベル専用色（段1レビュー指摘3、2026-11-27）：
+     「進行中」は開始日時ベースで中断中にも出るため、実稼働の緑
+     （--working）とは分け、開始済みを示す青にする。値は段1で
+     参照寄せする前の --status-active の実効値。ヒーローカード
+     （.vis-hero-card）では上書きしない（進捗バー用の --working
+     上書きに巻き込まれないため）。 */
+  --started: #1d4ed8;
+  /* タイムラインのバー・凡例・状態ドットの色。【subtask 1847、
+     2026-11-29 本人指摘「色わかりづら」で再配色】段2〜段6-2 の
+     「灰系へ寄せる」配色では、キュー内（暖灰）と完了（暖灰を
+     薄めた実効色）、結果待ち（紫灰）が近づきすぎて判別できな
+     かったため、状態ごとに色相を離す：キュー内＝青、対応待ち
+     ＝橙（従来どおり暖色の約束を維持）、結果待ち＝紫（彩度を
+     上げて灰と区別）、完了＝灰（唯一の無彩色として残し、不透
+     明度で薄める従来の扱いも維持）。他の画面の色の約束（作業
+     中＝緑、確認依頼まわりの暖色）とは衝突しない。4色の実効色
+     同士の色差（CIE Lab ΔE）は両テーマとも最小でも 24 以上を
+     実測で確保した（検証は sub1847TimelineColors.test.ts）。
+     バーの塗りはこの変数だけを使う。 */
+  --bar-queue: #2f6db3;
+  --bar-waiting: #e8480a;
+  --bar-result: #6d4fc2;
+  --bar-done: #6e6a61;
+  /* 完了バーの不透明度（段3fix2、中9）：ライトは従来どおり 0.55。
+     ダークは --bar-done を濃くした分だけ合成コントラストが落ちた
+     ため、テーマ側で引き上げて視認性を戻す。 */
+  --bar-done-opacity: 0.55;
+  /* 推定超過（実働が推定の1.5倍超〜2倍以下）の警告色（段1
+     レビュー指摘1）：以前は --bar-result を流用していたため、
+     段1で結果待ちを紫灰へ直すと警告まで同色になった。専用化し、
+     値は流用時代の実効値（黄。2倍超は --prio-high の赤）。 */
+  --bar-over: #eab308;
+  /* 検証グラフ専用の色（段1レビュー指摘2）：段1の参照寄せで
+     状態色トークンへ巻き込まれて先行して変わったため分離した。
+     --graph-short＝「実績が短め」バー（旧 --status-active）、
+     --graph-wait＝「待ち中央値」バー（旧 --status-waiting）。
+     【段6-2、仕様 §9.6、subtask 1804】再配色を実施：状態色と
+     同じ色相（青・橙）の流用をやめ、グラフ類の濃淡へ寄せた。
+     区別は各バーのラベル（行見出し・左ラベル）が担う。
+     【subtask 1847、2026-11-29】--graph-short は鋼色（青灰に
+     青みを足した色）、--graph-wait は黄土色へ離した。どちらも
+     検証タブ内だけで使い、状態色の約束とは衝突しない。 */
+  --graph-short: #527a8c;
+  --graph-wait: #a08b62;
+  /* 検証グラフの経路色。【段6-2、仕様 §9.6】経路（直接／サブ
+     エージェント／ブラウザ／ぴーたん）を色相で分けるのをやめ、
+     濃淡4段＋ラベル併記へ統一した。【subtask 1847、2026-11-29
+     本人指摘「色わかりづら」で再々配色】灰の濃淡4段は隣同士が
+     近く判別しづらかったため、彩度を抑えた色相の違い＋明度の
+     差で分ける配色へ変えた（割当は ROUTE_ORDER 順：藍→紫→
+     黄土→桃灰）。ラベル併記は従来どおり維持する。セグメント
+     同士の色差（CIE Lab ΔE）は両テーマとも最小 22 以上、割合
+     文字（--graph-N-fg）とのコントラストは全セグメントで
+     4.5:1 以上を実測で確保した（検証は
+     sub1847TimelineColors.test.ts）。
+     --graph-N-fg は積み上げ帯のセグメント上の割合文字色。 */
+  --graph-1: #405a8c;
+  --graph-2: #7c5cbf;
+  --graph-3: #b3813a;
+  --graph-4: #c98a9b;
+  --graph-1-fg: #ffffff;
+  --graph-2-fg: #ffffff;
+  --graph-3-fg: #26241f;
+  --graph-4-fg: #26241f;
+  --prio-high: #dc2626;
+  --prio-mid: #b45309;
+  --action: #6d28d9;
+  /* 「次」行専用色（ラベル・本文とも）。本文色でも作業中の
+     アクセント色でもない薄紫。ライト側は白地で読める濃さにする。 */
+  --next: #7c5cd6;
+
+  /* INBOX の余白・角丸・タップ領域（確定事項7）。色は統一トークン
+     セット（下記）へ一本化したため、ここには色以外の値だけを置く
+     （見た目ラウンド第2段・段1、2026-11-27）。 */
+  --inbox-space-page: 20px;
+  --inbox-space-card: 16px;
+  --inbox-space-section: 24px;
+  --inbox-radius: 12px;
+  --inbox-tap: 44px;
+  /* 文字サイズ（確定事項7）。数字は等幅で表示する。 */
+  --inbox-title: 24px;
+  --inbox-heading: 18px;
+  --inbox-item: 16px;
+  --inbox-body: 15px;
+  --inbox-caption: 13px;
+  /* 面の角丸（段7-B-1、仕様 §10.14 の 7B-2、差分 S-2）：面の格で
+     3段に分ける。大＝ヒーロー級の主面（確認依頼カード。モックの
+     .ask の 26px）、中＝シート・カード一般（モックのシート／
+     ライブ面の 22px。subtask 1788 の MotionSites カード縁レシピの
+     22px とも一致する）、小＝内側の面・小カード（モックの
+     その他の予定タイル等の 16px）。面の外殻はこの3値のどれかを
+     使う。 */
+  --radius-lg: 26px;
+  --radius-md: 22px;
+  --radius-sm: 16px;
+  /* ファイル行の色（段7-B-2、仕様 §10.14 の 7B-3、差分 W-4／D-4）：
+     モックのファイル行は「沈んだ面＋ファイル種アイコン＋名前＋
+     サイズ」。沈み面は置き場所の面より一段深い色にし、内側の影
+     （inset）で沈みを付ける。--file-fold-bg はアイコン右上の
+     折り目の裏側に見える色で、行の地（--file-row-bg）と同値に
+     して「角が折れて下の面が見える」形にする。ヒーロー上と
+     ダークの値は、それぞれ .vis-hero-card とダーク側 :root で
+     上書きする。 */
+  --file-row-bg: #ece4d7;
+  --file-row-inset: rgba(101, 78, 40, 0.18);
+  --file-icon-bg: #14151a;
+  --file-icon-fg: #ffffff;
+  --file-fold: #555966;
+  --file-fold-bg: #ece4d7;
+  /* ヒーロー級の大きな文字（段7-B-1、仕様 §10.14 の 7B-1）：
+     通常の見出し階梯（--inbox-title 等）とは別の例外トークン
+     として名前を付けて管理する。値はモック実測（差分リスト §2）。
+     --hero-band-num は要約帯の数字の clamp 上限と同値（帯の
+     clamp は桁数連動の計算が要るため JS 側の定数が正で、
+     この変数は名前の置き場。Home.tsx の BAND_NUMBER_SIZES）。
+     --hero-detail-title／--hero-detail-rank は、詳細ヘッダーの
+     作り直し（subtask 1834、統合案イ）で値を見直した：タイトル
+     26px／順位 56px。App.tsx／QueueRow.tsx 側は従来どおりリテラル
+     で持ち、この変数は名前と値の置き場（段7-B-1 の運用を維持）。 */
+  --hero-band-num: 68px;
+  --hero-ask-title: 25px;
+  --hero-detail-title: 26px;
+  --hero-detail-rank: 56px;
+  /* 本文フォント（段6-4、仕様 §9.8、subtask 1802）：Inter を基本に、
+     日本語グリフは端末の日本語フォントへフォールバックする。
+     並びはモック（くろにゃん）の "Inter","Noto Sans CJK JP" を土台に、
+     iOS（ヒラギノ）／Windows（游ゴシック）の日本語フォントを間に
+     挟んだもの。数字・英字は Inter の字形で揃う。
+     数字・英字フォントの採否（subtask 1787 の検討、§10.1）：
+     Plus Jakarta Sans は採用しない。モックが Inter／Inter Display 系
+     で作られていること、§9.8 の基本が Inter 系であること、数字だけ
+     別フォントにすると字形が画面内で割れること、Inter の可変
+     400..900 と tabular-nums で要件を満たせることが理由。数字・英字は
+     Inter に一本化する。 */
+  --font-body:
+    "Inter", "Noto Sans CJK JP", "Hiragino Kaku Gothic ProN",
+    "Hiragino Sans", "Yu Gothic UI", "Yu Gothic", Meiryo, sans-serif;
+
+  /* 見た目ラウンドのデザイントークン（2026-11-27、subtask 1657）。
+     正は ui_visual_impl_spec_20261127.md §3（モック実測値）。
+     Z-9：背景はモックの寒色グラデーションを使わず、現行のウォーム
+     基調（#f8f7f4 系）のまま温かい階調だけを重ねる。
+     ライト／ダークは必ず対で定義する（片側だけだとダークがライト色
+     に化ける。仕様 §6）。
+     【統一トークンセット（見た目ラウンド第2段・段1、2026-11-27）】
+     色の定義はこのファイルの :root とダーク側 @media の2か所だけに
+     置く。世代別の接頭辞は廃止し、
+     意味で名付けた名前へ一本化した。状態色の意味は固定：
+     対応待ち＝暖色（--waiting 系）／結果待ち＝青灰〜紫灰（--result 系）
+     ／稼働中＝深緑〜オリーブ系（--working 系）。新しい色が要る場合は
+     ここへ意味名で足し、コンポーネント側へ直書きしない。 */
+  --bg-grad: linear-gradient(180deg, #faf6f0 0%, #f3eee5 100%);
+  --ink: #17181c;
+  --sub: #6e6a61;
+  --faint: #a39e93;
+  --waiting: #e8480a;
+  --waiting-deep: #b23a00;
+  /* ヒーローの地（段3、仕様 §6.2）：文字が乗る範囲は #C94308 より
+     暗くし、白文字とのコントラスト 4.5:1 以上を満たす。従来の
+     明るい端 #f5560c は白文字で約3.4:1 しかなかったため、段3で
+     全体を一段暗くした（最も明るい #bf3d00 で約5.4:1）。
+     【段3fix1、中8】明るい端の余裕を広げるため、さらに一段暗く
+     した（最も明るい #a83400 で白文字 約6.7:1。実測は実施記録）。 */
+  --waiting-grad: linear-gradient(135deg, #a83400 0%, #9c2e00 58%, #8a2800 100%);
+  --waiting-chip-bg: #fdebdd;
+  --working: #12604a;
+  --working-2: #7e9c38;
+  /* ライブ面の緑グラデーション（段7-A-3 で旧モック値に合わせ、
+     subtask 1838 で比較モック（くろにゃん）のタイル維持版の値
+     160deg／#17705A→#0D4A39 70%→#0A3D30 へ更新した）。 */
+  --live-grad: linear-gradient(160deg, #17705a 0%, #0d4a39 70%, #0a3d30 100%);
+  /* 稼働中の濃い側（INBOX_COLORS.workingDeep の受け皿、段1で新設）。 */
+  --working-deep: #4b6041;
+  --result: #8e90ac;
+  --result-text: #55586e;
+  --result-chip-bg: #ececf1;
+  /* 完了チップは塗りをやめ輪郭だけにする（段3、--done の灰色化と
+     セット）。地は透明、文字と輪郭は --done-text の灰。 */
+  --done-chip-bg: transparent;
+  --done-text: #6e6a61;
+  --link: #3e4bd8;
+  --track: #e4ebe3;
+  --avatar-lime-bg: #dff0c2;
+  /* 作業中アバター（--working 地）の頭文字色（段1レビュー
+     指摘4）：ライトは緑地＋白文字のまま。ダークは --working が
+     ライム地になるため、白文字では 1.43:1 と読めず、濃い文字色
+     へ切り替える。 */
+  --avatar-working-text: #ffffff;
+  --avatar-idle-bg: #efede8;
+  --avatar-idle-text: #8a8578;
+  --avatar-idle-ring: #d8d2c4;
+  /* 【段3fix1、中8】要約帯の0件の数字（48px 級の大きな文字でも
+     3:1 が要る）で従来値が約1.6:1 しかなかったため、淡さを保ち
+     つつ 3:1 以上へ濃くした（ページ地で約3.3:1。実測は実施記録）。 */
+  --zero: #8f897a;
+  /* 済ボタン専用の変数（見た目ラウンド修正、subtask 1663）：以前は
+     --done-text を完了チップと同名で上書きしていたため、チップ
+     まで橙になっていた。チップ用（--done-chip-bg／--done-text）
+     とボタン用（--done-btn-*）を分離する。 */
+  --done-btn-grad: linear-gradient(180deg, #ffffff, #ffe9d2);
+  --done-btn-text: #bd3300;
+  /* 操作ボタンの背景色と文字色の対（subtask 1663）：ダークで
+     濃い文字色が #f0f0f0 になり白文字が埋もれたため、ボタン専用に
+     対で定義する。ダークは明地＋濃文字へ反転させて両テーマとも
+     コントラストを確保する。 */
+  --btn-bg: #14151a;
+  --btn-fg: #ffffff;
+  /* アクセント地のボタンの文字色（「新しい版を開く」等）。
+     ダークの --accent は明るい藍紫で白文字が読めないため対にする。 */
+  --on-accent: #ffffff;
+  /* 作業中ラベルの文字色（subtask 1663）：面ごとに読める専用の緑。
+     通常面は --working と同じ値、ヒーロー（橙面）では白へ寄せる
+     （.vis-hero-card 側で上書き）。 */
+  --working-ink: #12604a;
+  /* 下部タブバー専用の面と文字（段2、仕様 §5.2）：バーの地は全画面で
+     この1トークンに固定する。ライトの選択中は従来の実効値（濃い地＋
+     背景色文字）を維持し、ダークだけ「真っ白なピル」を面 #272b38＋
+     白文字へ直す。非選択の文字はライト --dim 相当／ダーク #8d91a3。 */
+  --tabbar-bg: #ffffff;
+  --tabbar-active-bg: #262624;
+  --tabbar-active-fg: #f8f7f4;
+  --tabbar-fg: #6f6d68;
+  /* タブバーの作業中ポチ専用の緑（段2fix1、Codex レビュー指摘2）：
+     --working（#12604a）は選択中の暗いピル #262624 の上で 2.02:1
+     まで埋もれるため、暗いピルの上でも白地のバーの上でも読める
+     中間の緑をタブバー専用に割り当てる（ピル上 4.60:1／バー上
+     3.30:1）。他の場所の作業中表示は --working のまま。 */
+  /* 【重複整理 subtask 2011 で削除】下部タブバーの廃止（E案2）
+     に伴い、タブバー専用の --tabbar-working と、章レールの
+     持ち上げ量だった --tabbar-height は参照が無くなったため
+     定義ごと外した。 */
+  /* タイムラインの「キュー内／キュー外」ラベルと期間外ピル専用の
+     前景色（段2fix1、Codex レビュー指摘1）：ラベルには濃い暖灰
+     を割り当てる（6.34:1）。ピル文字は【subtask 1847】で
+     --bar-queue が青（#2f6db3）になったため白へ変更した
+     （青地で約5.3:1）。 */
+  --queue-label: #5d5b54;
+  --queue-pill-fg: #ffffff;
+  /* 結果待ちの期間外ピル専用の文字色【subtask 1847】：
+     --bar-result が紫（#6d4fc2）になったのに合わせ、白で
+     約5.9:1 を確保する。ダーク側は地が明るい紫のため濃色。 */
+  --result-pill-fg: #ffffff;
+  /* 報告の未読ポチ専用色（段2でトークン化。値は従来の直書き
+     #38bdf8 のまま。状態色の体系には入れない独立の合図色）。
+     【段3fix1、中8】ライトでは要約帯の未読数字が白地で約2.0:1
+     しかなかったため、ライト側だけ濃い水色へ変えた（ページ地
+     #f8f7f4 の上で約5.5:1、白地で約5.9:1。実測は実施記録）。
+     ダーク側は従来値のまま。 */
+  --unread-report: #0369a1;
+  /* 経路別グラフの「ブラウザ」色は段2で仮置き（--route-browser）
+     していたが、【段6-2、仕様 §9.6】で経路色全体を濃淡4段
+     （--graph-1〜4＋--graph-N-fg）へ正式に割り当てたため、
+     仮置きトークンは廃止した。 */
+  /* シート（モーダル）の地（段2、仕様 §5.2）：ライトは浮く面
+     （--surface-raised）と同値の単色。ダークは #232632→#1a1c25 の
+     階調。シート内の入力欄は --surface のままで、シートに対して
+     沈む面として階調を作る。 */
+  --sheet-bg: #ffffff;
+  /* カードの階調（段2、仕様 §5.2）：ライトは階調なし（単色のまま）。
+     ダークだけ #191c25→#151720 の階調を .vis-queue-row の
+     background-image として重ねる。 */
+  --card-grad: none;
+  /* 白シートの影（段7-B-1、仕様 §10.14 の 7B-2、差分 S-1）：
+     モック級の3層影へ格上げした。第1層の 0 0 0 1px は面の縁の
+     代わり（1px境界線で区切る作りから、影で面を浮かせる作りへ）。
+     subtask 1788（MotionSites のカード縁レシピ：角丸22px＋白い
+     細枠＋柔らかい影）のうち、角丸22px は --radius-md と一致
+     して取り込み済み。白い細枠は、ライトの面が明るいウォーム
+     地の上に乗るこの画面では見えないため採らず、縁は第1層の
+     リングで担う。影の柔らかさの方向（弱い不透明度の大きな影）
+     はレシピと一致する。 */
+  --sheet-shadow:
+    0 0 0 1px rgba(28, 30, 48, 0.04),
+    0 1px 2px rgba(28, 30, 48, 0.07),
+    0 12px 28px -14px rgba(28, 30, 48, 0.22);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    /* ダークの値は見た目ラウンド第2段・段1のステップ2で、仕様
+       §4.3（くろにゃん の承認済み値）へ切り替えた。地は #0b0c10、
+       カードは #171a23、文字は #f2f3f7／#b4b7c6／#8d91a3 の3段。 */
+    --bg: #0b0c10;
+    --surface: #171a23;
+    --surface-alt: #171a23;
+    --surface-raised: #222530;
+    --text: #f2f3f7;
+    --dim: #b4b7c6;
+    --border: #2d2d2d;
+    /* Z-13 のダーク側：ライトの藍紫に対応する明るい藍紫。 */
+    --accent: #a79dff;
+    --waiting-text: #ff6a2b;
+    /* 結果待ちのダーク側は旧世代の黄色（#facc15）を廃し、紫灰へ
+       （見た目ラウンド第2段・段1の最優先修正、仕様 §4.1／§4.3）。 */
+    --result-label: #b4b6da;
+    /* 完了の灰色化（段3、ライト側と同方針）：緑をやめ灰にする。 */
+    --done: #8d91a3;
+    /* 「進行中」ラベル専用色のダーク側（旧 --status-active の
+       実効値。段1レビュー指摘3）。 */
+    --started: #60a5fa;
+    /* バー系のダーク側。【subtask 1847、2026-11-29】ライト側と
+       同じ方針で色相を離した：キュー内＝明るい青、結果待ち＝
+       明るい紫。対応待ちの橙は従来どおり。 */
+    --bar-queue: #5b93e6;
+    --bar-waiting: #ff6a2b;
+    --bar-result: #9e8cf5;
+    /* 【段3fix1、中9】ダークでは当時の --bar-queue と同値で、
+       タイムラインの凡例で「完了」と「キュー内」が同色になり
+       区別できなかった。完了の灰色化は維持したまま、バー専用
+       に濃い側へずらす（--done 本体は文字色のため同値のまま）。
+       期間外ピルの白文字もこの地で約6.1:1 を確保する。
+       【subtask 1847】キュー内が青になったため、完了は唯一の
+       灰として残る形になった。値は変更しない。 */
+    --bar-done: #5f6270;
+    /* 【段3fix2、中9】完了バー本体の視認性を戻す：#5f6270 を
+       トラック地（--bg #0b0c10）へ 0.55 で合成するとコントラスト
+       約1.76:1 まで落ちる（fix1 前の #8d91a3 × 0.55 は約2.64:1）。
+       不透明度を 0.88 に上げると合成色は約2.75:1 になり、変更前
+       と同等以上に戻る。キュー内バー（#8d91a3 不透明、約6.25:1）
+       よりは明確に暗いため、完了とキュー内の区別も保たれる。 */
+    --bar-done-opacity: 0.88;
+    /* 推定超過の警告色のダーク側（旧 --bar-result の実効値＝黄。
+       段1レビュー指摘1）。 */
+    --bar-over: #facc15;
+    /* 検証グラフ専用のダーク側。【subtask 1847、2026-11-29】
+       ライト側と同じ方針：--graph-short は鋼色、--graph-wait
+       は黄土色へ離した。 */
+    --graph-short: #79b4cc;
+    --graph-wait: #c2ab7d;
+    /* 経路色のダーク側【subtask 1847】：ライト側の色相割当
+       （藍→紫→黄土→桃灰）を、地 #0b0c10 で読める明るさへ
+       持ち上げた4色。割合文字は全セグメント濃色で 6.6:1
+       以上を確保する。 */
+    --graph-1: #7d97c4;
+    --graph-2: #a78fd6;
+    --graph-3: #d0a35e;
+    --graph-4: #dfa9b8;
+    --graph-1-fg: #0b0c10;
+    --graph-2-fg: #0b0c10;
+    --graph-3-fg: #0b0c10;
+    --graph-4-fg: #0b0c10;
+    --prio-high: #f87171;
+    --prio-mid: #fbbf24;
+    --action: #a78bfa;
+    --next: #c4b5fd;
+    /* 見た目ラウンドのダーク側トークン。値は仕様 §4.3（くろにゃん）
+       へ切替済み：背景は地 #0b0c10 の上にだけ #171a23 の淡い光、
+       対応待ちは #ff6a2b、稼働中の差し色は #c8e37a、稼働中の面は
+       #13523c→#0a2e23（左上の光 #1e7a58）、結果待ちは文字
+       #b4b6da／地 #292a3d。 */
+    --bg-grad: linear-gradient(180deg, #171a23 0%, #0b0c10 180px);
+    --ink: #f2f3f7;
+    --sub: #b4b7c6;
+    --faint: #8d91a3;
+    --waiting: #ff6a2b;
+    --waiting-deep: #fdba74;
+    --waiting-grad: linear-gradient(135deg, #b03a00 0%, #8f2c00 100%);
+    --waiting-chip-bg: #3a2410;
+    --working: #c8e37a;
+    --working-2: #a3e635;
+    /* ダーク側も比較モックと同じ値に揃える（subtask 1838。
+       モックはテーマでグラデーションを変えない）。 */
+    --live-grad: linear-gradient(160deg, #17705a 0%, #0d4a39 70%, #0a3d30 100%);
+    --working-deep: #13523c;
+    --result: #b4b6da;
+    --result-text: #b4b6da;
+    --result-chip-bg: #292a3d;
+    /* 完了チップは輪郭だけ（段3、ライト側と同方針）。 */
+    --done-chip-bg: transparent;
+    --done-text: #b4b7c6;
+    --link: #a5b4ff;
+    --track: #243528;
+    --avatar-lime-bg: #1e3a24;
+    /* 作業中アバターの頭文字色のダーク側：ライム地（--working
+       #c8e37a）に濃い緑の文字で約10.5:1 を確保（段1レビュー
+       指摘4）。 */
+    --avatar-working-text: #1d2b0e;
+    --avatar-idle-bg: #26262a;
+    --avatar-idle-text: #c9cdd6;
+    --avatar-idle-ring: #3a3a40;
+    /* 【段3fix1、中8】0件の数字が地 #0b0c10 の上で約2.3:1 と
+       大きな文字の基準 3:1 を割っていたため明るくした
+       （約3.8:1。実測は実施記録）。 */
+    --zero: #6d6d78;
+    --done-btn-grad: linear-gradient(180deg, #ffffff, #ffe9d2);
+    --done-btn-text: #bd3300;
+    --btn-bg: #f0f0f0;
+    --btn-fg: #14151a;
+    --on-accent: #14151a;
+    --working-ink: #c8e37a;
+    /* タブバーのダーク側（段2、仕様 §5.2）：地は面トークンに固定、
+       選択中は面 #272b38＋白文字、非選択は #8d91a3。 */
+    --tabbar-bg: #171a23;
+    --tabbar-active-bg: #272b38;
+    --tabbar-active-fg: #f2f3f7;
+    --tabbar-fg: #8d91a3;
+    /* タブバーの作業中ポチのダーク側（段2fix1）：--working と同値の
+       ライムで、選択ピル #272b38 の上でも 9.89:1 を確保する。 */
+    --tabbar-working: #c8e37a;
+    /* キュー内ラベル／ピルのダーク側（段2fix1）。ピル文字は
+       【subtask 1847】で --bar-queue が青（#5b93e6）になった
+       後も濃色のまま約5.5:1 を確保できるため値を維持する。
+       結果待ちピルの文字色も同値（明るい紫 #9e8cf5 の上で
+       約5.7:1）。 */
+    --queue-label: #8d91a3;
+    --queue-pill-fg: #14151a;
+    --result-pill-fg: #14151a;
+    --unread-report: #38bdf8;
+    /* 経路「ブラウザ」のダーク側の仮置き（--route-browser）は
+       【段6-2、§9.6】の濃淡4段への正式割当で廃止した。 */
+    /* シートの階調（段2、仕様 §5.2）：#232632→#1a1c25。 */
+    --sheet-bg: linear-gradient(180deg, #232632, #1a1c25);
+    /* カードの階調（段2、仕様 §5.2）：#191c25→#151720。 */
+    --card-grad: linear-gradient(180deg, #191c25, #151720);
+    /* 面の上端の光（段2、仕様 §5.2）：影の先頭に白9%の内側1pxを
+       1本化して入れる。--sheet-shadow を使う全ての面に効く。 */
+    /* ダークの影（段7-B-1）：上端の内側の光は維持し、落下影の
+       段構成だけライト（モック級3層）と揃えた。 */
+    --sheet-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.09),
+      0 1px 2px rgba(0, 0, 0, 0.4),
+      0 12px 28px -14px rgba(0, 0, 0, 0.55);
+    /* ファイル行のダーク側（段7-B-2）：沈み面はカード地
+       （--surface #171a23）より一段深い黒にし、アイコンは沈み面
+       の上で読めるよう少し浮いた暗色にする。 */
+    --file-row-bg: #101218;
+    --file-row-inset: rgba(0, 0, 0, 0.45);
+    --file-icon-bg: #262b38;
+    --file-icon-fg: #f2f3f7;
+    --file-fold: #4d5266;
+    --file-fold-bg: #101218;
+  }
+}
+
+/* Live-activity dot: pulses while an item is actually being worked on. */
+@keyframes live-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.25;
+  }
+}
+.live-dot {
+  animation: live-pulse 1.6s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .live-dot {
+    animation: none;
+  }
+}
+
+/* タブバーの作業中ポチ（段2fix2、Codex 解消確認レビューの残存指摘）：
+   本体は明滅させず常時不透明に保つ（明滅周期の全域で背景との
+   コントラスト 3:1 以上を維持するため）。動きは外側のリング
+   だけに付け、リングは広がりながら薄くなって消える。 */
+@keyframes tabbar-ring-pulse {
+  0% {
+    transform: scale(1);
+    opacity: 0.75;
+  }
+  100% {
+    transform: scale(2.3);
+    opacity: 0;
+  }
+}
+.tabbar-working-dot {
+  position: relative;
+}
+.tabbar-working-dot::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  border: 1.5px solid var(--tabbar-working);
+  animation: tabbar-ring-pulse 1.6s ease-out infinite;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tabbar-working-dot::after {
+    animation: none;
+    opacity: 0;
+  }
+}
+
+/* 作業中の見分け（見た目ラウンド、Z-23）：グロー（一律の発光）は
+   廃止し、「面の温度」で強弱を付ける。左端バーは段2で導入したが
+   段4（見た目ラウンド第2段）で廃止し、作業中の区別は面の染み・
+   ピル・バーの色に寄せる。キュー行の作業中は .working-row（薄い
+   染み）、カード（ItemCard）の作業中は .working-card が同じ役割
+   を持つ。段4で入れた「先頭の作業中行だけ深緑の特大カード」は、
+   段7-A-2（仕様 §10.4、本人の決定1）で廃止した：作業中の案件も
+   キューの1枚シート内の1行として扱い、
+   作業中であることは行内のバッジ・作業中サブタスク名・進捗バー
+   と％で伝える。subtask 1827（2026-11-29 本人指示）でさらに
+   絞り、キュー行の作業中表示はこの染み＋「作業中」バッジの色と
+   担当アイコンだけにした（名前・作業文・進捗は「いま動いている
+   人」側に一本化）。subtask 1841（2026-11-29 本人希望「作業中の
+   キューは今やってる人と同じ緑にしたい」）で、キュー行の染みは
+   廃止し、行のヘッダー部を「いま動いている人」と同じ緑面
+   （.working-face、--live-grad）で塗る形へ変えた。表示の中身
+   （担当アイコン＋作業中バッジだけ）は 1827 のまま変えない。
+   カード（ItemCard）の .working-card は従来の染みのまま。 */
+/* 行の面（見た目ラウンド第2段・段6-3、仕様 §9.7／§10.1）：
+   QueueRow の責務分離として、外観（背景・角丸・影）は行ではなく
+   シート／カード側が担当する。面の定義はこのクラスに一本化し、
+   一覧の ItemCard 等のカード側が使う。キュー側は段7-A-2
+   （§10.4）の1枚シート化で .vis-queue-sheet が面を持ち、キュー
+   行はこのクラスを付けずに情報と操作だけを担う形へ移行した。 */
+.vis-row-surface {
+  background: var(--surface);
+  /* カードの階調（段2）：ダークだけ --card-grad の階調を重ねる。
+     ライトは none で従来どおり単色。 */
+  background-image: var(--card-grad);
+  /* 角丸は面の格「中」（段7-B-1、--radius-md）。 */
+  border-radius: var(--radius-md);
+  box-shadow: var(--sheet-shadow);
+}
+.vis-queue-row {
+  /* 面はシート／カード側が担当する（段6-3）。このクラスは
+     キュー行の識別専用で、面の定義は持たない。 */
+}
+/* キューの1枚シート（見た目ラウンド第2段・段7-A-2、仕様 §10.4）：
+   キュー全体を1枚の白シートに畳む。面（背景・階調・角丸・影）は
+   シート側が持ち、行同士は区切り線（ヘアライン）で分ける。行の
+   左右に余白を置き、線と作業中の染みがシートの縁に触れない
+   入り込みの形にする。ドラッグ中の行は行側のインライン指定で
+   浮き上がる（面はシートのまま）。 */
+.vis-queue-sheet {
+  background: var(--surface);
+  background-image: var(--card-grad);
+  /* 角丸は面の格「中」（段7-B-1、--radius-md）。 */
+  border-radius: var(--radius-md);
+  box-shadow: var(--sheet-shadow);
+  padding: 2px 12px;
+}
+.vis-queue-sheet > li.vis-queue-row + li.vis-queue-row {
+  border-top: 1px solid var(--border);
+}
+/* シート内の作業中行：行（li）自身は影を持たない（面はシートが
+   持つため）。緑面は行のヘッダー部（.working-face）が担う。 */
+.vis-queue-sheet .working-row {
+  box-shadow: none;
+  /* シート内側の面は格「小」（段7-B-1、--radius-sm）。 */
+  border-radius: var(--radius-sm);
+}
+/* 作業中行の緑面（subtask 1841、2026-11-29 本人希望）：キュー行の
+   ヘッダー部を、「いま動いている人」の緑面（.vis-live-surface）と
+   同じ --live-grad で塗り、文字色も緑面上で読める白系へ寄せる。
+   変数の白系への上書きは .vis-hero-card と同じ方式で、面の範囲
+   （ヘッダー部）だけに効かせる。展開した詳細（QueueDetail）は
+   行の通常面のままにするため、面は li ではなくヘッダー部に付け、
+   詳細側が使う --surface 等の面の変数は上書きしない。例外は
+   --bg と --sub：状態チップ（InboxStatusLabel）が地（--bg）と
+   文字（--sub）の対で読める形を保つため上書きしない（チップは
+   従来の淡い地＋濃い文字のまま緑面の上に乗る）。…（flat）の
+   ホバー地だけは下の専用ルールで受ける。
+   コントラスト（白系文字／緑グラデーションの最も明るい端
+   #17715a に対して）：--text・--ink の白は約5.0:1、--dim の
+   0.92 白は約4.9:1、--working-ink（#ecfccb）は約5.3:1、
+   --next（#f5f3ff）・--prio-mid（#fef3c7）・--prio-high
+   （#fff1f2）はいずれも約4.6:1 以上。ダーク側の --live-grad
+   （最も明るい端 #1e7a58）でも全て 4.5:1 以上を保つ。
+   順位数字は tone="ink"（var(--ink)）の統一のまま変えず、この
+   面の範囲では --ink が白になる（.vis-hero-card と同じ扱い。
+   状態色へ戻すことはしない）。 */
+.working-face {
+  background: var(--live-grad);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  border-radius: var(--radius-md);
+  color: #ffffff;
+  --text: #ffffff;
+  --dim: rgba(255, 255, 255, 0.92);
+  --ink: #ffffff;
+  --border: rgba(255, 255, 255, 0.3);
+  --accent: #cdeb9e;
+  --next: #f5f3ff;
+  --prio-mid: #fef3c7;
+  --prio-high: #fff1f2;
+  --working-ink: #ecfccb;
+  --faint: rgba(255, 255, 255, 0.75);
+}
+/* シート内では面の格を一段小さくする（段7-B-1、--radius-sm）。 */
+.vis-queue-sheet .working-face {
+  border-radius: var(--radius-sm);
+}
+/* 緑面上の …（flat アイコンボタン）のホバー地：通常の flat は
+   ホバーで var(--bg)（ページ地）へ寄せるが、緑面上では明るい地に
+   白アイコンになり読めないため、白の半透明へ差し替える
+   （アイコン色は --text＝白のまま）。 */
+.working-face button[class*="hover:bg-"]:hover {
+  background-color: rgba(255, 255, 255, 0.16);
+}
+.working-card {
+  background:
+    linear-gradient(90deg, color-mix(in srgb, var(--working) 7%, var(--surface)), var(--surface) 60%);
+  box-shadow: var(--sheet-shadow);
+  border-color: transparent;
+}
+/* 「確認が必要」は左端バーではなく、行内の文字＋アイコンで出す
+   （段4。QueueRowView のメタ行に「⚠ 確認が必要」を置く）。 */
+
+/* 操作ボタンの背景色と文字色の対（subtask 1663、レビュー指摘2）。
+   保存・追加・ダウンロード等の主要ボタンをこのクラスに寄せ、
+   テーマごとに必ず読める組み合わせにする。 */
+.vis-btn-primary {
+  background: var(--btn-bg);
+  color: var(--btn-fg);
+}
+
+/* 順位数字はインラインで状態色を持つため、全面色の面（ヒーロー）
+   の上ではカード専用の前景色（白）を優先する
+   （subtask 1663、レビュー指摘7・8）。 */
+.vis-waiting-card .vis-rank-num,
+.vis-hero-card .vis-rank-num {
+  color: #ffffff !important;
+}
+
+/* 確認依頼ジャンプ（ItemDetailJump）：色はクラス側で持ち、ヒーロー
+   上では白へ切り替える。以前はインライン指定がヒーロー用の上書き
+   に勝って橙のまま埋もれていた（subtask 1663、レビュー指摘7）。 */
+.vis-jump {
+  color: var(--waiting);
+}
+.vis-jump-arrow {
+  background: color-mix(in srgb, var(--waiting) 12%, transparent);
+}
+.vis-jump-bar {
+  background:
+    linear-gradient(90deg, var(--waiting), color-mix(in srgb, var(--waiting) 35%, transparent));
+}
+.vis-waiting-card .vis-jump-arrow,
+.vis-hero-card .vis-jump-arrow {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+/* ライブカード（深緑面）上の入力欄
+   （subtask 1663、レビュー指摘3）：面の変数上書きで文字色だけ
+   白になり入力欄の地が白のままだったため、入力欄専用の地と
+   文字色を対で指定する。 */
+.vis-live-card .vis-input {
+  background: #ffffff;
+  color: #173f2e;
+  border-color: transparent;
+}
+
+/* 本文フォントの土台（段6-4、仕様 §9.8）：アプリ全体のフォントを
+   --font-body で明示指定する（従来は無指定で端末依存だった）。
+   あわせて数字は tabular-nums を既定にし、全画面（検証ビューの
+   統計数字・一覧・タイムラインの時刻を含む）で桁が揃うようにする。
+   数字はスタック先頭の Inter で描かれるため、Inter＋等幅が
+   フォント指定の実質になる。 */
+.hatch-space-root[data-hatch-space-root] {
+  font-family: var(--font-body);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 見出し階梯（段6-4、仕様 §9.8）：INBOX のサイズ体系
+   （--inbox-title／--inbox-heading）に、ホーム系の太さ
+   （font-extrabold＝800）と字詰め（tracking-tight＝-0.025em）を
+   組み合わせた見出しの既定形。旧ビューの見出しはこの形か、
+   同じ太さ・字詰めの Tailwind クラスへ寄せる（既定太字は廃止）。 */
+.vis-title {
+  font-size: var(--inbox-title);
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  line-height: 1.25;
+}
+.vis-heading {
+  font-size: var(--inbox-heading);
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  line-height: 1.3;
+}
+
+/* 数字（見た目ラウンド、Z-8）：Inter＋tabular-nums で桁を揃える。
+   Inter の読み込みに失敗した場合は等幅系へ落ちる。 */
+.vis-num {
+  font-family:
+    "Inter", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* タイムラインの完了バー（区間）の薄さ（段3fix2、中9）：不透明度は
+   テーマ依存トークン --bar-done-opacity で決める。App.tsx の区間
+   バーが opts.done のときに付ける。 */
+.vis-tl-done {
+  opacity: var(--bar-done-opacity);
+}
+
+/* 確認依頼カード（対応待ち練り直し、item 69 subtask 2007、
+   2026-11-30 本人決定）：「箱の中の箱」も廃止するため、確認
+   エリア（.vis-confirm-area）の面と影はこのカード内では
+   無効化する。
+   【subtask 2051、2026-12-01 本人の実機やり直しで再決定】
+   地の変遷：subtask 2007 で全面オレンジのヒーローを廃して
+   通常カード面（--surface＋--card-grad）にし、subtask 2028
+   で画面専用のダーク処方色（専用トークン系）を入れ、
+   subtask 2042 で処方色を全廃して通常カード面へ戻した。
+   しかし通常カード面はテーマ相対で、ダークでは --surface
+   #171a23＋--card-grad（#191c25→#151720）の濃紺になり、
+   本人の言う「元のオレンジ」にならなかった（実機で「確認
+   カード黒いまま」と再びやり直し）。本人の言う元のオレンジ
+   は、確認依頼カード（ヒーロー、§4.2）の地 --waiting-grad
+   のこと。よって地は --waiting-grad に戻し、中の要素が参照
+   するテーマ変数も .vis-hero-card と同じ白系へ寄せる
+   （宣言は .vis-hero-card と揃える。あちらは詳細ヘッダー等
+   の前提として残す）。やり直しボタンの明るい面前提の上書き
+   （--surface 地）は廃止し、ヒーロー前提で監査済みの基本
+   様式（.vis-redo-btn、段5-2）へ戻す。 */
+.vis-waiting-card {
+  background: var(--waiting-grad);
+  box-shadow:
+    0 18px 36px -14px rgba(217, 64, 0, 0.5),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28);
+  border: 1px solid transparent;
+  color: #ffffff;
+  --text: #ffffff;
+  --dim: rgba(255, 255, 255, 0.92);
+  --border: rgba(255, 255, 255, 0.3);
+  --bg: rgba(255, 255, 255, 0.16);
+  --surface: rgba(255, 255, 255, 0.14);
+  --accent: #ffe1b8;
+  --waiting-text: #ffd9a8;
+  --next: #ffe9cf;
+  --ink: #ffffff;
+  --sub: rgba(255, 255, 255, 0.92);
+  --working: #ffe1b8;
+  --working-2: #ffd9a8;
+  --working-ink: #ffffff;
+  --track: rgba(255, 255, 255, 0.25);
+  --file-row-bg: rgba(122, 32, 0, 0.2);
+  --file-row-inset: rgba(107, 27, 0, 0.25);
+  --surface-raised: rgba(122, 32, 0, 0.35);
+  --file-icon-bg: #ffffff;
+  --file-icon-fg: #14151a;
+  --file-fold: #c9cbd4;
+  --file-fold-bg: #9c2e00;
+}
+.vis-waiting-card .vis-confirm-area {
+  background: transparent;
+  box-shadow: none;
+  padding: 0;
+  border-radius: 0;
+}
+
+/* 対応待ち詳細の手順文（subtask 2028、くろにゃん処方①）：
+   【subtask 2042】ダークだけ #F2EDE8 に寄せていた処方色は、
+   配色を元のテーマへ戻すのに合わせて廃止し、両テーマとも
+   通常の文字色にする（字組みの構造は 2028 のまま維持）。 */
+.vis-waiting-steps {
+  color: var(--text);
+}
+
+/* 確認依頼カード（ヒーロー、§4.2）：全面オレンジのグラデーション。
+   中の要素が参照するテーマ変数を白系へ寄せ、既存の var(--text) /
+   var(--dim) / var(--border) ベースの表示をそのまま白文字として
+   成立させる（構造・文面は変えない）。 */
+.vis-hero-card {
+  background: var(--waiting-grad);
+  box-shadow:
+    0 18px 36px -14px rgba(217, 64, 0, 0.5),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28);
+  border-color: transparent;
+  color: #ffffff;
+  --text: #ffffff;
+  /* 段3：地を一段暗くした（--waiting-grad）ことに合わせ、補助
+     文字の不透明度も 0.85→0.92 へ上げ、白系文字の全箇所で
+     コントラスト 4.5:1 以上（仕様 §6.3）を満たす。 */
+  --dim: rgba(255, 255, 255, 0.92);
+  --border: rgba(255, 255, 255, 0.3);
+  --bg: rgba(255, 255, 255, 0.16);
+  --surface: rgba(255, 255, 255, 0.14);
+  --accent: #ffe1b8;
+  --waiting-text: #ffd9a8;
+  --next: #ffe9cf;
+  --ink: #ffffff;
+  --sub: rgba(255, 255, 255, 0.92);
+  /* ヒーロー上では作業中の緑も淡色へ寄せる（進捗バー・％も含め、
+     オレンジ地で読める色にする）。作業中ラベルの文字色
+     （--working-ink）は白にするが、表示側は緑系チップ
+     （.vis-working-chip）で意味色を保つ（subtask 1666、
+     再レビュー指摘4）。 */
+  --working: #ffe1b8;
+  --working-2: #ffd9a8;
+  --working-ink: #ffffff;
+  --track: rgba(255, 255, 255, 0.25);
+  /* ファイル行のヒーロー側（段7-B-2、モック .ask 内の .file と
+     同じ作り）：沈み面は濃い橙の半透明、アイコンは白地＋濃色
+     文字、折り目の裏側はグラデーションの中間色（#9c2e00、
+     --waiting-grad の中段）にして地に馴染ませる。 */
+  --file-row-bg: rgba(122, 32, 0, 0.2);
+  --file-row-inset: rgba(107, 27, 0, 0.25);
+  /* 浮く面の地（段7最終検品、subtask 1811）：ヒーローは --text を
+     白へ寄せるが --surface-raised は :root のまま（ライトは白）
+     のため、様式①アイコンボタン（bg=--surface-raised、
+     color=--text）がライトで白地に白ドットになり ⋯ が見えなく
+     なっていた（ダークは地が濃色で見えていた）。地もヒーロー側
+     の濃い橙の半透明へ寄せ、白ドットが両テーマで読めるように
+     する。質問カード内は .vis-question-card が #ffffff へ戻す
+     ため影響しない。シート類は body へポータルされ対象外。 */
+  --surface-raised: rgba(122, 32, 0, 0.35);
+  --file-icon-bg: #ffffff;
+  --file-icon-fg: #14151a;
+  --file-fold: #c9cbd4;
+  --file-fold-bg: #9c2e00;
+}
+/* ファイル行（段7-B-2、仕様 §10.14 の 7B-3、差分 W-4／D-4）：
+   成果物ファイルの行をモック形（沈んだ面＋ファイル種アイコン＋
+   名前＋サイズ）にする。寸法はモック実測（mock.html の .file／
+   .dl）：行は角丸14px・padding 10px・要素間隔10px、アイコンは
+   34×40px・角丸7px で右上に折り目を付け、下端に種別ラベル
+   （10px／800）を置く。色は置き場所で変わるため変数化し、
+   通常面／ダーク／ヒーローで切り替える（定義は :root と
+   .vis-hero-card）。角丸14px はモック実測を正とし、面の格3段
+   （26／22／16）の例外として名前を付けず直書きする（モックの
+   ファイル行が内側の小要素であり、§10.14 の 7B-2 の「面の格」
+   の対象外であるため）。 */
+.vis-file-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px;
+  border-radius: 14px;
+  background: var(--file-row-bg);
+  box-shadow: inset 0 1px 3px var(--file-row-inset);
+}
+.vis-file-icon {
+  position: relative;
+  flex: none;
+  width: 34px;
+  height: 40px;
+  border-radius: 7px;
+  background: var(--file-icon-bg);
+  color: var(--file-icon-fg);
+  display: grid;
+  place-items: end center;
+  padding-bottom: 6px;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1;
+}
+.vis-file-icon::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  border: 5px solid;
+  border-color:
+    var(--file-fold-bg) var(--file-fold-bg)
+    var(--file-fold) var(--file-fold);
+  border-radius: 0 7px 0 3px;
+}
+/* リンクチップ（CollapsedItemLinks）：通常はリンク色の枠＋文字、
+   ヒーローカード上では白地＋濃い橙文字に切り替える。 */
+.vis-link-chip {
+  border-color: color-mix(in srgb, var(--link) 45%, transparent);
+  color: var(--link);
+}
+.vis-waiting-card .vis-link-chip,
+.vis-hero-card .vis-link-chip {
+  background: rgba(255, 255, 255, 0.96);
+  color: #8a2e00;
+  border-color: transparent;
+}
+.vis-waiting-card .vis-jump,
+.vis-hero-card .vis-jump {
+  color: #ffffff;
+}
+.vis-waiting-card .vis-jump-bar,
+.vis-hero-card .vis-jump-bar {
+  background: rgba(255, 255, 255, 0.85);
+}
+/* ヒーロー上のジャンプのラベル（subtask 1666、再レビュー指摘4）：
+   白文字のままでは橙グラデーションの明るい端（#f5560c）との
+   コントラストが 3.38:1 しかないため、リンクチップと同じ
+   白地＋濃い橙文字（#8a2e00、白地との比は約8.5:1）のチップに
+   して 4.5:1 以上を確保する。 */
+.vis-waiting-card .vis-jump-label,
+.vis-hero-card .vis-jump-label {
+  background: rgba(255, 255, 255, 0.96);
+  color: #8a2e00;
+  border-radius: 999px;
+  padding: 2px 10px;
+}
+/* ヒーロー上の作業中表示（subtask 1666、再レビュー指摘4）：
+   --working-ink を白へ寄せる従来方式では、作業中の文字と
+   ドットが白になり緑の意味色が消える。ヒーロー上では独立した
+   緑系チップ（深緑の地＋白文字＋ライムのドット）として出す。
+   通常面ではこのクラスは何もしない（従来の文字色表示のまま）。
+   インライン指定の文字色・ドット色を上書きするため !important
+   を使う（.vis-rank-num と同じ扱い）。 */
+.vis-waiting-card .vis-working-chip,
+.vis-hero-card .vis-working-chip {
+  background: var(--live-grad);
+  color: #ffffff !important;
+  border-radius: 999px;
+  padding: 2px 10px;
+  width: fit-content;
+}
+.vis-waiting-card .vis-working-chip .live-dot,
+.vis-hero-card .vis-working-chip .live-dot {
+  background: #b7e26b !important;
+}
+.vis-waiting-card .vis-input,
+.vis-hero-card .vis-input {
+  background: #ffffff;
+  color: #3a1400;
+  border-color: transparent;
+}
+/* 詳細ヘッダー（段7-A-4 で共通化、subtask 1834 で統合案イへ
+   作り直し）：案件詳細の上部に置く共通ヘッダー
+   （ItemDetailHeader）。大きい形は「順位56pxを上に積み（右端に
+   状態チップ1個）＋案件名26pxを全幅＋メタ2行」で、上下余白は
+   上16px・下20px。スクロールでセンチネルが画面外へ出ると
+   縮小形（data-shrunk）へ切り替わり、高さ56pxの1本バー
+   （.vis-detail-bar：数字24px＋案件名16pxを1行省略＋状態
+   ドット）になる。ヘッダー自体は sticky で上部に留まる。
+   地色は置き場所の面に合わせる：通常面は --surface、ヒーロー
+   （確認依頼カード）内は橙グラデーション。 */
+.vis-detail-header {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  background: var(--surface);
+  padding-top: 16px;
+  padding-bottom: 20px;
+}
+.vis-detail-header-hero {
+  background: var(--waiting-grad);
+}
+.vis-detail-header[data-shrunk] {
+  padding-top: 0;
+  padding-bottom: 0;
+  box-shadow: 0 1px 0 var(--border);
+}
+.vis-detail-bar {
+  height: 56px;
+}
+.vis-detail-title {
+  line-height: 1.3;
+  letter-spacing: -0.02em;
+  transition: font-size 240ms ease;
+}
+.vis-detail-header .vis-rank-num {
+  transition: font-size 240ms ease;
+}
+@media (prefers-reduced-motion: reduce) {
+  .vis-detail-title,
+  .vis-detail-header .vis-rank-num {
+    transition: none;
+  }
+}
+/* 質問フォームの1問カード（段4 fix1、先生レビュー指摘1）：
+   ヒーロー（橙地）は白文字へ変数を寄せるが、質問カードの地は
+   ライトで明るい（--surface-alt）ため白文字が読めない。
+   カード内だけ変数をライト側へ戻し、地と文字を同じテーマの
+   配色に揃える。ダークでも同じ白カード＋濃い文字にし、両
+   テーマで読める。デモ表示（操作無効）でも本文と状態はこの
+   配色のまま読める（opacity はボタン類だけに付く）。 */
+.vis-waiting-card .vis-question-card,
+.vis-hero-card .vis-question-card {
+  --text: #262624;
+  --dim: #6f6d68;
+  --border: rgba(38, 38, 36, 0.18);
+  --surface-alt: #ffffff;
+  --surface-raised: #ffffff;
+  --waiting-chip-bg: #fdebdd;
+  --waiting-text: #b23a00;
+}
+/* ヒーロー上の済／やり直しボタン（§4.2、段5-2で様式統一）：
+   済は白グラデーションのピル（主ボタン）、やり直しは輪郭の
+   副ボタン。どちらも文字入りのピルのままにする（§8.4）。
+   やり直しは従来、地が白8%でほぼ透明だったため、実体の
+   ある済ピルと並ぶと無効なボタンに見えた（監査所見5）。
+   地に濃い半透明の塗りを入れて「押せる副ボタン」として
+   読める形にし、白文字と地のコントラストはヒーローの
+   グラデーション全域で 4.5:1 以上を保つ（段5-2の実測は
+   waitingPillUi.test.ts が計算で固定する）。 */
+.vis-done-btn {
+  background: var(--done-btn-grad);
+  color: var(--done-btn-text);
+  box-shadow: 0 8px 18px -8px rgba(90, 20, 0, 0.55);
+}
+.vis-redo-btn {
+  background: rgba(0, 0, 0, 0.28);
+  border: 1.5px solid rgba(255, 255, 255, 0.9);
+  color: #ffffff;
+  box-shadow: 0 8px 18px -10px rgba(60, 15, 0, 0.55);
+}
+/* 確認依頼カードの確認エリア（段5-2、仕様 §6.2／§10.3）：
+   済／やり直しの2ピルは、カード最下部で本文と分離した独立の
+   エリアに置く。一段暗い地と内側の光で、ピルの並びが本文の
+   流れに紛れないようにする（ライフサイクル表示の下段ボックス
+   と同じ作り）。 */
+.vis-confirm-area {
+  border-radius: var(--radius-sm);
+  background: rgba(0, 0, 0, 0.14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  padding: 10px;
+}
+
+/* 確認依頼ライフサイクルの段階表示（W1・item 69 subtask 1884 で
+   形を変えた。旧来の箱＋段階ラベル＋接続線＋明滅リングは廃止）：
+   状態行（12px、「応答待ち ・ 18分前に受付」）と、その直下の
+   4段階ドット（直径8px・ラベルなし・接続線なし）だけを出す。
+   色は確認依頼系（橙／白）だけを使い、タスクの状態色とは混ぜ
+   ない。色は --lc-* の変数で差し替え、ヒーロー（橙地）上では
+   白系、通常面では橙系にする。済んだ段階と今の段階は点が満ち、
+   まだの段階は輪だけになる。
+   【以下は旧ステッパー用の名残】.vis-lifecycle-ring／
+   .vis-lifecycle-fill は W1 以後どこからも使われない。消すと
+   きは、使う側が無いことを確かめてから消すこと。 */
+.vis-lifecycle {
+  --lc-fill: var(--waiting);
+  --lc-todo: var(--faint);
+  --lc-box: var(--surface-alt);
+  --lc-label: var(--dim);
+  --lc-label-strong: var(--text);
+  --lc-check: #ffffff;
+  --lc-pill-fg: #ffffff;
+}
+.vis-waiting-card .vis-lifecycle,
+.vis-hero-card .vis-lifecycle {
+  --lc-fill: #ffffff;
+  --lc-todo: rgba(255, 255, 255, 0.38);
+  --lc-box: rgba(0, 0, 0, 0.16);
+  --lc-label: rgba(255, 255, 255, 0.88);
+  --lc-label-strong: #ffffff;
+  --lc-check: #b23a00;
+  --lc-pill-fg: #b23a00;
+}
+@media (prefers-color-scheme: dark) {
+  .vis-waiting-card .vis-lifecycle,
+  .vis-hero-card .vis-lifecycle {
+    --lc-check: #9a3403;
+    --lc-pill-fg: #9a3403;
+  }
+}
+@keyframes vis-lifecycle-ring {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
+  }
+}
+.vis-lifecycle-ring {
+  animation: vis-lifecycle-ring 2.4s ease-in-out infinite;
+}
+.vis-lifecycle-fill {
+  transition: width 500ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .vis-lifecycle-ring {
+    animation: none;
+  }
+  .vis-lifecycle-fill {
+    transition: none;
+  }
+}
+
+/* ライブの緑面（段7-A-3、仕様 §10.5）：作業中だけを1枚の緑
+   グラデーション面に畳む。面が全面の深緑＋白文字を担当し、テーマ
+   変数を白系へ寄せて、内側のタイル（.vis-live-card）の var()
+   ベースの表示をそのまま成立させる。待機中の名簿・役割表示は
+   この面の外に置く（App.tsx の PeopleStrip）。 */
+.vis-live-surface {
+  background: var(--live-grad);
+  /* 影は比較モックの値（subtask 1838）。 */
+  box-shadow:
+    0 18px 36px -18px rgba(10, 80, 55, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+  --text: #ffffff;
+  --dim: rgba(255, 255, 255, 0.78);
+  --accent: #cdeb9e;
+}
+
+/* 緑面の中のタイル（段7-A-3 で .vis-live-card の役割を変更）：
+   段4まではタイル自体が深緑面だったが、緑面は .vis-live-surface
+   が1枚で担い、タイルはその内側のセルとして淡い白の地＋内側の
+   輪郭だけで区切る（面を割らない）。 */
+.vis-live-card {
+  background: rgba(255, 255, 255, 0.07);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.13);
+  border-color: transparent;
+  color: #ffffff;
+}
+
+/* ライブ面の進捗バー（段7-A-3、仕様 §10.5 の数値：高さ6px）。
+   地はモックと同じ黒の透過、フィルはライムのグラデーション。 */
+.vis-live-track {
+  /* 地の濃さは比較モックの 0.28 に合わせた（subtask 1838）。 */
+  background: rgba(0, 0, 0, 0.28);
+}
+.vis-live-fill {
+  /* 両端の色は比較モックのフィルに合わせた（subtask 1838）。
+     流れる表現は subtask 1835 の transform 方式（.vis-fill-shine）
+     のまま変えない。 */
+  background: linear-gradient(90deg, #93b34a, #d5ea83);
+  transition: width 500ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* 進捗フィルの光の流れ（段7-C-1、仕様 §10.15 の 7C-2／モックの
+   .fill:after）：フィル面の上を幅46pxの光の帯が左から右へ流れ
+   続ける。帯はキーフレームの前半で1回通過し、後半は休止する
+   間欠方式（常時流れ続けると目が疲れるため）。overflow を隠す
+   ためフィル側に position: relative と overflow: hidden を持つ。
+   対象は .vis-fill-shine を付けたフィル全般（ライブ面のフィルと
+   AnimatedBarFill の shine 指定時）。 */
+/* 光の流れの駆動方式は subtask 1835（キューのスクロール
+   カクつき対策）で background-position 方式から transform
+   方式へ変更した。background-position のアニメーションは
+   フレームごとに再描画（リペイント）が走り、スクロール中の
+   メインスレッドを塞いでカクつきの主因になっていた。
+   transform はコンポジタ側で合成でき、再描画を伴わない。
+   帯の見え方は従来と同じ：幅46pxの光が前半45%で1回通過し、
+   後半は休止する。::after はフィル全幅（inset: 0）で、帯は
+   background-position 0 の左端に描き、要素ごと translateX
+   で動かす（%は要素幅＝フィル幅基準）。 */
+@keyframes vis-shine-sweep {
+  0% {
+    transform: translateX(-60px);
+  }
+  45% {
+    transform: translateX(100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+.vis-fill-shine {
+  position: relative;
+  overflow: hidden;
+}
+.vis-fill-shine::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: linear-gradient(
+    100deg,
+    transparent,
+    rgba(255, 255, 255, 0.45),
+    transparent
+  );
+  background-size: 46px 100%;
+  background-repeat: no-repeat;
+  background-position: 0 0;
+  animation: vis-shine-sweep 2.8s linear infinite;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .vis-live-fill {
+    transition: none;
+  }
+  .vis-fill-shine::after {
+    animation: none;
+    content: none;
+  }
+}
+
+/* アバターのリング脈動（ライブの作業中アバター、段7-A-3 で
+   仕様 §10.5／§10.15（7C-3）の約2.4s に合わせた。リングは肖像の
+   角丸（円形）の外周に沿う box-shadow で出す）。 */
+@keyframes vis-ring-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--working) 45%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 5px color-mix(in srgb, var(--working) 0%, transparent);
+  }
+}
+.vis-avatar-ring {
+  animation: vis-ring-pulse 2.4s ease-in-out infinite;
+}
+
+/* スクロール中は常時アニメーションを止める（subtask 1835、
+   キューのスクロールカクつき対策）：box-shadow の脈動
+   （.vis-avatar-ring）はコンポジタで合成できず、スクロール
+   中もフレームごとの再描画を強いる。スクロールが止まれば
+   App 側の検知（data-scrolling）が外れてそのまま再開する。
+   光の流れ（transform 方式）も念のため同じ扱いにし、スク
+   ロール中は画面の再描画をスクロール自体に集中させる。 */
+:root[data-scrolling="true"] .vis-avatar-ring,
+:root[data-scrolling="true"] .vis-fill-shine::after {
+  animation-play-state: paused;
+}
+
+/* 要約帯のバー（§7：1.1秒で伸びる）。段7-C-1（仕様 §10.15 の
+   7C-4／差分 H-3）で width の伸長から transform: scaleX の伸長へ
+   変更した（モック .sum u と同じ方式。レイアウトを揺らさず、
+   GPU 側で伸ばせる）。要素の width は最終幅（全幅）で固定し、
+   transform-origin は左端。 */
+@keyframes vis-bar-grow {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+.vis-bar-anim {
+  transform-origin: left center;
+  animation: vis-bar-grow 1.1s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* ホーム初回表示のスタッガー（§7：0.065s ずらし・0.7s、控えめな
+   上方向）。遅延は要素側の animation-delay で付ける。 */
+@keyframes vis-rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.vis-rise {
+  animation: vis-rise 0.7s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .vis-avatar-ring,
+  .vis-bar-anim,
+  .vis-rise {
+    animation: none;
+  }
+}
+
+/* 作業中への変化の一瞬の強調（2026-11-18、UI抜本改修 第1段階）：
+   「作業中」に変わった瞬間だけ、背景をアクセント色で薄く染めて
+   0.7秒で通常の背景へ戻すワンショット。常時アニメーションでは
+   なく、遷移した行に .working-flash が付いている間だけ1回再生
+   される。終端色は要素の通常背景に合わせる（--flash-end で上書き
+   可能、既定は surface。キュー行は working-row の薄い染み色）。 */
+@keyframes working-flash-bg {
+  0% {
+    background-color: color-mix(in srgb, var(--working) 32%, var(--surface));
+  }
+  100% {
+    background-color: var(--flash-end, var(--surface));
+  }
+}
+.working-flash {
+  animation: working-flash-bg 0.7s ease-out;
+}
+/* グラデーションの面（作業中行・作業中カード・ライブ
+   カード）では background-color の変化が面の下に隠れて見えない
+   ため、内側の全面オーバーレイをフェードさせる形に変える
+   （subtask 1663、レビュー指摘8）。段4で左端バーは廃止したため、
+   フラッシュもオーバーレイのフェードだけにする。 */
+@keyframes working-flash-tint {
+  0% {
+    box-shadow:
+      inset 0 0 0 999px color-mix(in srgb, var(--working) 20%, transparent),
+      var(--sheet-shadow);
+  }
+  100% {
+    box-shadow:
+      inset 0 0 0 999px transparent,
+      var(--sheet-shadow);
+  }
+}
+@keyframes working-flash-live {
+  /* 終端は段7-A-3 以降のタイル自身の影（内側の輪郭）に合わせる。
+     緑面そのものの影は .vis-live-surface 側が持つ。 */
+  0% {
+    box-shadow:
+      inset 0 0 0 999px rgba(255, 255, 255, 0.3),
+      inset 0 0 0 1px rgba(255, 255, 255, 0.13);
+  }
+  100% {
+    box-shadow:
+      inset 0 0 0 999px transparent,
+      inset 0 0 0 1px rgba(255, 255, 255, 0.13);
+  }
+}
+.working-row.working-flash,
+.working-card.working-flash {
+  animation: working-flash-tint 0.7s ease-out;
+}
+.vis-live-card.working-flash {
+  animation: working-flash-live 0.7s ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .working-flash,
+  .working-row.working-flash,
+  .working-card.working-flash,
+  .vis-live-card.working-flash {
+    animation: none;
+  }
+}
+
+/* 対応待ちタブの開閉（UI抜本改修 第2段階）：詳細領域を grid-template-rows
+   の 0fr↔1fr で伸縮させる。スプリング寄りのイージングで高さと透明度を
+   同時に遷移させ、閉じている間は visibility:hidden でフォーカスも外す
+   （visibility は閉じ終わった瞬間に切り替わるよう遅延させる）。
+   閉じた後は JS 側で中身をアンマウントする（INBOX ステージ3）ため、
+   閉時の visibility は監査の目安として残す。
+   data-speed="fast" は応答フォーム用で 0.2 秒（決定 160〜220ms）。 */
+.collapsible-region {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    grid-template-rows 0.38s cubic-bezier(0.34, 1.3, 0.64, 1),
+    opacity 0.28s ease,
+    visibility 0s linear 0.38s;
+}
+.collapsible-region[data-speed="fast"] {
+  transition:
+    grid-template-rows 0.2s cubic-bezier(0.34, 1.3, 0.64, 1),
+    opacity 0.15s ease,
+    visibility 0s linear 0.2s;
+}
+.collapsible-region[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  visibility: visible;
+  transition:
+    grid-template-rows 0.38s cubic-bezier(0.34, 1.3, 0.64, 1),
+    opacity 0.28s ease,
+    visibility 0s;
+}
+.collapsible-region[data-open="true"][data-speed="fast"] {
+  transition:
+    grid-template-rows 0.2s cubic-bezier(0.34, 1.3, 0.64, 1),
+    opacity 0.15s ease,
+    visibility 0s;
+}
+.collapsible-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* 対応待ちリストの行の増減：新規行は下から薄く入り、消える行は
+   フェードアウトする。残りの行の詰め／広がりは FLIP（WAAPI）側が
+   担当するので、ここは行自身の出現・消滅だけを見る。 */
+@keyframes waiting-row-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes waiting-row-leave {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+.waiting-row-enter {
+  animation: waiting-row-enter 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.waiting-row-leaving {
+  animation: waiting-row-leave 0.24s ease-in forwards;
+}
+
+/* キュー初回表示のスタッガー（UI抜本改修 第3段階）：セッション内で
+   キューを最初に表示した時だけ、上位数行が少しずつ遅れて薄く入る
+   （遅延は行側の animation-delay で付ける）。ポーリング更新・タブ
+   再表示では付けない。順位はアニメーションに頼らず常に番号で示す。 */
+@keyframes queue-row-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.queue-row-enter {
+  animation: queue-row-enter 0.7s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .collapsible-region {
+    transition: none;
+  }
+  .waiting-row-enter,
+  .waiting-row-leaving,
+  .queue-row-enter {
+    animation: none;
+  }
+}
+
+/* ===== 段7-C-1「動き」（仕様 §10.15、subtask 1813） =====
+   本人の希望（2026-11-29）で、目につく要素には基本的に全部
+   アニメーションを付ける段。ここに集めたのは (1) 済確定の
+   円形フィル＋チェック描画（7C-1） (2) シートの開閉
+   (3) 画面（タブ）遷移 (4) 押下フィードバック。進捗の光の
+   流れは .vis-fill-shine、カウントアップは JS 側
+   （AnimatedNumber）。prefers-reduced-motion ではこの段の
+   動きをまとめて止め、静的な切り替えに落とす。 */
+
+/* (1) 済確定の祝福（7C-1、W-6）：確定ボタンの上に円形フィルが
+   中心から広がり（clip-path: circle、約260ms）、続いてチェック
+   が線描画される（約200ms・遅延約120ms）。再生後にパネルは
+   従来どおり閉じ、カードの退場は既存の waiting-row-leaving
+   （0.24s）が担う。 */
+@keyframes vis-done-fill {
+  from {
+    clip-path: circle(0% at 50% 50%);
+  }
+  to {
+    clip-path: circle(75% at 50% 50%);
+  }
+}
+.vis-done-fill {
+  clip-path: circle(75% at 50% 50%);
+  animation: vis-done-fill 0.26s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes vis-done-check {
+  from {
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+.vis-done-check-path {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 0;
+  animation: vis-done-check 0.2s ease-out 0.12s both;
+}
+
+/* (2) シートの開閉（ActionSheet）：開く時は下から滑り上がり＋
+   背景フェード、閉じる時は約200msの退場を JS 側が待ってから
+   アンマウントする。下スワイプ操作中は JS が transform を
+   直接書くため、アニメーション側の transform と競合しない
+   よう退場はクラス付け替え方式にする。 */
+@keyframes vis-sheet-in {
+  from {
+    opacity: 0;
+    transform: translateY(28px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes vis-sheet-out {
+  from {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(28px);
+  }
+}
+@keyframes vis-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes vis-fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+.vis-sheet-panel {
+  /* fill は backwards のみ：入場アニメーションの終了後に
+     transform を残すと、下スワイプ操作のインライン transform
+     （dragY）をアニメーション側が上書きしてしまうため。 */
+  animation: vis-sheet-in 0.32s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+.vis-sheet-panel-out {
+  animation: vis-sheet-out 0.2s ease-in both;
+}
+.vis-sheet-backdrop {
+  animation: vis-fade-in 0.25s ease-out both;
+}
+.vis-sheet-backdrop-out {
+  animation: vis-fade-out 0.2s ease-in both;
+}
+
+/* (3) 画面遷移：タブを切り替えた時だけ、パネル全体が薄く
+   上がりながら入る（約0.38s）。キーはタブ側の条件描画で
+   マウントし直されるため、ポーリング更新では再実行しない。
+   fill は backwards のみ（終了後に transform を残さない）。 */
+@keyframes vis-screen-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.vis-screen-enter {
+  animation: vis-screen-in 0.38s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+/* (4) 押下フィードバック：タップした瞬間に少し沈む（モックの
+   .tap／済ボタンの scale .955 と同じ考え方）。対象は
+   .vis-pressable を付けた要素と、済／やり直しのピル。 */
+.vis-pressable {
+  transition: transform 0.12s ease-out;
+}
+.vis-pressable:active {
+  transform: scale(0.97);
+}
+.vis-done-btn,
+.vis-redo-btn {
+  transition: transform 0.12s ease-out;
+}
+.vis-done-btn:active,
+.vis-redo-btn:active {
+  transform: scale(0.97);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vis-done-fill,
+  .vis-done-check-path,
+  .vis-sheet-panel,
+  .vis-sheet-panel-out,
+  .vis-sheet-backdrop,
+  .vis-sheet-backdrop-out,
+  .vis-screen-enter {
+    animation: none;
+  }
+  .vis-pressable,
+  .vis-done-btn,
+  .vis-redo-btn {
+    transition: none;
+  }
+  .vis-pressable:active,
+  .vis-done-btn:active,
+  .vis-redo-btn:active {
+    transform: none;
+  }
+}
+
+/* Phone tap targets: at least 44px tall.
+   見た目ラウンド第2段・段5（§8.1、subtask 1799）：全ボタンの当たり
+   判定44px保証。従来の32px保証から引き上げた。見た目の大きさと
+   当たり判定は分けてよいが、個別のボタンがこの基準を下回る作りは
+   残さない。 */
+@layer base {
+  button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
+    min-height: 2.75rem;
+  }
+}

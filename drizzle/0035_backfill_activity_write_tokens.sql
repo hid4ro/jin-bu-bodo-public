@@ -1,0 +1,1 @@
+UPDATE `people_activities` SET `write_token` = substr(lower(hex(randomblob(4))), 1, 8) || '-' || substr(lower(hex(randomblob(2))), 1, 4) || '-4' || substr(lower(hex(randomblob(2))), 2, 3) || '-' || substr('89ab', abs(random()) % 4 + 1, 1) || substr(lower(hex(randomblob(2))), 2, 3) || '-' || substr(lower(hex(randomblob(6))), 1, 12) WHERE `write_token` IS NULL;
