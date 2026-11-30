@@ -1,0 +1,417 @@
+// C1：畳んだキューカードの情報量整理（item 69 subtask 1904）。
+// 仕様の正は card_detail_clutter_integration_20261129.md の C1 行
+// （2026-11-29 三者面談の統合確定＋本人決定）。
+// 畳んだキューカードは2段だけにする：
+// - 1段目：タイトル＋作業中表示＋顔（＋未回答の確認依頼がある時
+//   だけタイトル横に小さな「確認待ち」の印、＋「次に着手」の印）
+// - 2段目：「次：」＋1行＋作業中サブタスクの進捗バー（細いバー）
+// 外したもの（行き先は展開時の詳細へ）：「応答を取り消す」ボタン、
+// 確認依頼の状態行、「キュー内」チップ、サブタスクの N/M 数字、
+// 締切・固定中・「⚠ 確認が必要」のメタ行。
+// 順位なしの行（その他の案件）は従来どおり（メタ行あり・「次」
+// なし・バーなし）で、ピクセル同一に保つ。
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { spaceQueryClient } from "@hatch/space-sdk/client";
+import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  QueueRow,
+  firstNextLine,
+  queueRowWorkingProgress,
+  workingSubtaskRecordedPct,
+  type LiveSub,
+  type SummaryItem,
+} from "./App";
+
+const NOW = new Date("2026-12-01T03:30:00+09:00");
+
+// waitingW1_1884.test.ts と同じ fixture の形（QueueRow が触る欄を
+// 全部持つ）。status はキュー行なので null、rank あり。
+function makeItem(overrides: Partial<SummaryItem> = {}): SummaryItem {
+  const item = {
+    id: 77,
+    category: "UI改修",
+    title: "進捗ボード UI改善",
+    status: null,
+    waiting_request_id: null,
+    waiting_request: null,
+    waiting_listed: false,
+    waiting_lifecycle: null,
+    work_availability: null,
+    queue_excluded: false,
+    queue_cleanup_candidate: false,
+    queue_cleanup_hold: false,
+    permanent_mission: false,
+    homework_default: false,
+    priority: "中",
+    rank: 3,
+    rank_locked: false,
+    rank_restore_pending: false,
+    status_note: null,
+    deliverable_label: null,
+    deliverable_url: null,
+    next_step: "次の手順を書く",
+    next_title: "次のサブタスク名",
+    next_startable_title: null,
+    report: null,
+    report_updated_at: null,
+    people: "はなちゃん",
+    deadline: null,
+    start_at: null,
+    end_at: null,
+    est_start_at: null,
+    est_end_at: null,
+    updated_at: "2026-12-01T03:20:00",
+    content_updated_at: "2026-12-01T03:20:00",
+    subtasks: [],
+    files: [],
+    subtask_count: 2,
+    subtask_done_count: 1,
+    has_report: false,
+    live_subtasks: [],
+    sub_range_start: null,
+  };
+  return { ...item, ...overrides } as unknown as SummaryItem;
+}
+
+// 作業中サブタスクの fixture。NOW の30分前に開始、10分前に更新
+// されたため「確認が必要」にはならない（3時間ルール）。
+function workingSub(overrides: object = {}): LiveSub {
+  return {
+    id: 11,
+    title: "作業中のサブタスク",
+    people: "はなちゃん",
+    start_at: "2026-12-01T03:00:00+09:00",
+    progress_pct: 40,
+    progress_done_count: null,
+    progress_total_count: null,
+    done: false,
+    paused_at: null,
+    content_updated_at: "2026-12-01T03:20:00+09:00",
+    updated_at: "2026-12-01T03:20:00+09:00",
+    ...overrides,
+  } as unknown as LiveSub;
+}
+
+// 確認依頼の fixture（描画に必要な欄だけを持つ）。
+const openWaitingRequest = {
+  request_id: "r1",
+  instruction: "表示を確認してください。",
+  instruction_auto: false,
+  answer_mode: "standalone",
+  target_subtask_id: null,
+  target_label: "ホーム画面",
+  target_version: "v3.9.36",
+  prerequisites: null,
+  done_criteria: null,
+} as unknown as NonNullable<SummaryItem["waiting_request"]>;
+const awaitingLifecycle = {
+  stage: "awaiting_response",
+  created_at: "2026-12-01T03:00:00",
+  resolved_at: null,
+  resolved_kind: null,
+} as unknown as NonNullable<SummaryItem["waiting_lifecycle"]>;
+const completedLifecycle = {
+  stage: "completed",
+  created_at: "2026-12-01T03:00:00",
+  resolved_at: "2026-12-01T03:15:00",
+  resolved_kind: "done",
+} as unknown as NonNullable<SummaryItem["waiting_lifecycle"]>;
+
+function renderQueueRow(item: SummaryItem, extra: object = {}) {
+  return renderToStaticMarkup(
+    createElement(
+      QueryClientProvider,
+      { client: spaceQueryClient },
+      createElement(QueueRow, {
+        item,
+        now: NOW,
+        expanded: false,
+        onToggle: () => {},
+        onEdit: () => {},
+        inSheet: true,
+        ...extra,
+      }),
+    ),
+  );
+}
+
+describe("workingSubtaskRecordedPct（記録済み進捗だけ・未記録は null）", () => {
+  const fields = (overrides: object = {}) =>
+    ({
+      done: false,
+      people: "はなちゃん",
+      progress_pct: null,
+      est_minutes: null,
+      progress_done_count: null,
+      progress_total_count: null,
+      progress_anchor_at: null,
+      route: "direct",
+      start_at: null,
+      paused_at: null,
+      ...overrides,
+    }) as unknown as Parameters<typeof workingSubtaskRecordedPct>[0];
+
+  test("progress_pct をそのまま返す", () => {
+    expect(workingSubtaskRecordedPct(fields({ progress_pct: 40 }))).toBe(40);
+  });
+
+  test("件数方式は done/total から", () => {
+    expect(
+      workingSubtaskRecordedPct(
+        fields({ progress_done_count: 3, progress_total_count: 4 }),
+      ),
+    ).toBe(75);
+  });
+
+  test("未記録は null（0% としない）", () => {
+    expect(workingSubtaskRecordedPct(fields({}))).toBeNull();
+  });
+
+  test("done なら 100", () => {
+    expect(workingSubtaskRecordedPct(fields({ done: true }))).toBe(100);
+  });
+
+  test("100 を超えたらクランプ", () => {
+    expect(workingSubtaskRecordedPct(fields({ progress_pct: 150 }))).toBe(
+      100,
+    );
+    expect(
+      workingSubtaskRecordedPct(
+        fields({ progress_done_count: 5, progress_total_count: 4 }),
+      ),
+    ).toBe(100);
+  });
+
+  // 再レビュー指摘の推奨修正：負の件数は 0 にクランプする。
+  test("done が負なら 0%（負数ガード）", () => {
+    expect(
+      workingSubtaskRecordedPct(
+        fields({ progress_done_count: -2, progress_total_count: 4 }),
+      ),
+    ).toBe(0);
+  });
+});
+
+describe("queueRowWorkingProgress（主担当＝最も遅く開始したもの）", () => {
+  const sub = (overrides: object = {}) => workingSub(overrides);
+
+  test("作業中サブタスクが1件ならその進捗", () => {
+    expect(queueRowWorkingProgress([sub({ progress_pct: 40 })])).toBe(40);
+  });
+
+  test("複数なら最も遅く開始したものの進捗", () => {
+    expect(
+      queueRowWorkingProgress([
+        sub({ id: 1, start_at: "2026-12-01T03:00:00+09:00", progress_pct: 20 }),
+        sub({ id: 2, start_at: "2026-12-01T03:10:00+09:00", progress_pct: 60 }),
+      ]),
+    ).toBe(60);
+  });
+
+  test("主担当の進捗が未記録なら null（他の作業中の進捗で代用しない）", () => {
+    expect(
+      queueRowWorkingProgress([
+        sub({ id: 1, start_at: "2026-12-01T03:00:00+09:00", progress_pct: 20 }),
+        sub({
+          id: 2,
+          start_at: "2026-12-01T03:10:00+09:00",
+          progress_pct: null,
+        }),
+      ]),
+    ).toBeNull();
+  });
+
+  test("作業中サブタスク無しなら null", () => {
+    expect(queueRowWorkingProgress([])).toBeNull();
+  });
+});
+
+describe("firstNextLine（「次」は先頭の1行だけ）", () => {
+  test("複数行なら先頭の空でない行だけ", () => {
+    expect(firstNextLine("一行目\n二行目\n三行目")).toBe("一行目");
+    expect(firstNextLine("\n  二行目\n三行目")).toBe("二行目");
+  });
+
+  test("1行ならそのまま", () => {
+    expect(firstNextLine("次のサブタスク名")).toBe("次のサブタスク名");
+  });
+
+  test("空・空白だけ・null は null", () => {
+    expect(firstNextLine("")).toBeNull();
+    expect(firstNextLine("  \n \n")).toBeNull();
+    expect(firstNextLine(null)).toBeNull();
+    expect(firstNextLine(undefined)).toBeNull();
+  });
+});
+
+describe("畳んだキューカードの最終形（C1）", () => {
+  test("順位あり：タイトル・作業中バッジ・顔・「次」1行・バーがある", () => {
+    const html = renderQueueRow(
+      makeItem({ live_subtasks: [workingSub()] }),
+    );
+    expect(html).toContain("進捗ボード UI改善");
+    expect(html).toContain("作業中");
+    expect(html).toContain("作業中の担当：はなちゃん");
+    expect(html).toContain("次：");
+    expect(html).toContain("次のサブタスク名");
+    // バーは作業中サブタスクの進捗 40%（完了率 1/2 ではない）。
+    expect(html).toContain('role="progressbar"');
+    expect(html).toContain('aria-label="作業中のサブタスクの進捗 40%"');
+    expect(html).toContain("width:40%");
+  });
+
+  test("順位あり：N/M・締切・固定中・「⚠ 確認が必要」が出ない", () => {
+    const html = renderQueueRow(
+      makeItem({
+        live_subtasks: [workingSub()],
+        deadline: "2026-12-05T00:00:00",
+        rank_locked: true,
+      }),
+    );
+    expect(html).not.toContain("サブタスク 1/2");
+    expect(html).not.toContain("締切");
+    expect(html).not.toContain("固定中");
+    expect(html).not.toContain("⚠ 確認が必要");
+  });
+
+  test("順位あり：「次」は next_step の先頭行だけ（2行目以降は出ない）", () => {
+    const html = renderQueueRow(
+      makeItem({
+        next_title: null,
+        next_step: "一行目\n二行目\n三行目",
+      }),
+    );
+    expect(html).toContain("一行目");
+    expect(html).not.toContain("二行目");
+    expect(html).not.toContain("三行目");
+  });
+
+  test("順位あり：「次に着手」の印の行は着手可の先頭を指す", () => {
+    const html = renderQueueRow(
+      makeItem({
+        next_title: "次のサブタスク名",
+        next_startable_title: "着手可のサブタスク",
+      }),
+      { isNextCandidate: true },
+    );
+    expect(html).toContain("次に着手");
+    expect(html).toContain("着手可のサブタスク");
+    expect(html).not.toContain("次のサブタスク名");
+  });
+
+  test("未回答の確認依頼がある時だけタイトル横に「確認待ち」の印", () => {
+    const withRequest = renderQueueRow(
+      makeItem({
+        waiting_request_id: "r1",
+        waiting_request: openWaitingRequest,
+        waiting_listed: true,
+        waiting_lifecycle: awaitingLifecycle,
+      }),
+    );
+    expect(withRequest).toContain("確認待ち");
+    const withoutRequest = renderQueueRow(makeItem({}));
+    expect(withoutRequest).not.toContain("確認待ち");
+  });
+
+  test("作業中でない行にバーが出ない", () => {
+    const html = renderQueueRow(makeItem({}));
+    expect(html).not.toContain('role="progressbar"');
+  });
+
+  test("作業中でも進捗が未記録ならバーが出ない", () => {
+    const html = renderQueueRow(
+      makeItem({ live_subtasks: [workingSub({ progress_pct: null })] }),
+    );
+    expect(html).not.toContain('role="progressbar"');
+  });
+
+  test("展開時の「応答を取り消す」は畳んだ行に出ない", () => {
+    const html = renderQueueRow(
+      makeItem({
+        waiting_request_id: "r1",
+        waiting_request: openWaitingRequest,
+        waiting_listed: true,
+        waiting_lifecycle: completedLifecycle,
+      }),
+    );
+    expect(html).not.toContain("取り消す");
+  });
+
+  test("順位なし行は従来どおり：メタ行あり・「次」なし・バーなし", () => {
+    const html = renderQueueRow(
+      makeItem({
+        rank: null,
+        live_subtasks: [workingSub()],
+        deadline: "2026-12-05T00:00:00",
+      }),
+    );
+    expect(html).toContain("サブタスク 1/2");
+    expect(html).toContain("締切");
+    expect(html).not.toContain("次：");
+    expect(html).not.toContain('role="progressbar"');
+  });
+
+  // 再レビュー指摘の穴①：順位なし行×確認依頼。タイトル横の
+  // 「確認待ち」とメタ行の「対応待ち」が二重に出ていたため、
+  // タイトル横の印は順位ありの行だけに絞った。
+  test("順位なし行×確認依頼：メタ行の「対応待ち」だけ出て「確認待ち」は出ない", () => {
+    const html = renderQueueRow(
+      makeItem({
+        rank: null,
+        status: "対応待ち",
+        waiting_request_id: "r1",
+        waiting_request: openWaitingRequest,
+        waiting_listed: true,
+        waiting_lifecycle: awaitingLifecycle,
+      }),
+    );
+    expect(html).toContain("対応待ち");
+    expect(html).not.toContain("確認待ち");
+  });
+
+  // 再レビュー指摘の穴②：展開時。行の「次」1行と進捗バーは
+  // 畳んだ時だけのもので、展開時は詳細上部の集計バーが担う。
+  test("展開時：行の「次」1行と進捗バーは出ない", () => {
+    const html = renderQueueRow(makeItem({ live_subtasks: [workingSub()] }), {
+      expanded: true,
+    });
+    expect(html).not.toContain("次：");
+    expect(html).not.toContain('role="progressbar"');
+  });
+});
+
+describe("畳んだキューカードのソース文面（C1）", () => {
+  const appSource = readFileSync(join(__dirname, "App.tsx"), "utf-8");
+  const queueRowBlock = (() => {
+    const start = appSource.indexOf("function QueueRowView(");
+    const end = appSource.indexOf("const QueueRow = memo", start);
+    return appSource.slice(start, end);
+  })();
+
+  test("メタ行は順位なしの分岐にだけ残る", () => {
+    // メタ行は shownRank == null の分岐にだけ残る。
+    expect(queueRowBlock).toContain("shownRank == null");
+    const metaStart = queueRowBlock.indexOf(
+      "{!detailOpen && shownRank == null && (",
+    );
+    expect(metaStart).toBeGreaterThanOrEqual(0);
+    const metaEnd = queueRowBlock.indexOf(
+      "{/* C1：畳んだキューカードの2段目。",
+      metaStart,
+    );
+    expect(metaEnd).toBeGreaterThan(metaStart);
+    const metaBlock = queueRowBlock.slice(metaStart, metaEnd);
+    expect(metaBlock).toContain("サブタスク");
+    expect(metaBlock).toContain("締切");
+    // 「固定中」は詳細ヘッダーへ移したためメタ行には無い。
+    expect(metaBlock).not.toContain("固定中");
+  });
+
+  test("行に「確認依頼：」の文言が無い（1824 の断言を維持）", () => {
+    expect(queueRowBlock).not.toContain("確認依頼：");
+  });
+});

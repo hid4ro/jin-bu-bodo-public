@@ -1,0 +1,531 @@
+{
+  "version": "7",
+  "dialect": "sqlite",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "6",
+      "when": 1794797354625,
+      "tag": "0001_initial",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1794797354625,
+      "tag": "0002_items_table_replace_entries",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1794797908345,
+      "tag": "0003_add_start_and_end_dates",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1794798287143,
+      "tag": "0004_merge_closed_into_done_and_add_people",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1794798604332,
+      "tag": "0005_add_subtasks_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1794798765817,
+      "tag": "0006_add_people_to_subtasks",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1794798765817,
+      "tag": "0007_add_people_activities_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1794799447772,
+      "tag": "0008_add_subtask_start_and_end_dates",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1794800456634,
+      "tag": "0009_add_estimated_dates",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1794815134834,
+      "tag": "0010_add_subtask_execution_record_fields",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1794815657546,
+      "tag": "0011_add_priority_to_items",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1794816101585,
+      "tag": "0012_add_subtask_priority_and_action_groups",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1794816101585,
+      "tag": "0013_add_rank_to_items",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "6",
+      "when": 1794819065115,
+      "tag": "0014_add_item_files_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "6",
+      "when": 1794828508324,
+      "tag": "0015_add_content_updated_at",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "6",
+      "when": 1794829256603,
+      "tag": "0016_abolish_active_and_deferred_statuses",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "6",
+      "when": 1794860805082,
+      "tag": "0017_add_report_to_items",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "6",
+      "when": 1794978661913,
+      "tag": "0018_add_subtask_failure_record_fields",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "6",
+      "when": 1794979867499,
+      "tag": "0019_add_recovery_detail_to_subtasks",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "6",
+      "when": 1794989165193,
+      "tag": "0020_add_item_link_to_people_activities",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "6",
+      "when": 1794995407330,
+      "tag": "0021_add_subtask_progress_fields",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "6",
+      "when": 1794995504880,
+      "tag": "0022_add_subtask_progress_counts",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "6",
+      "when": 1794996100408,
+      "tag": "0023_add_is_returned_to_subtasks",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "6",
+      "when": 1795004603752,
+      "tag": "0024_add_waiting_request_id_and_operations",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "6",
+      "when": 1795006292303,
+      "tag": "0025_add_waiting_request_id_invariant_triggers",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "6",
+      "when": 1795007203474,
+      "tag": "0026_move_future_subtask_starts_to_estimates",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "6",
+      "when": 1795008157768,
+      "tag": "0027_normalize_datetime_separators",
+      "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "6",
+      "when": 1795009251958,
+      "tag": "0028_normalize_datetime_seconds",
+      "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "6",
+      "when": 1795010359358,
+      "tag": "0029_add_write_token_to_subtasks_and_activities",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "6",
+      "when": 1795010359358,
+      "tag": "0030_convert_offset_datetimes_to_tokyo_naive",
+      "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "6",
+      "when": 1795011628163,
+      "tag": "0031_convert_colonless_offset_datetimes",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "6",
+      "when": 1795017042385,
+      "tag": "0032_add_subtask_pause_fields",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "6",
+      "when": 1795018102427,
+      "tag": "0033_add_subtask_progress_anchor",
+      "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "6",
+      "when": 1795018805409,
+      "tag": "0034_add_subtask_comparison_record_fields",
+      "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "6",
+      "when": 1795042021568,
+      "tag": "0035_backfill_activity_write_tokens",
+      "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "6",
+      "when": 1795075593900,
+      "tag": "0036_activities_per_assignment",
+      "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "6",
+      "when": 1795088630618,
+      "tag": "0037_clear_completed_item_ranks",
+      "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "6",
+      "when": 1795090000000,
+      "tag": "0038_compact_ranks_on_item_completion",
+      "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "6",
+      "when": 1795106808450,
+      "tag": "0039_add_waiting_done_deliveries",
+      "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "6",
+      "when": 1795110000000,
+      "tag": "0040_add_waiting_queue_holds",
+      "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "6",
+      "when": 1795111000000,
+      "tag": "0041_reconcile_waiting_queue_membership",
+      "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "6",
+      "when": 1795162000000,
+      "tag": "0042_add_waiting_redo_deliveries",
+      "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "6",
+      "when": 1795163000000,
+      "tag": "0043_add_rank_lock",
+      "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "6",
+      "when": 1795164000000,
+      "tag": "0044_enforce_rank_lock_boundaries",
+      "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "6",
+      "when": 1795171162719,
+      "tag": "0045_locked_completion_leaves_queue",
+      "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "6",
+      "when": 1795246000000,
+      "tag": "0046_add_waiting_requests",
+      "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "6",
+      "when": 1795251600000,
+      "tag": "0047_add_queue_exclusions",
+      "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "6",
+      "when": 1795255200000,
+      "tag": "0048_add_queue_cleanup_holds",
+      "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "6",
+      "when": 1795260020898,
+      "tag": "0049_cleanup_people_spaces",
+      "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "6",
+      "when": 1795262400000,
+      "tag": "0050_cleanup_people_token_trim",
+      "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "6",
+      "when": 1795320430333,
+      "tag": "0051_add_queue_reorder_events",
+      "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "6",
+      "when": 1795320430333,
+      "tag": "0052_queue_reorder_events_fix",
+      "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "6",
+      "when": 1795320430333,
+      "tag": "0053_add_permanent_mission",
+      "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "6",
+      "when": 1795320430333,
+      "tag": "0054_add_queue_reorder_request_fingerprint",
+      "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "6",
+      "when": 1795327130322,
+      "tag": "0055_add_waiting_request_listing",
+      "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "6",
+      "when": 1795332000000,
+      "tag": "0056_waiting_request_open_unique",
+      "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "6",
+      "when": 1795333376923,
+      "tag": "0057_waiting_response_target_binding",
+      "breakpoints": true
+    },
+    {
+      "idx": 57,
+      "version": "6",
+      "when": 1795333376923,
+      "tag": "0058_waiting_response_version_recorded",
+      "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "6",
+      "when": 1795335023519,
+      "tag": "0059_add_waiting_stale_checks",
+      "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "6",
+      "when": 1795335600000,
+      "tag": "0060_waiting_stale_check_claim",
+      "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "6",
+      "when": 1795336200000,
+      "tag": "0061_waiting_stale_check_token_revision",
+      "breakpoints": true
+    },
+    {
+      "idx": 61,
+      "version": "6",
+      "when": 1795336800000,
+      "tag": "0062_add_homework_flag",
+      "breakpoints": true
+    },
+    {
+      "idx": 62,
+      "version": "6",
+      "when": 1795344400000,
+      "tag": "0063_add_reorder_learning_stage2",
+      "breakpoints": true
+    },
+    {
+      "idx": 63,
+      "version": "6",
+      "when": 1795344600000,
+      "tag": "0064_add_waiting_recheck_plans",
+      "breakpoints": true
+    },
+    {
+      "idx": 64,
+      "version": "6",
+      "when": 1795345200000,
+      "tag": "0065_queue_reorder_proposals",
+      "breakpoints": true
+    },
+    {
+      "idx": 65,
+      "version": "6",
+      "when": 1795348800000,
+      "tag": "0066_waiting_recheck_expectations",
+      "breakpoints": true
+    },
+    {
+      "idx": 66,
+      "version": "6",
+      "when": 1795352400000,
+      "tag": "0067_waiting_recheck_triggers",
+      "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "6",
+      "when": 1795405261912,
+      "tag": "0068_waiting_done_result_status",
+      "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "6",
+      "when": 1795406519104,
+      "tag": "0069_waiting_request_answer_mode",
+      "breakpoints": true
+    },
+    {
+      "idx": 69,
+      "version": "6",
+      "when": 1795408096392,
+      "tag": "0070_waiting_request_answer_mode_backfill",
+      "breakpoints": true
+    },
+    {
+      "idx": 70,
+      "version": "6",
+      "when": 1795410000000,
+      "tag": "0071_waiting_request_answer_mode_backfill_fix",
+      "breakpoints": true
+    },
+    {
+      "idx": 71,
+      "version": "6",
+      "when": 1795413600000,
+      "tag": "0072_waiting_request_answer_mode_provenance_fix",
+      "breakpoints": true
+    },
+    {
+      "idx": 72,
+      "version": "6",
+      "when": 1795417200000,
+      "tag": "0073_waiting_request_answer_mode_evidence_scope",
+      "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "6",
+      "when": 1795420800000,
+      "tag": "0074_waiting_request_instruction_auto",
+      "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "6",
+      "when": 1795856036451,
+      "tag": "0075_add_waiting_request_questions_and_answers",
+      "breakpoints": true
+    }
+  ]
+}

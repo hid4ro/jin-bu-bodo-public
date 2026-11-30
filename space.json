@@ -1,0 +1,8 @@
+{
+  "entry": "client/dist/index.html",
+  "managedCronJobs": [],
+  "name": "進捗ボード",
+  "platformVersion": 31,
+  "runtime": "typescript",
+  "slug": "jin-bu-bodo"
+}
