@@ -20,7 +20,11 @@
 // 対応済み（送信ボタンの disabled に buttonsDisabled を含めた）。
 // ここでは描画で担保する。
 // - 細かい点(b) next_step 分岐に defaultOpen が無い → request 分岐と
-// 同じく依頼があるときは既定で開く。
+// 同じく依頼があるときは既定で開く。【item 69 subtask 2091、
+// 2026-12-01 本人指示で上書き】この「依頼があれば既定で開く」は
+// 廃止され、初期表示は subtask 2007 のルール（5項目以下は全開、
+// 6項目以上は畳む。依頼の有無では変えない）へ復帰した。下の
+// (b) の検証は新仕様に合わせて書き換えてある。
 // - 細かい点(c) 同じ案件の応答カードが2つ出ると done-comment-… や
 // アンカーIDが重複する → 呼び出し側固有の接尾辞を付け、一覧側の
 // アンカー id は付けない（行き先は詳細側だけ）。
@@ -414,8 +418,8 @@ buttonTagHasDisabled(collapsedHtml, "の質問に回答する"),
 });
 });
 
-describe("細かい点(b)：next_step 分岐でも依頼があれば既定で開く", () => {
-test("依頼文が空の従来依頼で、6項目の手順が全文出る", () => {
+describe("細かい点(b) の後継（subtask 2091）：next_step 分岐でも依頼の有無で初期表示を変えない", () => {
+test("依頼文が空の従来依頼で、6項目の手順は畳まれる（2007 ルール）", () => {
 const item = makeItem({
 waiting_request: {
 request_id: "req-legacy",
@@ -445,7 +449,7 @@ expandedOverride: true,
 onExpandedChange: () => {},
 waitingResponse: { latestItem: item, onEditingChange: () => {}},
 });
-expect(html).toContain("手順6");
-expect(html).not.toContain("確認手順を見る");
+expect(html).toContain("確認手順を見る（全6項目）");
+expect(html).not.toContain("手順6");
 });
 });

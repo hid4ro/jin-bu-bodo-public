@@ -8922,22 +8922,21 @@ function QueueCleanupDisplay({ item }: { item: SummaryItem }) {
    6項目以上は「確認手順を見る（全N項目）」に畳み、タップで
    全文を開く。項目数は本人向けの番号付き手順（step）だけを
    数える。描画そのものは NextStepText（「次」ラベル＋手順
-   リスト）に委ねる。 */
+   リスト）に委ねる。
+   【item 69 subtask 2091、2026-12-01 本人指示】subtask 2045
+   （ディベート統合案）で入れた「確認依頼があるときは初期展開
+   にする」は廃止し、この項目数ルールへ復帰した。依頼の有無
+   では初期表示を変えない。 */
 export function WaitingProcedureText({
   text,
   blocks,
-  defaultOpen,
 }: {
   text: string;
   /** 呼び出し側で splitWaitingProcedure 済みのブロック。渡された
       ときはここでテキストを再分割しない（subtask 2028）。 */
   blocks?: NextStepBlock[];
-  /** 【item 69 subtask 2045、ディベート統合案】対応待ちは初期
-      展開にする（6項目以上でも、確認依頼があるときは最初から
-      開く）。依頼なしのときは従来どおり 5項目以下だけ全開。 */
-  defaultOpen?: boolean;
 }) {
-  const [open, setOpen] = useState(defaultOpen ?? false);
+  const [open, setOpen] = useState(false);
   const user = blocks ?? splitNextSteps(text).user;
   const stepCount = user.filter((b) => b.type === "step").length;
   if (user.length === 0) return null;
@@ -9888,7 +9887,6 @@ export function ItemCard({
                           <WaitingProcedureText
                             text={cardContent.supplement}
                             blocks={procedureBlocks}
-                            defaultOpen={item.waiting_request != null}
                           />
                         </div>
                       )}
@@ -9898,14 +9896,6 @@ export function ItemCard({
                       <WaitingProcedureText
                         text={headlineSplit.rest}
                         blocks={procedureBlocks}
-                        // 【item 69 subtask 2045 fix2、くろにゃん
-                        // 指摘・細かい点(b)】依頼文が空の従来依頼
-                        // では要約が next_step 分岐に入るが、ここ
-                        // には defaultOpen が無かったため、依頼が
-                        // あっても6項目以上の手順が畳まれたままに
-                        // なっていた。request 分岐と同じく、依頼が
-                        // あるときは既定で開く。
-                        defaultOpen={item.waiting_request != null}
                       />
                     ) : null
                   ) : cardContent.kind === "status_note" ? (
