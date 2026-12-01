@@ -5,6 +5,7 @@ memo,
 useCallback,
 useContext,
 useEffect,
+useId,
 useLayoutEffect,
 useMemo,
 useRef,
@@ -245,7 +246,7 @@ import {
 // クライアント側のこの定数とサーバー側の CLIENT_BUILD_ID を必ず同じ
 // 値に更新すること。片方だけ変えると、開いている旧版が「新しい版が
 // 公開されています」と誤検知／未検知になる。
-const CLIENT_BUILD_ID = "20261201-debate-integration-2045-fix1";
+const CLIENT_BUILD_ID = "20261201-debate-integration-2045-fix2";
 
 export type Item = ApiResponse<typeof api, "listItems">["items"][number];
 // 保存されるステータスは 対応待ち／結果待ち／完了 の3つだけ。
@@ -5775,7 +5776,12 @@ function kickWaitingSync(operationId: string): void {
 
 type WaitingResponseProps = {
   latestItem: SummaryItem | null;
-  onEditingChange: (itemId: number, editing: boolean) => void;
+  // 【item 69 subtask 2045 fix2、くろにゃん指摘4】編集中ピンは
+  // 持ち主ごとに数える（waitingEditingStore）。呼び出し側は
+  // setWaitingEditing をそのまま渡し、WaitingResponseActions
+  // 側で自分の useId を持ち主として結び付ける。一覧と詳細の
+  // 別マウントが同じ案件のピンを奪い合わないようにするため。
+  onEditingChange: (owner: string, itemId: number, editing: boolean) => void;
   // 【subtask 2028、再レビュー修正】手順末尾の「OKなら済」の一文。
   // 仕切り線（mt-5 border-t pt-3）の内側・ボタン群の直上に置くため、
   // 呼び出し側で外に描かず prop で渡す。外に置くと線が間に挟まって
@@ -5859,16 +5865,26 @@ const OTHER_OPTION_LABEL = "その他";
 function WaitingQuestionsForm({
   item,
   panelOpen,
+  expanded = true,
+  onExpand,
   onEditingChange,
   onOpenRedo,
   buttonsDisabled,
   okLine,
   onClose,
+  idSuffix,
 }: {
   item: SummaryItem;
   /** やり直しパネルが開いている間は、フォーム入力が無くても
       ピンを外さない（パネル側がピンを握る）。 */
   panelOpen: boolean;
+  /** 【item 69 subtask 2045 fix2、くろにゃん指摘3】カードの展開
+      状態。畳んだときもフォームはマウントしたままティーザーだけ
+      を出し、入力 state を保持する。渡さないときは展開済みとして
+      扱う（QueueDetail など常に詳細側の呼び出し）。 */
+  expanded?: boolean;
+  /** 畳んだカードの「回答する」からカードを展開する導線。 */
+  onExpand?: () => void;
   onEditingChange: (itemId: number, editing: boolean) => void;
   /** やり直しボタンの挙動（親の done/redo パネルを開く）。 */
   onOpenRedo: () => void;
@@ -5880,6 +5896,11 @@ function WaitingQuestionsForm({
       ふーたんレビュー指摘1】一覧カードだけが渡す。詳細側は
       戻る導線があるため渡さない）。 */
   onClose?: () => void;
+  /** 【item 69 subtask 2045 fix2、くろにゃん指摘4(c)】一覧と詳細
+      で同じ案件のフォームが同時にマウントされたとき、自由入力欄
+      の id（q-free-…）が重複しないよう付ける呼び出し側固有の
+      接尾辞（WaitingResponseActions の useId 由来）。 */
+  idSuffix: string;
 }) {
   const queryClient = useQueryClient();
   const demoMode = useDemoMode();
@@ -5901,6 +5922,11 @@ function WaitingQuestionsForm({
   // displayItems ミラーが編集中の行を最新版で置き換えない）。
   // やり直しパネルが開いている間はピン解除をパネル側に任せ、
   // フォーム入力が無くても外さない。
+  // 【item 69 subtask 2045 fix2、くろにゃん指摘3】畳んだカード
+  // では入力が残っていてもピンは外す。フォームをマウントしたまま
+  // にしたため、畳んでも state は残るが、ピンを握ったままだと
+  // 表示版が凍結したまま先頭に固定され続ける。畳んだら表示は
+  // 最新版へ追従させ、開き直したときに effect がピンを立て直す。
   const hasAnyInput = questions.some(
     (_, i) => selections[i] != null || (texts[i] ?? "").trim() !== "",
   );
@@ -5914,18 +5940,21 @@ function WaitingQuestionsForm({
   const panelOpenRef = useRef(panelOpen);
   panelOpenRef.current = panelOpen;
   useEffect(() => {
-    if (hasAnyInput) onEditingChange(item.id, true);
+    if (hasAnyInput && expanded) onEditingChange(item.id, true);
     else if (!panelOpen) onEditingChange(item.id, false);
     // アンマウント時（または item.id 変更時）に編集中ピンを外す。
-    // フォームだけ消えて親が残る場合（カードを畳む／別カードへの
-    // 切替／request_id の差し替え）でも、ピンが残り続けて表示版
-    // が凍結したままになるのを防ぐ。パネルが開いている間はパネ
-    // ル側がピンを握るため外さない。親側（WaitingResponseActions）
-    // のアンマウント時解除と整合する。
+    // フォームだけ消えて親が残る場合（別カードへの切替／
+    // request_id の差し替え）でも、ピンが残り続けて表示版が凍結
+    // したままになるのを防ぐ。パネルが開いている間はパネル側が
+    // ピンを握るため外さない。親側（WaitingResponseActions）の
+    // アンマウント時解除と整合する。なおカードを畳むだけではこの
+    // 部品はアンマウントしない（fix2、指摘3：ティーザー表示へ
+    // 切り替えて state を保持する）。畳んだときのピン解除は上の
+    // effect（expanded 条件）が担う。
     return () => {
       if (!panelOpenRef.current) onEditingChange(item.id, false);
     };
-  }, [hasAnyInput, panelOpen, item.id, onEditingChange]);
+  }, [hasAnyInput, panelOpen, expanded, item.id, onEditingChange]);
   if (!request || questions.length === 0) return null;
   // 猶予中（grace）の「済」も送信予定の応答として扱い、その間
   // は回答の送信を止める（段7-C-2：猶予が明ければ同じ依頼へ
@@ -5961,6 +5990,17 @@ function WaitingQuestionsForm({
         })),
       });
       setSent(true);
+      // 【item 69 subtask 2045 fix2、くろにゃん指摘2】送信成功で
+      // 編集中ピンを明示的に外す。入力値が残るため hasAnyInput が
+      // 真のままで、effect だけではピンが外れない。親
+      // （WaitingResponseActions）が残る一覧カードではアンマウント
+      // 時の解除も走らないため、ピンがある行は古い版のまま保持さ
+      // れて依頼が解決しても部品が消えない。入力も空に戻し、
+      // effect とも一致させる。やり直しパネルが開いている間は
+      // パネル側がピンを握るため外さない。
+      setSelections(questions.map(() => null));
+      setTexts(questions.map(() => ""));
+      if (!panelOpenRef.current) onEditingChange(item.id, false);
       void queryClient.invalidateQueries({ queryKey: ["items"] });
     } catch (e) {
       setError(
@@ -6019,6 +6059,50 @@ function WaitingQuestionsForm({
   }
   return (
     <div className="mt-2">
+      {!expanded && (
+        <>
+          {!panelOpen && (
+            <p className="mb-3 text-xs font-bold text-[var(--text)] opacity-80" role="status">
+              質問が{questions.length}件あります（全問回答が必要です）。「回答する」を押して答えてください。
+            </p>
+          )}
+          {okLine && (
+            <p className="vis-waiting-steps mb-1 text-xs leading-relaxed">
+              {okLine}
+            </p>
+          )}
+          <div className="vis-confirm-area">
+            <div className="flex gap-2">
+              <button
+                type="button"
+                aria-label={`「${item.title}」のやり直しを依頼する`}
+                disabled={buttonsDisabled}
+                onClick={onOpenRedo}
+                className="vis-redo-btn min-h-[44px] flex-1 rounded-full px-3 text-[15px] font-extrabold disabled:opacity-50"
+              >
+                ↩ やり直し
+              </button>
+              <button
+                type="button"
+                aria-label={`「${item.title}」の質問に回答する`}
+                disabled={buttonsDisabled}
+                onClick={() => onExpand?.()}
+                className="vis-done-btn min-h-[44px] flex-1 rounded-full px-3 text-[15px] font-extrabold disabled:opacity-50"
+              >
+                回答する
+              </button>
+            </div>
+          </div>
+        </>
+      )}
+      {/* 【item 69 subtask 2045 fix2、くろにゃん指摘3】畳んだカード
+          でも質問フォームは隠したままマウントし、入力 state を
+          保持する。旧版は畳むとフォームごと消え、選択と自由入力が
+          state ごと失われていた（ピンだけ残る退行）。旧シート版は
+          閉じても保持していたため、ここで同じ挙動へ戻す。hidden
+          の中身は表示されずフォーカスも当たらない。ピンは上の
+          effect（expanded 条件）が畳んだ時点で外す。 */}
+      <div hidden={!expanded}>
       {/* カード内に直置きするため、シート時代のスクロール枠は
           無くし、カード自体のスクロールに任せる。 */}
       <div className="flex flex-col gap-3">
@@ -6119,7 +6203,7 @@ function WaitingQuestionsForm({
                 <>
                   <label
                     className="mb-1 block text-xs font-bold text-[var(--dim)]"
-                    htmlFor={`q-free-${item.id}-${i}`}
+                    htmlFor={`q-free-${item.id}-${i}-${idSuffix}`}
                   >
                     {otherSelected
                       ? "「その他」の内容（自由入力）"
@@ -6130,7 +6214,7 @@ function WaitingQuestionsForm({
                     ref={(el) => {
                       textRefs.current[i] = el;
                     }}
-                    id={`q-free-${item.id}-${i}`}
+                    id={`q-free-${item.id}-${i}-${idSuffix}`}
                     value={texts[i] ?? ""}
                     onChange={(e) =>
                       setTexts((prev) =>
@@ -6205,6 +6289,7 @@ function WaitingQuestionsForm({
           </button>
         </div>
       </div>
+      </div>
     </div>
   );
 }
@@ -6220,6 +6305,20 @@ function WaitingResponseActions({
 }: WaitingResponseProps & { item: SummaryItem }) {
   const demoMode = useDemoMode();
   const queryClient = useQueryClient();
+  // 【item 69 subtask 2045 fix2、くろにゃん指摘4】この部品の
+  // インスタンスを編集中ピンの持ち主にする。useId はマウント
+  // ごとに一意のため、一覧カードと詳細カードが同じ案件の応答
+  // カードを同時に持っても、片方の false がもう片方のピンを奪わ
+  // ない。フォーム・パネル・クリーンアップはすべてこの持ち主付き
+  // のコールバックでピンを触る。
+  const ownerId = useId();
+  // id の接尾辞用に useId の記号を落とす（:r0: → r0）。
+  const instanceSuffix = ownerId.replace(/[^a-zA-Z0-9_-]/g, "");
+  const setEditing = useCallback(
+    (itemId: number, editing: boolean) =>
+      onEditingChange(ownerId, itemId, editing),
+    [ownerId, onEditingChange],
+  );
   // この案件の預かり（端末に保存済みの未送信応答）。pending の
   // 預かりがある間は済み／やり直しボタンを無効化する（その応答は
   // 同期エンジンが届けている最中）。stale-request の預かりだけの
@@ -6465,7 +6564,7 @@ function WaitingResponseActions({
       setDraftStorageFailed(saved.draft != null && !saved.persisted);
       setOtherDrafts(readOtherRedoDrafts(item.id, latestRequest.request_id));
     }
-    onEditingChange(item.id, true);
+    setEditing(item.id, true);
     setOpened({
       kind,
       requestId: latestRequest.request_id,
@@ -6509,8 +6608,8 @@ function WaitingResponseActions({
 
   const closePanel = useCallback(() => {
     setOpened(null);
-    onEditingChange(item.id, false);
-  }, [item.id, onEditingChange]);
+    setEditing(item.id, false);
+  }, [item.id, setEditing]);
 
   // Esc でパネルを閉じる（従来のボトムシートと同じ操作感）。
   useEffect(() => {
@@ -6529,9 +6628,9 @@ function WaitingResponseActions({
   // 出しは、WaitingList 側で何もしない（既に外れているため）。
   useEffect(
     () => () => {
-      onEditingChange(item.id, false);
+      setEditing(item.id, false);
     },
-    [item.id, onEditingChange],
+    [item.id, setEditing],
   );
 
   const submitDisabled =
@@ -6875,61 +6974,28 @@ function WaitingResponseActions({
   return (
     <div className="mt-5 border-t border-[var(--border)] pt-3">
       {!panelOpen && notices}
-      {hasQuestions && !expanded ? (
-        /* 畳んだカードの構造化質問（対応待ち練り直し・subtask
-           2007、本人決定）：質問数と「回答する」だけを出し、質問
-           フォームは常設しない。「回答する」を押すとカードが展開
-           し、フォームがカード内に直置きで開く（統合案：別シート
-           廃止）。「済」は「回答する」に差し替わるため出ない。 */
-        <>
-          {!panelOpen && (
-            <p className="mb-3 text-xs font-bold text-[var(--text)] opacity-80" role="status">
-              質問が{questions.length}件あります（全問回答が必要です）。「回答する」を押して答えてください。
-            </p>
-          )}
-          {okLine && (
-            <p className="vis-waiting-steps mb-1 text-xs leading-relaxed">
-              {okLine}
-            </p>
-          )}
-          <div className="vis-confirm-area">
-            <div className="flex gap-2">
-              <button
-                type="button"
-                aria-label={`「${item.title}」のやり直しを依頼する`}
-                disabled={buttonsDisabled}
-                onClick={() => openPanel("redo")}
-                className="vis-redo-btn min-h-[44px] flex-1 rounded-full px-3 text-[15px] font-extrabold disabled:opacity-50"
-              >
-                ↩ やり直し
-              </button>
-              <button
-                type="button"
-                aria-label={`「${item.title}」の質問に回答する`}
-                disabled={buttonsDisabled}
-                onClick={() => onExpand?.()}
-                className="vis-done-btn min-h-[44px] flex-1 rounded-full px-3 text-[15px] font-extrabold disabled:opacity-50"
-              >
-                回答する
-              </button>
-            </div>
-          </div>
-        </>
-      ) : hasQuestions ? (
+      {hasQuestions ? (
         /* 構造化質問はカード内に直置き（item 69 subtask 2045、
            ディベート統合案）：フォームと「回答して済みにする」
            ボタンをこの場で出す。「やり直し」もフォーム内に並べ
            て残す（統合案どおり。必須ガードの対象外）。質問なし
-           のときだけ下の通常のボタン行（済／やり直し）を使う。 */
+           のときだけ下の通常のボタン行（済／やり直し）を使う。
+           【fix2、くろにゃん指摘3】畳んだカードでもフォームは
+           マウントしたままにし、ティーザー表示への切り替えは
+           フォーム側が担う。畳むとフォームごと消えて入力が失わ
+           れる退行を直す（旧シート版は閉じても保持していた）。 */
         <WaitingQuestionsForm
           key={item.waiting_request?.request_id}
           item={item}
           panelOpen={panelOpen}
-          onEditingChange={onEditingChange}
+          expanded={expanded}
+          onExpand={onExpand}
+          onEditingChange={setEditing}
           onOpenRedo={() => openPanel("redo")}
           buttonsDisabled={buttonsDisabled}
           okLine={okLine}
           onClose={onCollapse}
+          idSuffix={instanceSuffix}
         />
       ) : (
         <>
@@ -7016,12 +7082,12 @@ function WaitingResponseActions({
                   復元される。消えるのは確定送信が保存できたときだけ。 */}
               <label
                 className="mb-1 block text-sm font-bold text-[var(--text)]"
-                htmlFor={`done-comment-${item.id}`}
+                htmlFor={`done-comment-${item.id}-${instanceSuffix}`}
               >
                 コメント（任意）
               </label>
               <textarea
-                id={`done-comment-${item.id}`}
+                id={`done-comment-${item.id}-${instanceSuffix}`}
                 value={doneComment}
                 onChange={(e) => {
                   const text = e.target.value;
@@ -7124,12 +7190,12 @@ function WaitingResponseActions({
               )}
               <label
                 className="mb-1 block text-sm font-bold text-[var(--text)]"
-                htmlFor={`redo-comment-${item.id}`}
+                htmlFor={`redo-comment-${item.id}-${instanceSuffix}`}
               >
                 やり直しの内容（何をどう直してほしいか）
               </label>
               <textarea
-                id={`redo-comment-${item.id}`}
+                id={`redo-comment-${item.id}-${instanceSuffix}`}
                 value={comment}
                 onChange={(e) => {
                   if (!openedRequestId || !redoOpen) return;
@@ -9210,6 +9276,14 @@ export function ItemCard({
                       <WaitingProcedureText
                         text={headlineSplit.rest}
                         blocks={procedureBlocks}
+                        // 【item 69 subtask 2045 fix2、くろにゃん
+                        // 指摘・細かい点(b)】依頼文が空の従来依頼
+                        // では要約が next_step 分岐に入るが、ここ
+                        // には defaultOpen が無かったため、依頼が
+                        // あっても6項目以上の手順が畳まれたままに
+                        // なっていた。request 分岐と同じく、依頼が
+                        // あるときは既定で開く。
+                        defaultOpen={item.waiting_request != null}
                       />
                     ) : null
                   ) : cardContent.kind === "status_note" ? (
@@ -9285,7 +9359,15 @@ export function ItemCard({
                   直下）に出る。押下後の挙動は従来の回答フロー
                   （カード内パネル／回答シート）のまま。 */}
               {waitingResponse && (
-                <div id={itemDetailWaitingAnchorId(item.id)}>
+                /* 【item 69 subtask 2045 fix2、くろにゃん指摘4(c)】
+                   一覧側のラッパーにはアンカー id を付けない。
+                   確認依頼セクションのアンカー
+                   （itemDetailWaitingAnchorId）は ItemDetailJump
+                   の行き先で、詳細側（QueueDetail）だけが持つ。
+                   一覧側にも同じ id があると、ホームで一覧と詳細
+                   を同時に開いたときに getElementById が一覧側を
+                   拾ってジャンプ先がずれる。 */
+                <div>
                   {/* 【subtask 2028、くろにゃん処方①・再レビュー修正】
                       手順末尾の「OKなら済」の一文は、手順リストから
                       抜いてボタンの直上に小さく置く。ボタン自体（寸法・

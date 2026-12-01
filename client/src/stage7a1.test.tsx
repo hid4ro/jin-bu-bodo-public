@@ -179,8 +179,13 @@ describe("確認依頼カードの情報分離（段7-A-1・描画）", () => {
     expect(html).toContain("質問が2件あります（全問回答が必要です）");
     expect(html).toContain("の質問に回答する");
     expect(html).not.toContain("を済みにする");
-    // 質問フォームはカード内に常設しない（シートは閉じている）。
-    expect(html).not.toContain("方式はどちらにしますか");
+    // 【item 69 subtask 2045 fix2、くろにゃん指摘3】畳んだカード
+    // でも質問フォームは隠したままマウントし、下書きを保持する。
+    // 質問文は描画に残るが、hidden の中身のため見た目には出ない。
+    expect(html).toContain("方式はどちらにしますか");
+    expect(html.indexOf("hidden")).toBeLessThan(
+      html.indexOf("方式はどちらにしますか"),
+    );
   });
 
   test("保持カード（compact・非ヒーロー）：従来の作業中表示が残る（対照）", () => {
