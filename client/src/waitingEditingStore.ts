@@ -11,39 +11,78 @@
 // パネルがもう片方の表示も固定する。
 // 送信猶予（graceOp）は預かりストア（waitingPendingStore）が既に
 // モジュール共有のため、こちらは触らない。
-import { useSyncExternalStore } from "react";
+//
+// ピンは持ち主ごと
+// に数える。ホームでは確認依頼の一覧とキュー詳細が同時に出るのに、
+// 案件ごとの有無だけでは、一覧で入力中に同じ案件の詳細を開くと、
+// 詳細側フォームの初回 effect が false を送って一覧のピンを外して
+// しまう。詳細を閉じたときのクリーンアップでも同じ。持ち主は
+// WaitingResponseActions のインスタンス（useId）で、案件のピンは
+// 「誰か1人でも持っている間」立つ。自分が立てたピンだけ外せる。
+import { useSyncExternalStore} from "react";
 
+// 案件 id → そのピンを握っている持ち主の集合。
+const ownersByItem = new Map<number, Set<string>>();
+// 導出される「編集中の案件 id 集合」。購読側へ渡す参照は、内容が
+// 変わった時だけ作り直す（同じ集合の再発行で再描画しない）。
 let editingIds: ReadonlySet<number> = new Set();
 const listeners = new Set<() => void>();
 
-function emit(next: ReadonlySet<number>) {
-  editingIds = next;
-  for (const listener of listeners) listener();
+function emit() {
+const next = new Set(ownersByItem.keys());
+if (
+next.size === editingIds.size &&
+[...next].every((id) => editingIds.has(id))
+) {
+return;
+}
+editingIds = next;
+for (const listener of listeners) listener();
 }
 
 function subscribe(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
+listeners.add(listener);
+return () => {
+listeners.delete(listener);
+};
 }
 
-// 案件 id の編集中ピンを立てる／外す。変化が無ければ何もしない
-// （同じ値の再発行で購読側の再描画を起こさない）。
-export function setWaitingEditing(itemId: number, editing: boolean) {
-  if (editingIds.has(itemId) === editing) return;
-  const next = new Set(editingIds);
-  if (editing) next.add(itemId);
-  else next.delete(itemId);
-  emit(next);
+// 持ち主 owner の、案件 itemId の編集中ピンを立てる／外す。同じ
+// 持ち主の同じ呼び出しを繰り返しても何もしない。案件のピンは、
+// 最後の持ち主が外したときにだけ消える（他の持ち主のピンは
+// 奪わない）。
+export function setWaitingEditing(
+owner: string,
+itemId: number,
+editing: boolean,
+) {
+const owners = ownersByItem.get(itemId);
+if (editing) {
+if (owners?.has(owner)) return;
+const next = new Set(owners);
+next.add(owner);
+ownersByItem.set(itemId, next);
+// 既に誰かが持っていた案件は、集合としては変わらない。
+if (owners!= null && owners.size > 0) return;
+emit();
+return;
+}
+if (!owners?.has(owner)) return;
+const next = new Set(owners);
+next.delete(owner);
+if (next.size === 0) ownersByItem.delete(itemId);
+else ownersByItem.set(itemId, next);
+// まだ他の持ち主が残っている間は、集合としては変わらない。
+if (next.size > 0) return;
+emit();
 }
 
 // 現在編集中の案件 id 集合。WaitingList が購読し、表示ミラーの
 // 固定・先頭固定に使う。
 export function useWaitingEditingIds(): ReadonlySet<number> {
-  return useSyncExternalStore(
-    subscribe,
-    () => editingIds,
-    () => editingIds,
-  );
+return useSyncExternalStore(
+subscribe,
+() => editingIds,
+() => editingIds,
+);
 }
