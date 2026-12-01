@@ -63,11 +63,16 @@ describe("対応待ちの応答まわりの修正（subtask 1818）", () => {
     const block = componentBlock();
     // 開くとき：下書きを読む。
     expect(block).toContain("readDoneDraft(item.id, latestRequest.request_id)");
-    // 入力のたび：下書きへ保存する。
-    expect(block).toContain("saveDoneDraft(item.id, openedRequestId, {");
+    // 入力のたび：下書きへ保存する。【fix7】保存キーは共通ハ
+    // ンドラ側で選ぶ（パネル表示中は開いた依頼＝openedRequestId、
+    // カード内入力では表示中の依頼）。
+    expect(block).toContain(
+      "const draftRequestId = confirmingDone ? openedRequestId : displayRequestId;",
+    );
+    expect(block).toContain("saveDoneDraft(item.id, draftRequestId, {");
     // 空にしたら下書きも消す。
     expect(block).toContain(
-      "clearDoneDraft(item.id, openedRequestId, doneDraftRevision)",
+      "clearDoneDraft(item.id, draftRequestId, doneDraftRevision)",
     );
   });
 
