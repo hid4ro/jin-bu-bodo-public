@@ -260,11 +260,11 @@ describe("詳細（展開した状態）", () => {
     expect(html).not.toContain("手順7番");
   });
 
-  test("確認手順が6項目以上でも依頼ありなら最初から全開（統合案）", () => {
-    // 【item 69 subtask 2045、ディベート統合案】手順は「対応待
-    // ちなら最初は開く」。確認依頼がある案件では、6項目以上で
-    // も展開した詳細の手順は最初から全開にする（依頼なしのと
-    // きだけ 6項目以上で畳む）。
+  test("確認手順が6項目以上なら依頼ありでも畳む（subtask 2091 で C へ復帰）", () => {
+    // 【item 69 subtask 2091、2026-12-01 本人指示】subtask 2045
+    // （ディベート統合案）の「確認依頼があるときは初期展開」は
+    // 廃止され、初期表示はこの C のルール（5項目以下は全開、
+    // 6項目以上は畳む）だけに戻った。依頼の有無では変えない。
     const steps = Array.from({ length: 7 }, (_, i) => `${i + 1}. 手順${i + 1}番`);
     const base = makeItem();
     const item = makeItem({
@@ -277,8 +277,8 @@ describe("詳細（展開した状態）", () => {
       next_step: `見出し行です\n${steps.join("\n")}`,
     });
     const html = renderHero(item, { expandedOverride: true });
-    expect(html).toContain("手順7番");
-    expect(html).not.toContain("確認手順を見る");
+    expect(html).toContain("確認手順を見る（全7項目）");
+    expect(html).not.toContain("手順7番");
   });
 });
 
