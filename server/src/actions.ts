@@ -229,6 +229,27 @@ const activityShape = z.object({
   updated_at: z.string(),
 });
 
+// 自動作業中プレゼンスの1件（item 139 subtask 2056、2026-12-01）：
+// work_presence テーブルのうち、終了しておらずハートビートが TTL
+// 以内の行を listSummary が auto_working として返す形。開始記録
+// （live_subtasks）由来の作業中表示とは別経路で、クライアントが
+// 「案件×担当」が重ならないものだけをタイルへ足す。点灯判定の
+// 正はあくまで開始記録で、これは実働の見える化専用の補助表示。
+const autoWorkingShape = z.object({
+  name: z.string(),
+  item_id: z.number(),
+  source: z.enum(["browser", "subagent", "main"]),
+  label: z.string().nullable(),
+  // プレゼンスの開始時刻（ISO文字列）。タイルの経過表示には
+  // 使わない（進捗バーは開始記録のサブタスクだけが持つ）。
+  started_at: z.string(),
+});
+
+// プレゼンスの鮮度（ミリ秒）：書き手（委託漏れ照合は約5分間隔）
+// がこの間隔より長くハートビートを欠いたら、実働は終わったもの
+// として listSummary から落とす。照合2回分＋余裕を見た15分。
+const WORK_PRESENCE_TTL_MS = 15 * 60_000;
+
 // 補償が0行だった後に残っていた行の現況（2026-11-18、第7ラウンド
 // 指摘2）：補償の削除・復元が版トークン不一致で0行になった場合、
 // 対象行を ID（活動文は担当者名）で読み直し、「後続の版が残って
@@ -7893,6 +7914,7 @@ export const Actions = {
       activities: z.array(activityShape),
       action_groups: z.array(actionGroupShape),
       recent_entries: z.array(recentEntryShape),
+      auto_working: z.array(autoWorkingShape),
       client_build_id: z.string(),
     }),
     async handler(ctx, args) {
@@ -8197,6 +8219,30 @@ export const Actions = {
         .sort((a, b) => b.at - a.at)
         .slice(0, 8);
 
+      // 自動作業中プレゼンス（subtask 2056）：終了しておらず、
+      // ハートビートが TTL 以内で、案件に紐づく行だけを返す。
+      // 鮮度の基準はサーバー時刻（書き手もサーバー時刻で打つ）。
+      // 案件が実在しない行は、タイルの出し先が無いため落とす。
+      const presenceNowMs = Date.now();
+      const presenceRows = await db
+        .select()
+        .from(schema.workPresence)
+        .where(isNull(schema.workPresence.endedAtMs));
+      const autoWorking = presenceRows
+        .filter(
+          (p) =>
+            p.itemId != null &&
+            itemTitleById.has(p.itemId) &&
+            presenceNowMs - p.heartbeatAtMs <= WORK_PRESENCE_TTL_MS,
+        )
+        .map((p) => ({
+          name: p.personName,
+          item_id: p.itemId as number,
+          source: p.source,
+          label: p.label ?? null,
+          started_at: new Date(p.startedAtMs).toISOString(),
+        }));
+
       return {
         items,
         activities: actRows.map((a) => ({
@@ -8205,6 +8251,7 @@ export const Actions = {
           item_id: a.itemId ?? null,
           updated_at: a.updatedAt.toISOString(),
         })),
+        auto_working: autoWorking,
         action_groups: groupRows.map((g) => ({
           id: g.id,
           name: g.name,
@@ -10085,6 +10132,111 @@ export const Actions = {
       }
       ctx.invalidateQueries();
       return { ok: true };
+    },
+  }),
+
+  // 自動作業中プレゼンスの報告（item 139 subtask 2056、2026-12-01）：
+  // ランタイム側（委託漏れ照合ワーカー・メイン）が、ブラウザ経由で
+  // 実働している外部AIや、開始記録を作らずに直接作業している人の
+  // 所在を external_ref 単位で upsert する。生存中は同じ呼び出しを
+  // 繰り返すことがハートビートになる。listSummary は TTL 以内の
+  // 行だけを auto_working として返し、タイル表示にだけ使う（順位・
+  // 掃除・作業中判定には影響しない）。本人（ひろむ）はタイルの
+  // 集計対象外のため、報告されても保存しない。
+  reportWorkPresence: defineAction({
+    description:
+      "Reports (upserts) an automatic work-presence row keyed by external_ref: who is actually working on which item right now, outside the subtask start-record system. Repeated calls act as heartbeats; listSummary surfaces fresh rows as auto_working for the live tiles only.",
+    request: z.object({
+      external_ref: z.string().min(1).max(200),
+      person_name: z.string().min(1).max(100),
+      item_id: z.number().nullable().optional(),
+      source: z.enum(["browser", "subagent", "main"]),
+      label: z.string().max(500).nullable().optional(),
+    }),
+    response: z.object({
+      ok: z.literal(true),
+      id: z.number().nullable(),
+      started_at_ms: z.number().nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const canonical = activityAliasCanonical(args.person_name);
+      const name = (canonical ?? args.person_name).trim();
+      if (!name || name === "ひろむ") {
+        return { ok: true as const, id: null, started_at_ms: null };
+      }
+      const nowMs = Date.now();
+      // 原子アップサート（subtask 2056 レビュー指摘1、2026-12-01）：
+      // 従来は select → update／insert の2段で、同じ external_ref
+      // が同時に飛ぶと競合・二重登録の余地があった。external_ref
+      // のユニークインデックスへ onConflictDoUpdate を当て、1文で
+      // 寄せる。競合時は startedAtMs を set に含めないため初回報告
+      // の開始時刻が保たれ、endedAtMs: null で終了済み行も復活する。
+      const upserted = await db
+        .insert(schema.workPresence)
+        .values({
+          personName: name,
+          itemId: args.item_id ?? null,
+          source: args.source,
+          externalRef: args.external_ref,
+          label: args.label ?? null,
+          startedAtMs: nowMs,
+          heartbeatAtMs: nowMs,
+          endedAtMs: null,
+        })
+        .onConflictDoUpdate({
+          target: schema.workPresence.externalRef,
+          set: {
+            personName: name,
+            itemId: args.item_id ?? null,
+            source: args.source,
+            label: args.label ?? null,
+            heartbeatAtMs: nowMs,
+            endedAtMs: null,
+            updatedAt: new Date(),
+          },
+        })
+        .returning({
+          id: schema.workPresence.id,
+          startedAtMs: schema.workPresence.startedAtMs,
+        });
+      ctx.invalidateQueries();
+      return {
+        ok: true as const,
+        id: upserted[0]?.id ?? null,
+        started_at_ms: upserted[0]?.startedAtMs ?? nowMs,
+      };
+    },
+  }),
+
+  // プレゼンスの明示終了（subtask 2056）：実働の終了が分かった
+  // 時点で呼ぶ。呼ばれなくても TTL で自動的に消えるため、これは
+  // 消灯を早めるための任意の経路。
+  endWorkPresence: defineAction({
+    description:
+      "Ends an automatic work-presence row by external_ref so its live tile turns off immediately instead of waiting for the heartbeat TTL.",
+    request: z.object({
+      external_ref: z.string().min(1).max(200),
+    }),
+    response: z.object({
+      ok: z.literal(true),
+      ended: z.boolean(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const nowMs = Date.now();
+      const changed = await db
+        .update(schema.workPresence)
+        .set({ endedAtMs: nowMs, updatedAt: new Date() })
+        .where(
+          and(
+            eq(schema.workPresence.externalRef, args.external_ref),
+            isNull(schema.workPresence.endedAtMs),
+          ),
+        )
+        .returning({ id: schema.workPresence.id });
+      if (changed.length > 0) ctx.invalidateQueries();
+      return { ok: true as const, ended: changed.length > 0 };
     },
   }),
 

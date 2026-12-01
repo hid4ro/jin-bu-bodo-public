@@ -1275,3 +1275,42 @@ export const subtasks = sqliteTable("subtasks", {
   // タイトル・完了・期間・実行記録などの内容変更のときだけ進める。
   contentUpdatedAt: integer("content_updated_at", { mode: "timestamp_ms" }),
 });
+
+// 自動作業中プレゼンス（item 139 subtask 2056、2026-12-01、
+// migration 0076）：「いま誰が・どの案件で・実働しているか」の
+// 所在を、サブタスク（開始記録）とは分離して保持する。書き手は
+// ランタイム側（委託漏れ照合ワーカーとメイン）で、external_ref
+// （spawn やブラウザタスクの一意キー）単位で upsert し、生存中
+// は heartbeatAtMs を更新する。listSummary は endedAtMs が無く
+// ハートビートが TTL 以内の行だけを auto_working として返し、
+// ライブ画面のタイル表示にだけ使う。順位・掃除・作業中判定
+// （live_subtasks）には一切影響しない。時刻は TTL 計算を単純に
+// するため、他のテーブルの timestamp_ms（Date）とは違い、エポッ
+// クミリ秒の整数で保持する。
+export const workPresence = sqliteTable("work_presence", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // 実働している人の正規名（REGULAR_ROSTER の名前。別名は書き手
+  // 側と reportWorkPresence の寄せで正規名に揃える）。
+  personName: text("person_name").notNull(),
+  // 対象の案件。案件に紐づかない作業は NULL（第一段では
+  // listSummary に載せない。将来の拡張用に保持だけする）。
+  itemId: integer("item_id"),
+  // 実働の経路：browser＝ブラウザ経由の外部AI、subagent＝サブ
+  // エージェント、main＝みゅーちゃん自身の直接作業。
+  source: text("source", { enum: ["browser", "subagent", "main"] }).notNull(),
+  // 書き手側の一意キー（spawn ID やブラウザタスクID等）。同じ
+  // 実働への再報告はこのキーで upsert される。
+  externalRef: text("external_ref").notNull(),
+  // タイルに出す作業名（任意）。無ければクライアントが案件名
+  // から既定文を組み立てる。
+  label: text("label"),
+  startedAtMs: integer("started_at_ms").notNull(),
+  heartbeatAtMs: integer("heartbeat_at_ms").notNull(),
+  endedAtMs: integer("ended_at_ms"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});

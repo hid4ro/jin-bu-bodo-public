@@ -1301,6 +1301,73 @@ export type WorkingAssignment = {
   liveSubs: LiveSub[];
 };
 
+// 自動作業中プレゼンスの1件（listSummary の auto_working、
+// subtask 2056、2026-12-01）：開始記録を作らずに実働している人
+// （ブラウザ経由の外部AI、サブエージェント、みゅーちゃん自身）
+// の所在。サーバー側で TTL 済みのものだけが届く。
+export type AutoWorkingEntry = {
+  name: string;
+  item_id: number;
+  source: "browser" | "subagent" | "main";
+  label: string | null;
+  started_at: string;
+};
+
+// 開始記録由来の割り当てへ、自動プレゼンス由来の割り当てを足す
+// （subtask 2056）。規則：
+// - 開始記録が正：同じ「案件×担当」が開始記録側にあればプレゼ
+//   ンス側は捨てる（二重表示にしない。進捗バーは開始記録の
+//   サブタスクだけが持つ）。
+// - 本人（PEOPLE_STRIP_EXCLUDED）と、案件が表示対象に無い
+//   （削除・非表示・完了）プレゼンスは出さない。
+// - 作業名は label → 担当スコープの活動文 → 「『案件名』作業中」
+//   の順。空文字・空白だけの label／活動文は次の候補へ流れる
+//   （レビュー指摘2：?? だけでは "" がすり抜けるため trim で判定）。
+//   活動文は表示専用のまま（点灯の根拠にはしない）。
+// - 経路はブラウザ／サブエージェントだけを載せ、main（直接作業）
+//   は無印にする（personKindLabels の判定に合わせる）。
+export function mergeAutoWorkingAssignments(
+  assignments: WorkingAssignment[],
+  autoWorking: readonly AutoWorkingEntry[],
+  items: readonly { id: number; title: string; status: string | null }[],
+  storedByAssignment: ReadonlyMap<string, { activity: string }>,
+): WorkingAssignment[] {
+  if (autoWorking.length === 0) return assignments;
+  const itemById = new Map(items.map((i) => [i.id, i]));
+  const seen = new Set(assignments.map((a) => `${a.name}#${a.itemId}`));
+  const extra: WorkingAssignment[] = [];
+  for (const entry of autoWorking) {
+    const name = canonicalPerson(entry.name);
+    if (!name || name === PEOPLE_STRIP_EXCLUDED) continue;
+    const item = itemById.get(entry.item_id);
+    if (!item || item.status === "完了") continue;
+    const key = `${name}#${item.id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    // 空文字・空白だけの label／活動文は次の候補へ流れる（レビュー
+    // 指摘2）。?? だけでは "" がすり抜けて空の作業名になるため、
+    // trim して空なら undefined に倒す。周囲の空白も表示上は落とす。
+    const label = entry.label?.trim() || undefined;
+    const storedActivity =
+      storedByAssignment.get(key)?.activity?.trim() || undefined;
+    extra.push({
+      name,
+      itemId: item.id,
+      title: item.title,
+      activity: label ?? storedActivity ?? `「${item.title}」作業中`,
+      routes:
+        entry.source === "browser"
+          ? ["ブラウザ"]
+          : entry.source === "subagent"
+            ? ["サブエージェント"]
+            : [null],
+      secondaryNames: new Set<string>(),
+      liveSubs: [],
+    });
+  }
+  return extra.length === 0 ? assignments : [...assignments, ...extra];
+}
+
 // 「いま動いている人」に一切出さない人（2026-11-19 本人指示）：
 // 本人（ひろむ）は待機中にも作業中にも並べず、人数にも数えない。
 // ひろむが担当のサブタスク自体は、タスク詳細など通常の場所では
@@ -20848,8 +20915,17 @@ export function App() {
         list.push(assignment);
       }
     }
-    return list;
-  }, [baseItems, storedByAssignment]);
+    // 自動作業中プレゼンス（subtask 2056）：開始記録が無い実働
+    // （ブラウザ経由の外部AI・みゅーちゃんの直接作業など）を、
+    // 重ならない範囲で割り当てへ足す。開始記録側が常に正で、
+    // プレゼンスは表示の補助に留まる。
+    return mergeAutoWorkingAssignments(
+      list,
+      itemsQuery.data?.auto_working ?? [],
+      baseItems,
+      storedByAssignment,
+    );
+  }, [baseItems, storedByAssignment, itemsQuery.data?.auto_working]);
 
   // 「いま動いている人」に人物として並ぶのは主担当だけ（2026-11-18）。
   // 副担当は独立した人物に数えないので、結合名の謎の人物も出ない。
