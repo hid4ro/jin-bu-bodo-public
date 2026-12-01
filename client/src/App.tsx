@@ -245,7 +245,7 @@ import {
 // クライアント側のこの定数とサーバー側の CLIENT_BUILD_ID を必ず同じ
 // 値に更新すること。片方だけ変えると、開いている旧版が「新しい版が
 // 公開されています」と誤検知／未検知になる。
-const CLIENT_BUILD_ID = "20261201-debate-integration-2045";
+const CLIENT_BUILD_ID = "20261201-debate-integration-2045-fix1";
 
 export type Item = ApiResponse<typeof api, "listItems">["items"][number];
 // 保存されるステータスは 対応待ち／結果待ち／完了 の3つだけ。
@@ -5904,9 +5904,27 @@ function WaitingQuestionsForm({
   const hasAnyInput = questions.some(
     (_, i) => selections[i] != null || (texts[i] ?? "").trim() !== "",
   );
+  // アンマウント時のピン解除は、その時点のパネル状態で判定する
+  // （【item 69 subtask 2045、あいすたんレビュー指摘6】）。
+  // effect のクリーンアップが作られた時点の panelOpen をそのまま
+  // 参照すると、やり直しパネルを開く再描画のクリーンアップで古い
+  // panelOpen=false を見てピンを外してしまう（パネル側が開いた
+  // 直後に立てたピンを消す）。描画時に ref へ写し、クリーンアッ
+  // プでは最新の値を読む。
+  const panelOpenRef = useRef(panelOpen);
+  panelOpenRef.current = panelOpen;
   useEffect(() => {
     if (hasAnyInput) onEditingChange(item.id, true);
     else if (!panelOpen) onEditingChange(item.id, false);
+    // アンマウント時（または item.id 変更時）に編集中ピンを外す。
+    // フォームだけ消えて親が残る場合（カードを畳む／別カードへの
+    // 切替／request_id の差し替え）でも、ピンが残り続けて表示版
+    // が凍結したままになるのを防ぐ。パネルが開いている間はパネ
+    // ル側がピンを握るため外さない。親側（WaitingResponseActions）
+    // のアンマウント時解除と整合する。
+    return () => {
+      if (!panelOpenRef.current) onEditingChange(item.id, false);
+    };
   }, [hasAnyInput, panelOpen, item.id, onEditingChange]);
   if (!request || questions.length === 0) return null;
   // 猶予中（grace）の「済」も送信予定の応答として扱い、その間
@@ -5922,7 +5940,8 @@ function WaitingQuestionsForm({
   const unansweredCount = questions.filter(
     (_, i) => selections[i] == null && (texts[i] ?? "").trim() === "",
   ).length;
-  const disabled = demoMode || hasPendingOp || submitting || sent;
+  const disabled =
+    demoMode || buttonsDisabled || hasPendingOp || submitting || sent;
   const submit = async () => {
     // 必須ゲート（段7-A-1、仕様 §10.3）：未回答の質問が残って
     // いる間は送信しない（ボタン側の disabled と二重に守る）。
@@ -6168,12 +6187,12 @@ function WaitingQuestionsForm({
         <div className="mt-3 flex gap-2">
           <button
             type="button"
-            aria-label={`「${item.title}」の確認依頼をやり直しにする`}
+            aria-label={`「${item.title}」のやり直しを依頼する`}
             disabled={buttonsDisabled}
             onClick={onOpenRedo}
             className="vis-redo-btn min-h-[44px] flex-1 rounded-full px-3 text-[15px] font-extrabold disabled:opacity-50"
           >
-            やり直し
+            ↩ やり直し
           </button>
           <button
             type="button"
@@ -9181,7 +9200,7 @@ export function ItemCard({
                           <WaitingProcedureText
                             text={cardContent.supplement}
                             blocks={procedureBlocks}
-                            defaultOpen
+                            defaultOpen={item.waiting_request != null}
                           />
                         </div>
                       )}
@@ -9696,9 +9715,24 @@ function WaitingList({
   const idsKey = displayItems.map((i) => i.id).join(",");
   const listRef = useFlipList(idsKey);
   // ユーザーが開閉を触る前は先頭のカードを展開対象にする。
-  const effectiveExpandedId = expandedTouched
-    ? waitingExpandedId
-    : (displayItems[0]?.id ?? null);
+  // 【item 69 subtask 2045、あいすたんレビュー指摘7】展開対象は
+  // 「先頭の未解決カード」にする。解決済み保持カードが先頭に残っ
+  // ている間はそれを指したままにせず、次の未解決を開く。手動で開
+  // いたカードが解決して displayItems から消えた時も、存在しない
+  // ID を指し続けず次の未解決へ移る。ユーザーが明示的に閉じた
+  // （waitingExpandedId == null）時は閉じたままにする。
+  const isKeptResolved = (id: number) =>
+    resolvedIds.has(id) && !displayById.has(id);
+  const firstUnresolvedId =
+    displayItems.find((i) => !isKeptResolved(i.id))?.id ?? null;
+  const effectiveExpandedId = !expandedTouched
+    ? firstUnresolvedId
+    : waitingExpandedId == null
+      ? null
+      : displayItems.some((i) => i.id === waitingExpandedId) &&
+          !isKeptResolved(waitingExpandedId)
+        ? waitingExpandedId
+        : firstUnresolvedId;
 
   if (displayItems.length === 0) {
     if (suppressEmptyMessage) return null;
@@ -11115,6 +11149,21 @@ export function QueueDetail({
   // サブタスクはサマリ（5秒ポーリング）に同梱されているので、詳細を
   // 開いた瞬間に追加取得なしで表示でき、更新もポーリングで反映される。
   const fullItem = itemFromSummary(item);
+  // 【item 69 subtask 2045、あいすたんレビュー指摘5】詳細内の応答
+  // カードは、編集中は表示版を固定しつつ最新版を latestItem で渡す
+  // （WaitingList と同じ形）。ライブの item を両方へそのまま渡すと、
+  // ポーリングで依頼が差し替わった瞬間にフォームが再マウントされ、
+  // 入力中の回答が吹き飛ぶ。編集中でない間は常にライブへ追従し、
+  // 別案件へ切り替わった時もライブへ戻す（id が変わったら同期）。
+  const editingIds = useWaitingEditingIds();
+  const waitingDisplayRef = useRef(item);
+  if (
+    !editingIds.has(item.id) ||
+    waitingDisplayRef.current.id !== item.id
+  ) {
+    waitingDisplayRef.current = item;
+  }
+  const displayWaitingItem = waitingDisplayRef.current;
   // 詳細の先頭に出す「次」（subtask 1844）：行側の「次」は行を
   // 畳んだ時の要約（次のサブタスク名優先）だが、詳細では次の一手
   // （next_step）そのものを優先し、無い時だけ次のサブタスク名へ
@@ -11189,14 +11238,32 @@ export function QueueDetail({
           と同じ応答カード（WaitingResponseActions）を共用する。
           構造化質問・済／やり直し・猶予バーは同じ部品で動き、編集
           中ピンは共用ストア（waitingEditingStore）で一覧側と協調
-          する。 */}
-      {item.waiting_request && (
+          する。
+          【あいすたんレビュー指摘1】旧セクションが持っていた「確認
+          依頼」見出し＋依頼文（WaitingRequestSummary）を戻す。
+          依頼文は detailNextText（next_step）とは別物のため、ここ
+          で出さないと質問なしの依頼や next_step と異なる依頼の内容
+          が詳細に出ない。「回答は確認タブで」の案内は、応答カード
+          がここにあるため復活させない。見出し・依頼文・応答カード
+          は編集中の表示版（displayWaitingItem）で揃える。 */}
+      {displayWaitingItem.waiting_request && (
         <div
           id={itemDetailWaitingAnchorId(item.id)}
           style={{ scrollMarginTop: 150 }}
         >
+          <p
+            className="text-[13px] font-bold"
+            style={{ color: "var(--waiting)" }}
+          >
+            確認依頼
+          </p>
+          <div className="mt-1">
+            <WaitingRequestSummary
+              request={displayWaitingItem.waiting_request}
+            />
+          </div>
           <WaitingResponseActions
-            item={item}
+            item={displayWaitingItem}
             latestItem={item}
             onEditingChange={setWaitingEditing}
             okLine={detailOkLine}
@@ -18761,8 +18828,13 @@ function LazyReportText({
   const text = item.report ?? q.data ?? null;
   // 冒頭1行だけのときは、2行目以降を DOM にも出さない（line-clamp
   // だけだと静的描画や読み上げで全文が見えてしまうため）。
+  // 冒頭が空行の報告では空行を読み飛ばし、最初の非空行を見せる
+  // （【item 69 subtask 2045、あいすたんレビュー指摘4の補足】。
+  // 従来は先頭行が空文字になり、閉じた状態で1行目が見えなかった）。
   const displayText =
-    firstLineOnly && text != null ? (text.split(/\r?\n/)[0] ?? "") : text;
+    firstLineOnly && text != null
+      ? (text.split(/\r?\n/).find((line) => line.trim() !== "") ?? "")
+      : text;
   if (displayText != null) return <LinkifiedText text={displayText} />;
   // 取得が失敗した（見切り時間切れ含む）か、取得できたのに本文が
   // 無かった場合は「読み込み中…」のままにせず、失敗として打ち切り
