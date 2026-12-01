@@ -225,7 +225,13 @@ describe("確認依頼カードの情報分離（段7-A-1・ソース）", () =>
   });
 
   test("未回答が残る間は送信できない（必須ゲート）", () => {
-    expect(appSource).toContain("disabled={disabled || unansweredCount > 0}");
+    // 【item 69 subtask 2045 fix3】差し替えの間も送信を止めるため、
+    // ボタンの無効条件は submitDisabled（disabled || requestReplaced）
+    // 経由になった。未回答が残る間は送れない必須ゲート自体は変わらない。
+    expect(appSource).toContain(
+      "const submitDisabled = disabled || requestReplaced;",
+    );
+    expect(appSource).toContain("disabled={submitDisabled || unansweredCount > 0}");
     expect(appSource).toContain(
       "未回答の質問が{unansweredCount}件あります。すべての質問に答えると送信できます。",
     );

@@ -246,7 +246,7 @@ import {
 // クライアント側のこの定数とサーバー側の CLIENT_BUILD_ID を必ず同じ
 // 値に更新すること。片方だけ変えると、開いている旧版が「新しい版が
 // 公開されています」と誤検知／未検知になる。
-const CLIENT_BUILD_ID = "20261201-debate-integration-2045-fix2";
+const CLIENT_BUILD_ID = "20261201-debate-integration-2045-fix3";
 
 export type Item = ApiResponse<typeof api, "listItems">["items"][number];
 // 保存されるステータスは 対応待ち／結果待ち／完了 の3つだけ。
@@ -5859,11 +5859,18 @@ type WaitingResponseProps = {
    は無いため、全問を必須として扱う：未回答の質問が残ってい
    る間は送信（＝回答による「済」相当の解決）ができない。
    フォームの状態はこの部品側に置き、依頼が差し替わったときは
-   key={request.request_id} で破棄する（呼び出し側で付ける）。 */
+   key={request.request_id} で破棄する（呼び出し側で付ける）。
+   target_version だけ変わったときは key が変わらないため、表示
+   版の変化検知の effect で state を整え直す（【fix3】くろにゃん
+   再レビュー指摘：知らせ無しで新しい版への回答として送れる穴
+   を塞ぐ）。編集中ピンで表示が凍結している間の差し替えは、
+   latest との突き合わせのお知らせが担う。解決済みのときは
+   latest が無くなるため、effect で入力を破棄してピンを外す。 */
 const OTHER_OPTION_LABEL = "その他";
 
 function WaitingQuestionsForm({
   item,
+  latestRequest,
   panelOpen,
   expanded = true,
   onExpand,
@@ -5875,6 +5882,12 @@ function WaitingQuestionsForm({
   idSuffix,
 }: {
   item: SummaryItem;
+  /** 【item 69 subtask 2045 fix3、くろにゃん再レビュー指摘】
+      最新の依頼（親の latestItem.waiting_request）。表示中の
+      依頼（item.waiting_request）と突き合わせ、解決済み・差し
+      替えを検知する。表示版は編集中ピンで凍結されるため、最新
+      を見ないと依頼が消えた・変わったことに気づけない。 */
+  latestRequest: NonNullable<SummaryItem["waiting_request"]> | null;
   /** やり直しパネルが開いている間は、フォーム入力が無くても
       ピンを外さない（パネル側がピンを握る）。 */
   panelOpen: boolean;
@@ -5907,6 +5920,28 @@ function WaitingQuestionsForm({
   const pendingOps = usePendingWaitingOps();
   const request = item.waiting_request;
   const questions = request?.questions ?? [];
+  // 【item 69 subtask 2045 fix3、くろにゃん再レビュー指摘】
+  // 最新の依頼との突き合わせ。表示中の依頼は編集中ピンで凍結
+  // されるため、ポーリングで依頼が解決・差し替わっても item 側
+  // は古いまま。latest を見て検知する。
+  const latestRequestId = latestRequest?.request_id ?? null;
+  const latestTargetVersion = latestRequest?.target_version ?? null;
+  // 解決済み：やり直し送信・別マウントからの送信・外部での解決
+  // で latest の依頼が無くなった状態。latestItem 自体が無い場合
+  // （行が最新データから消えた）も同じ扱いで、パネル側の「終了
+  // しています」と同じ判定。
+  const requestResolved = latestRequest == null;
+  // 差し替え：request_id か target_version が変わった。文面だけ
+  // の変化はパネル側の検知に任せ、ここでは送り先（ID＋対象版）
+  // の変化だけを見る。解決済みのときは差し替えにはしない。
+  const requestReplaced =
+    !requestResolved &&
+    request != null &&
+    (latestRequestId !== request.request_id ||
+      (latestTargetVersion ?? null) !== (request.target_version ?? null));
+  // 版だけの差し替えか（お知らせの文面を分けるため）。
+  const versionOnlyReplaced =
+    requestReplaced && latestRequestId === request?.request_id;
   const [selections, setSelections] = useState<Array<string | null>>(() =>
     questions.map(() => null),
   );
@@ -5940,6 +5975,32 @@ function WaitingQuestionsForm({
   const panelOpenRef = useRef(panelOpen);
   panelOpenRef.current = panelOpen;
   useEffect(() => {
+    // 【item 69 subtask 2045 fix3、くろにゃん再レビュー指摘】
+    // 依頼が解決済み（やり直し送信・別マウントからの送信・外部
+    // での解決で latest の依頼が無くなった）なら、入力を破棄して
+    // ピンを外し、最新表示へ進む。解決後は buttonsDisabled が真
+    // になり入力欄も無効になるため、入力を消してピンを外す自力
+    // の抜け道が無い。ここで外さないと、一覧も詳細も古いフォーム
+    // のまま固まる（再レビューの3本：入力してからやり直し／両方
+    // に入力して片方から送信／入力中に外部で解決）。やり直しパネ
+    // ルが開いている間はパネル側がピンを握るため、解除はパネル
+    // が閉じた後の effect 再実行に任せる（パネル側にも変化検知
+    // があり、送信は止まっている）。
+    if (requestResolved) {
+      if (hasAnyInput) {
+        setSelections(questions.map(() => null));
+        setTexts(questions.map(() => ""));
+      }
+      if (!panelOpen) onEditingChange(item.id, false);
+      return () => {
+        if (!panelOpenRef.current) onEditingChange(item.id, false);
+      };
+    }
+    // 差し替えの間は、下の「依頼が変わりました」お知らせを出し
+    // ている間だけピンを保持する（古い版を表示し続けるため）。
+    // 切り替えボタン・畳む・閉じるのいずれかで外れる。お知らせ
+    // 無しでピンを立て続ける従来の形は、解決済みの場合と合わせ
+    // てここで止める。
     if (hasAnyInput && expanded) onEditingChange(item.id, true);
     else if (!panelOpen) onEditingChange(item.id, false);
     // アンマウント時（または item.id 変更時）に編集中ピンを外す。
@@ -5954,7 +6015,50 @@ function WaitingQuestionsForm({
     return () => {
       if (!panelOpenRef.current) onEditingChange(item.id, false);
     };
-  }, [hasAnyInput, panelOpen, expanded, item.id, onEditingChange]);
+  }, [hasAnyInput, panelOpen, expanded, item.id, onEditingChange, requestResolved]);
+  // 【item 69 subtask 2045 fix3、くろにゃん再レビュー指摘】
+  // 表示中の依頼が変わったときの state の整え直し。key は
+  // request_id のままのため、target_version だけ変わったときは
+  // 再マウントされず、古い選択・入力が残る。表示が最新へ追従する
+  // 間（畳んでいる間・入力が無い間）はここで検知し、入力を空に
+  // 戻す。入力があった場合は破棄した旨のお知らせを出す（知らせ
+  // 無しで新しい版への回答として送れる穴を塞ぐ）。編集中ピンで
+  // 表示が凍結している間は表示の依頼は変わらないため、ここは走
+  // らない（差し替えは上の latest 突き合わせのお知らせが担う）。
+  const displayRequestKey = request
+    ? `${request.request_id}:${request.target_version ?? ""}`
+    : "";
+  const seenDisplayRequestKeyRef = useRef(displayRequestKey);
+  const [versionDiscardNotice, setVersionDiscardNotice] = useState(false);
+  useEffect(() => {
+    if (seenDisplayRequestKeyRef.current === displayRequestKey) return;
+    const hadInput =
+      selections.some((v) => v != null) ||
+      texts.some((t) => (t ?? "").trim() !== "");
+    seenDisplayRequestKeyRef.current = displayRequestKey;
+    setSelections(questions.map(() => null));
+    setTexts(questions.map(() => ""));
+    setSent(false);
+    setError(null);
+    if (hadInput) setVersionDiscardNotice(true);
+    // この effect は表示中の依頼が変わったときだけ走る。
+    // selections／texts／questions は変わった瞬間の値を読むため
+    // のもので、依存には入れない（入れると入力のたびに走る）。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [displayRequestKey]);
+  // 【fix3】差し替えのお知らせから新しい版へ切り替える。本人の
+  // 操作で切り替える形（くろにゃん指定）。入力は破棄し、ピンを
+  // 外して最新表示へ進む。表示が新しい依頼に変われば、上の表示版
+  // の変化検知が state を新しい依頼向けに整える（既に入力を空に
+  // してあるため、破棄のお知らせは出ない）。
+  const switchToLatest = () => {
+    setSelections(questions.map(() => null));
+    setTexts(questions.map(() => ""));
+    setSent(false);
+    setError(null);
+    setVersionDiscardNotice(false);
+    onEditingChange(item.id, false);
+  };
   if (!request || questions.length === 0) return null;
   // 猶予中（grace）の「済」も送信予定の応答として扱い、その間
   // は回答の送信を止める（段7-C-2：猶予が明ければ同じ依頼へ
@@ -5971,10 +6075,15 @@ function WaitingQuestionsForm({
   ).length;
   const disabled =
     demoMode || buttonsDisabled || hasPendingOp || submitting || sent;
+  // 【fix3】差し替えの間は送信ボタンを止める（古い版のまま送ら
+  // ない。入力欄は止めないため、書いた文を写してから切り替え
+  // られる）。解決済みのときは disabled 側（buttonsDisabled）
+  // が既に真のため、ここでは差し替え分だけ足す。
+  const submitDisabled = disabled || requestReplaced;
   const submit = async () => {
     // 必須ゲート（段7-A-1、仕様 §10.3）：未回答の質問が残って
     // いる間は送信しない（ボタン側の disabled と二重に守る）。
-    if (disabled || unansweredCount > 0) return;
+    if (submitDisabled || unansweredCount > 0) return;
     setSubmitting(true);
     setError(null);
     try {
@@ -5990,6 +6099,9 @@ function WaitingQuestionsForm({
         })),
       });
       setSent(true);
+      // 【fix3】破棄のお知らせも消す（送信が通った時点で、古い
+      // 版の話は終わっているため）。
+      setVersionDiscardNotice(false);
       // 【item 69 subtask 2045 fix2、くろにゃん指摘2】送信成功で
       // 編集中ピンを明示的に外す。入力値が残るため hasAnyInput が
       // 真のままで、effect だけではピンが外れない。親
@@ -6059,6 +6171,54 @@ function WaitingQuestionsForm({
   }
   return (
     <div className="mt-2">
+      {/* 【item 69 subtask 2045 fix3、くろにゃん再レビュー指摘】
+          依頼の差し替えのお知らせ。表示中の依頼が最新の依頼と
+          違う（request_id か target_version が変わった）ときは、
+          古い版のまま送信できない。黙って消さず、ここで知らせて
+          本人の操作で新しい版へ切り替える（パネルの「確認依頼が
+          差し替わりました」と同じ文面の系統）。畳んだカードでは
+          ピンが外れて表示が最新へ追従するため、このお知らせが出
+          るのは編集中ピンで古い版が表示されている間だけ。 */}
+      {requestReplaced && (
+        <div className="mb-2">
+          <p className="text-sm font-bold" style={{ color: "var(--waiting-text)" }} role="alert">
+            {versionOnlyReplaced
+              ? "対象の版が差し替わりました。この画面からは送信できません。下のボタンから新しい版を表示できます。"
+              : "確認依頼が差し替わりました。この画面からは送信できません。下のボタンから新しい依頼を表示できます。"}
+          </p>
+          <div className="mt-1">
+            <button
+              type="button"
+              aria-label={`「${item.title}」の新しい依頼を表示する`}
+              onClick={switchToLatest}
+              className="rounded-full border border-[var(--border)] px-3 py-1.5 text-xs font-bold text-[var(--text)]"
+            >
+              新しい依頼を表示する
+            </button>
+          </div>
+        </div>
+      )}
+      {/* 【fix3】畳んでいる間に依頼の版が変わり、入力を破棄した
+          ときのお知らせ。表示が最新へ追従する間はピンが無いため、
+          版の変化は上の effect で検知して state を整え直す。入力
+          があった場合だけ出す（入力が無ければ黙って新しい版へ）。 */}
+      {versionDiscardNotice && (
+        <div className="mb-2">
+          <p className="text-sm font-bold" style={{ color: "var(--waiting-text)" }} role="alert">
+            依頼が変わりました。入力していた内容は新しい版では使えないため破棄しました。
+          </p>
+          <div className="mt-1">
+            <button
+              type="button"
+              aria-label={`「${item.title}」の依頼変更のお知らせを閉じる`}
+              onClick={() => setVersionDiscardNotice(false)}
+              className="rounded-full border border-[var(--border)] px-3 py-1.5 text-xs font-bold text-[var(--text)]"
+            >
+              閉じる
+            </button>
+          </div>
+        </div>
+      )}
       {!expanded && (
         <>
           {!panelOpen && (
@@ -6272,7 +6432,7 @@ function WaitingQuestionsForm({
           <button
             type="button"
             aria-label={`「${item.title}」のやり直しを依頼する`}
-            disabled={buttonsDisabled}
+            disabled={buttonsDisabled || requestReplaced}
             onClick={onOpenRedo}
             className="vis-redo-btn min-h-[44px] flex-1 rounded-full px-3 text-[15px] font-extrabold disabled:opacity-50"
           >
@@ -6281,7 +6441,7 @@ function WaitingQuestionsForm({
           <button
             type="button"
             aria-label={`「${item.title}」の質問への回答を送る`}
-            disabled={disabled || unansweredCount > 0}
+            disabled={submitDisabled || unansweredCount > 0}
             onClick={() => void submit()}
             className="vis-done-btn min-h-[50px] flex-1 rounded-full px-3 text-[15px] font-extrabold disabled:opacity-50"
           >
@@ -6987,6 +7147,7 @@ function WaitingResponseActions({
         <WaitingQuestionsForm
           key={item.waiting_request?.request_id}
           item={item}
+          latestRequest={latestRequest}
           panelOpen={panelOpen}
           expanded={expanded}
           onExpand={onExpand}
@@ -11327,15 +11488,21 @@ export function QueueDetail({
           で出さないと質問なしの依頼や next_step と異なる依頼の内容
           が詳細に出ない。「回答は確認タブで」の案内は、応答カード
           がここにあるため復活させない。見出し・依頼文・応答カード
-          は編集中の表示版（displayWaitingItem）で揃える。 */}
+          は編集中の表示版（displayWaitingItem）で揃える。
+          【item 69 subtask 2045 fix3、くろにゃん再レビュー指摘】
+          見出し・依頼文・応答カードを一覧のヒーローカードと同じ
+          暖色カード（.vis-waiting-card）で包む。見出しの色は暖色
+          面で読める --waiting-text にする（旧セクションの
+          --waiting は暖色面では読めない）。 */}
       {displayWaitingItem.waiting_request && (
         <div
           id={itemDetailWaitingAnchorId(item.id)}
           style={{ scrollMarginTop: 150 }}
+          className="vis-waiting-card mt-2.5 rounded-[var(--radius-lg)] px-4 pb-5 pt-3"
         >
           <p
             className="text-[13px] font-bold"
-            style={{ color: "var(--waiting)" }}
+            style={{ color: "var(--waiting-text)" }}
           >
             確認依頼
           </p>
