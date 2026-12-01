@@ -586,6 +586,7 @@ export function buildDemoSummary(now: Date): Summary {
   const iso = now.toISOString();
   return {
     client_build_id: "20261120-guide45",
+    auto_working: [],
     items: buildItems(now),
     activities: [
       {
