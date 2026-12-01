@@ -222,14 +222,16 @@ describe("詳細（展開した状態）", () => {
   test("大きな詳細ヘッダーは使わず、報告とメタは畳んだまま", () => {
     const item = makeItem({
       has_report: true,
-      report: "作業が終わったので報告します",
+      report: "作業が終わったので報告します\n2行目の詳細です",
       report_updated_at: "2026-11-28T00:30:00",
     });
     const html = renderHero(item, { expandedOverride: true });
     expect(html).not.toContain("vis-detail-header");
-    // 結果報告は畳んだ見出しだけ（本文は開くまで出ない）。
+    // 結果報告は畳んだ見出し＋冒頭1行だけ（統合案：閉でも冒頭
+    // 1行は見せる。2行目以降は開くまで出ない）。
     expect(html).toContain("結果報告");
-    expect(html).not.toContain("作業が終わったので報告します");
+    expect(html).toContain("作業が終わったので報告します");
+    expect(html).not.toContain("2行目の詳細です");
     // 管理用メタは「くわしい情報」に畳む（カテゴリは開くまで出ない）。
     expect(html).toContain("くわしい情報");
     expect(html).not.toContain("UI改修");
@@ -256,6 +258,27 @@ describe("詳細（展開した状態）", () => {
     const html = renderHero(item, { expandedOverride: true });
     expect(html).toContain("確認手順を見る（全7項目）");
     expect(html).not.toContain("手順7番");
+  });
+
+  test("確認手順が6項目以上でも依頼ありなら最初から全開（統合案）", () => {
+    // 【item 69 subtask 2045、ディベート統合案】手順は「対応待
+    // ちなら最初は開く」。確認依頼がある案件では、6項目以上で
+    // も展開した詳細の手順は最初から全開にする（依頼なしのと
+    // きだけ 6項目以上で畳む）。
+    const steps = Array.from({ length: 7 }, (_, i) => `${i + 1}. 手順${i + 1}番`);
+    const base = makeItem();
+    const item = makeItem({
+      waiting_request: {
+        ...base.waiting_request!,
+        instruction: "手順を確認してください",
+        instruction_auto: true,
+        answer_mode: "legacy",
+      },
+      next_step: `見出し行です\n${steps.join("\n")}`,
+    });
+    const html = renderHero(item, { expandedOverride: true });
+    expect(html).toContain("手順7番");
+    expect(html).not.toContain("確認手順を見る");
   });
 });
 

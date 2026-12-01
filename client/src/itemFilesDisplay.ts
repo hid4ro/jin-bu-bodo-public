@@ -52,6 +52,8 @@ export interface CollapsedFileDownload {
   url: string;
   name: string;
   expired: boolean;
+  /** ファイルサイズ（行に「1.2 MB」のように出す。無ければ null）。 */
+  sizeBytes: number | null;
 }
 
 export function collapsedFileDownload(
@@ -61,6 +63,7 @@ export function collapsedFileDownload(
     url: string;
     expires_at: string | null;
     created_at: string;
+    size_bytes: number | null;
   }[],
   now: Date,
   shownUrls: ReadonlySet<string>,
@@ -79,5 +82,5 @@ export function collapsedFileDownload(
   const exp = newest.expires_at ? new Date(newest.expires_at) : null;
   const expired =
     exp != null && !Number.isNaN(exp.getTime()) && exp.getTime() <= now.getTime();
-  return { url: newest.url, name: newest.name, expired };
+  return { url: newest.url, name: newest.name, expired, sizeBytes: newest.size_bytes ?? null };
 }

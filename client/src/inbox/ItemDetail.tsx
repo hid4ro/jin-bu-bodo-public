@@ -6,8 +6,7 @@
 // サーバー側の変更なし。確認依頼は1案件あたり open が最大1件
 // （DB の partial unique index）のため、件数表示は 1件で正しい。
 
-import { WaitingRequestSummary } from "./WaitingCard";
-import type { WaitingCardRequestFields } from "../waitingCardContent";
+import type { ReactNode } from "react";
 
 /* 確認依頼セクションのアンカーID。ItemCard（対応待ちタブの応答
    ボタン）と QueueDetail（詳細内の確認依頼セクション）で共用し、
@@ -67,66 +66,37 @@ export function ItemDetailJump({
   );
 }
 
-/* 詳細内の確認依頼セクション（QueueDetail 用）。open な依頼の文面
-   を WaitingRequestSummary（ステージ3のカード部品と共通）で出す。
-   回答そのものは「確認」タブのカードで行うため、ここは表示専用で
-   ボタンは置かない（応答フローの二重化をしない）。 */
-export function ItemDetailWaitingSection({
-  itemId,
-  request,
-}: {
-  itemId: number;
-  request: WaitingCardRequestFields;
-}) {
-  return (
-    <section
-      id={itemDetailWaitingAnchorId(itemId)}
-      aria-label="確認依頼"
-      className="mt-2.5 border-t border-dashed border-[var(--border)] pt-2"
-      style={{ scrollMarginTop: 150 }}
-    >
-      <p
-        className="text-[13px] font-bold"
-        style={{ color: "var(--waiting)" }}
-      >
-        確認依頼
-      </p>
-      <div className="mt-1">
-        <WaitingRequestSummary request={request} />
-      </div>
-      <p className="mt-1 text-xs text-[var(--dim)]">
-        回答は「確認」タブのカードから行えます。
-      </p>
-    </section>
-  );
-}
-
 /* サブタスクの集計進捗（確定事項10：上部の1か所だけ）。
    ItemCard の畳んだ要約にあった「n/m 完了＋バー」を、開閉状態に
    関わらず詳細の上部で1回だけ出すための部品。QueueDetail にも
    同じ部品を使い、2か所に増やさない。
-   見た目ラウンド §4.5：件数は Inter 40px の大きな数字で右に置き、
-   バーは 6px の緑グラデーションにする。 */
+   【item 69 subtask 2045、ディベート統合案（確定・凍結）】
+   見出し行は「小数字＋並べ替えボタン、すぐ下に細バー」にする。
+   40px の特大カウンタは置かない（統合案のサブタスク節）。
+   並べ替えボタンは呼び出し側が actions に渡し、数字と同じ行の
+   右端に出す（渡さない呼び出しでは数字だけの行になる）。 */
 export function ItemDetailProgress({
   done,
   total,
+  actions,
 }: {
   done: number;
   total: number;
+  /** 見出し行の右端に出す操作（並べ替えボタン等）。 */
+  actions?: ReactNode;
 }) {
   if (total <= 0) return null;
   const pct = (done / total) * 100;
   return (
     <div className="mt-1.5">
-      <div className="flex items-baseline gap-2">
-        <p className="text-[13px] font-bold text-[var(--dim)]">サブタスク</p>
-        <span
-          className="vis-num ml-auto font-extrabold leading-none"
-          style={{ fontSize: 40, color: "var(--ink)" }}
-          aria-hidden="true"
-        >
-          {done}/{total}
-        </span>
+      <div className="flex items-center gap-2">
+        <p className="text-xs font-bold text-[var(--dim)]">
+          サブタスク
+          <span className="ml-1.5 font-medium">
+            {done}/{total} 完了
+          </span>
+        </p>
+        {actions != null && <span className="ml-auto flex items-center">{actions}</span>}
       </div>
       <div
         className="mt-1.5 h-1.5 overflow-hidden rounded-full"

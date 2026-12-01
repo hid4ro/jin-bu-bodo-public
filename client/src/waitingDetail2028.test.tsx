@@ -690,13 +690,15 @@ describe("【subtask 2042】くろにゃんレイアウト処方：サブタス�
   });
 
   test("並べ替えモードの構造（ソース）", () => {
-    // SubtaskList と QueueDetail の両方にモードがある。
+    // 【item 69 subtask 2045、ディベート統合案】並べ替えモードは
+    // SubtaskList に一本化し、QueueDetail は SubtaskList へ委譲
+    // する（SubtaskList と QueueDetail で操作仕様を統一）。
+    // QueueDetail 側の独自モード（subReorderMode）は廃止。
     expect(appSource).toContain(
       "const [reorderMode, setReorderMode] = useState(false);",
     );
-    expect(appSource).toContain(
-      "const [subReorderMode, setSubReorderMode] = useState(false);",
-    );
+    expect(appSource).not.toContain("subReorderMode");
+    expect(appSource).toContain("<SubtaskList item={fullItem} now={now} />");
     // ▲▼はモードの間だけ右に出る。
     expect(appSource).toContain(
       "{reorderMode && !s.done && editingId !== s.id && (",
@@ -858,18 +860,20 @@ describe("【subtask 2042 差し戻し修正】追加の閉じ導線・並べ替
   });
 
   test("並べ替えボタンの条件：モード中は消えず、失敗パネル表示中は出さない（ソース）", () => {
-    // SubtaskList 側。
+    // SubtaskList 側。QueueDetail は SubtaskList へ委譲する
+    // （item 69 subtask 2045、ディベート統合案：操作仕様の統一）
+    // ため、QueueDetail 側の独自の並べ替えボタン条件は無い。
+    // 旧条件（orderedSubs…／subReorderMode）は委譲で廃止。
     expect(appSource).toContain("(movableCount > 1 || reorderMode) &&");
-    // QueueDetail 側。
-    expect(appSource).toContain(
+    expect(appSource).not.toContain("subReorderMode");
+    expect(appSource).not.toContain(
       "orderedSubs.filter((x) => !x.done).length > 1 ||",
     );
-    expect(appSource).toContain("subReorderMode) &&");
-    // 両方とも失敗記録パネル表示中（pendingDoneId != null）は
-    // ボタンを出さない排他が入っている。
+    // 失敗記録パネル表示中（pendingDoneId != null）はボタン
+    // を出さない排他が入っている（行の展開条件と共通化）。
     expect(
       (appSource.match(/pendingDoneId == null && \(/g) ?? []).length,
-    ).toBeGreaterThanOrEqual(2);
+    ).toBeGreaterThanOrEqual(1);
     // ボタンの高さは44px相当（min-h-11）に寄せた。
     expect(appSource).toContain(
       "inline-flex min-h-11 items-center rounded-md px-2 py-1.5 text-xs font-bold",
