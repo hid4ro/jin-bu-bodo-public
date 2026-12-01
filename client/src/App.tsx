@@ -6720,6 +6720,11 @@ function WaitingResponseActions({
   // のIDで復元する。表示と最新が一致する通常時は同じキーにな
   // り、カード内⇔パネルでコメントが引き継がれる）。
   const displayRequestId = item.waiting_request?.request_id ?? null;
+  // 表示中の依頼の対象版（【item 69 subtask 2045 fix8】カード
+  // 内コメント欄を開いている間の差し替え検知に使う。フォーム
+  // 側は表示中の依頼（request）自身と latest を突き合わせる
+  // が、こちらは表示版の item から取る）。
+  const displayTargetVersion = item.waiting_request?.target_version ?? null;
   // カードに表示されている内容から導出する応答範囲と、その表
   // 示の整合（item 139 subtask 1330、Codex先生の再々々レ
   // ビュー指摘・高1）。照合値（presented_*）は最新の取得値で
@@ -6793,6 +6798,12 @@ function WaitingResponseActions({
   // fix7】、ディベート統合案の質問なし仕様）。コメント本文は
   // doneComment の state と下書き保存をパネル側と共有する。
   const [cardCommentOpen, setCardCommentOpen] = useState(false);
+  // 【fix8】もう片方の画面からの案件単位の切り替えで、この
+  // 画面のカード内コメントが破棄されたときのお知らせ（フォ
+  // ーム側の versionDiscardNotice と同じ役割）。切り替えイ
+  // ベントの購読が、自分の持ち主が discardedOwners に含ま
+  // れていたときだけ立てる。
+  const [cardDiscardNotice, setCardDiscardNotice] = useState(false);
   const [otherDrafts, setOtherDrafts] = useState<ReturnType<typeof readOtherRedoDrafts>>([]);
   const [draftStorageFailed, setDraftStorageFailed] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -6858,6 +6869,31 @@ function WaitingResponseActions({
     panelOpen &&
     openedRequestId === latestRequestId &&
     openedTargetVersion !== latestTargetVersion;
+  // 【item 69 subtask 2045 fix8、あいすたん fix7 レビュー指摘
+  // （本丸）】カード内「コメントを添える」を開いている間も、
+  // 表示中の依頼と最新の依頼を突き合わせる。fix7 までは差し
+  // 替え検知が requestChanged（panelOpen のときだけ）しか無
+  // く、カード欄を開いて編集中ピンで表示版（v1）に固定して
+  // いる間に依頼が v2 へ差し替わると、告知も切り替えボタン
+  // も出ないまま固まっていた。ここで検知し、カード側にも告
+  // 知と「新しい依頼を表示する」ボタンを出す（notices 内）。
+  // 解決済み（最新の依頼が無い）は差し替えに含めない（フォ
+  // ーム側の requestReplaced が requestResolved を除くのと
+  // 同じ切り分け。後始末は下の解決時 effect が担う）。
+  const cardRequestChanged =
+    cardCommentOpen &&
+    !panelOpen &&
+    latestRequest != null &&
+    (displayRequestId !== latestRequestId ||
+      displayTargetVersion !== latestTargetVersion);
+  // 版だけの差し替えか（告知の文面を分けるため。フォーム側
+  // の versionOnlyReplaced と同じ判定）。
+  const cardVersionOnlyChanged =
+    cardRequestChanged && displayRequestId === latestRequestId;
+  // 外部で解決された（最新の依頼が無くなった）状態。フォー
+  // ム側の requestResolved と同じ定義（latestItem 自体が無
+  // い場合も同じ扱い）。
+  const requestResolved = latestRequest == null;
   // 依頼文の変化（subtask 1324、高1）：依頼ID・対象版が同じま
   // ま文面だけが変わっていたら、開いた画面の内容と現在の確認
   // 範囲が食い違っているため、この画面からは送信できない。
@@ -7029,6 +7065,28 @@ function WaitingResponseActions({
     setEditing(item.id, false);
   }, [item.id, setEditing]);
 
+  // パネル状態の最新値を effect から読むための ref（フォーム
+  // 側の panelOpenRef と同じ理由：クリーンアップや購読が作
+  // られた時点の値ではなく、実行時点の最新を見るため）。
+  const panelOpenRef = useRef(panelOpen);
+  panelOpenRef.current = panelOpen;
+
+  // 【item 69 subtask 2045 fix8】カード側の「新しい依頼を表
+  // 示する」。フォーム側の switchToLatest と同じ契約：自分
+  // の入力（カード内コメント）はその場でリセットし、切り替
+  // えは案件単位（requestWaitingSwitchToLatest）で行って全
+  // 持ち主のピンを外す。起点は自分（ownerId）のため、こち
+  // らに破棄お知らせは出ない。もう片方の画面に下書きがあれ
+  // ば、切り替えイベント経由でそちらへ破棄を知らせる。
+  const switchCardToLatest = () => {
+    setCardCommentOpen(false);
+    setDoneComment("");
+    setDoneDraftRevision(null);
+    setError(null);
+    setCardDiscardNotice(false);
+    requestWaitingSwitchToLatest(item.id, ownerId);
+  };
+
   // Esc でパネルを閉じる（従来のボトムシートと同じ操作感）。
   useEffect(() => {
     if (!panelOpen) return;
@@ -7050,6 +7108,74 @@ function WaitingResponseActions({
     },
     [item.id, setEditing],
   );
+
+  // 【item 69 subtask 2045 fix8】カード内コメントの入力有無
+  // を共用ストアへ登録する（フォーム側の登録と同じ仕組み）。
+  // もう片方の画面から案件単位の切り替えが起きたとき、この
+  // 画面に下書きがあるかを切り替え側が判定し、破棄を知らせ
+  // るために使う。質問ありのときはフォーム側が同じ持ち主
+  // （ownerId）で登録を担うため、こちらは登録しない（二重に
+  // 触るとフォーム側の登録を消してしまう）。アンマウント時
+  // は登録を消す。
+  const hasCardCommentInput =
+    !hasQuestions && cardCommentOpen && doneComment.trim() !== "";
+  useEffect(() => {
+    if (hasQuestions) return;
+    setWaitingInputPresence(ownerId, item.id, hasCardCommentInput);
+  }, [hasQuestions, ownerId, item.id, hasCardCommentInput]);
+  useEffect(
+    () => () => {
+      setWaitingInputPresence(ownerId, item.id, false);
+    },
+    [ownerId, item.id],
+  );
+
+  // 【item 69 subtask 2045 fix8】切り替えイベントの購読（フ
+  // ォーム側の購読と同じ契約）：フォーム起点でもパネル起点
+  // でも、カード側の入力はリセットして最新表示へ進み、お知
+  // らせは「切り替え時点で入力があった被害側」に自分の持ち
+  // 主が含まれていたときだけ出す（discardedOwners を1回だ
+  // け消費する）。パネルが開いている間はパネル側の従来動作
+  // （開き直しと変化検知）に任せ、ここでは触らない（
+  // openPanel が下書きから復元したコメントを、切り替えイベ
+  // ントで消してしまわないため）。質問ありのときの破棄お知
+  // らせはフォーム側の購読が担う（持ち主が同じで、二重に消
+  // 費しない）。
+  const switchEvent = useWaitingSwitchEvent(item.id);
+  const seenSwitchSeqRef = useRef(0);
+  useEffect(() => {
+    if (!switchEvent || switchEvent.seq <= seenSwitchSeqRef.current)
+      return;
+    seenSwitchSeqRef.current = switchEvent.seq;
+    if (panelOpenRef.current) return;
+    setCardCommentOpen(false);
+    setDoneComment("");
+    setDoneDraftRevision(null);
+    setError(null);
+    if (!hasQuestions && consumeWaitingSwitchDiscard(item.id, ownerId))
+      setCardDiscardNotice(true);
+  }, [switchEvent, item.id, ownerId, hasQuestions]);
+
+  // 【item 69 subtask 2045 fix8、あいすたん fix7 レビュー指
+  // 摘3への対応】外部で依頼が解決されたときの後始末。fix7
+  // 時点の実コードにはこの後始末が無く（フォーム側には
+  // requestResolved の effect があるが、こちらには無い）、
+  // パネルが開いている間は「終了しています」の告知＋手動で
+  // 閉じる従来動作で足りていた一方、カード欄だけを開いてい
+  // る最中に外部解決されると、ボタンが無効化されて欄を閉じ
+  // る導線自体が無くなり、cardCommentOpen と編集中ピンが残
+  // りっぱなしになって表示版が凍結し続けていた。ここでは
+  // パネルが開いていない場合に限り、カード欄を閉じてピン
+  // を外し、最新表示へ進める（フォーム側の解決時の契約と
+  // 同じ。コメント本文は依頼キーの下書きとして端末に残っ
+  // ており、state だけを空に戻す）。
+  useEffect(() => {
+    if (!requestResolved || panelOpen || !cardCommentOpen) return;
+    setCardCommentOpen(false);
+    setDoneComment("");
+    setDoneDraftRevision(null);
+    setEditing(item.id, false);
+  }, [requestResolved, panelOpen, cardCommentOpen, item.id, setEditing]);
 
   const submitDisabled =
     buttonsDisabled || requestChanged || instructionChanged || answerScopeChanged;
@@ -7271,6 +7397,54 @@ function WaitingResponseActions({
             : "確認の内容が変更されました。この画面からは送信できません。閉じると最新の内容を確認できます。"}
         </p>
       )}
+      {/* 【item 69 subtask 2045 fix8】カード内コメント欄を開
+          いている間に依頼が差し替わったときの告知と切り替え
+          ボタン（フォーム側の差し替えお知らせと同じ文面の系
+          統）。パネル側の requestChanged と同じく、この画面
+          からは送信できないことを知らせ、本人の操作（案件単
+          位の切り替え）で新しい依頼へ進める。検知中は済／や
+          り直しの主ボタンも無効化する（下のボタン行）。 */}
+      {cardRequestChanged && (
+        <p className="mb-2 text-sm font-bold" style={{ color: "var(--waiting-text)" }} role="alert">
+          {cardVersionOnlyChanged
+            ? "対象の版が差し替わりました。この画面からは送信できません。下のボタンから新しい版を表示できます。"
+            : "確認依頼が差し替わりました。この画面からは送信できません。下のボタンから新しい依頼を表示できます。"}
+        </p>
+      )}
+      {cardRequestChanged && latestItem != null && latestRequestId != null && (
+        <div className="mb-2">
+          <button
+            type="button"
+            aria-label={`「${item.title}」の新しい依頼を表示する`}
+            onClick={switchCardToLatest}
+            className="rounded-full border border-[var(--border)] px-3 py-1.5 text-xs font-bold text-[var(--text)]"
+          >
+            新しい依頼を表示する
+          </button>
+        </div>
+      )}
+      {/* 【fix8】もう片方の画面からの切り替えで、この画面の
+          カード内コメントが破棄されたときのお知らせ（フォー
+          ム側の versionDiscardNotice と同じ文面）。パネルを
+          開いている間は出さない（notices はパネル内にも描画
+          されるため、表示先をカード側に限る）。 */}
+      {!panelOpen && cardDiscardNotice && (
+        <div className="mb-2">
+          <p className="text-sm font-bold" style={{ color: "var(--waiting-text)" }} role="alert">
+            依頼が変わりました。入力していた内容は新しい版では使えないため破棄しました。
+          </p>
+          <div className="mt-1">
+            <button
+              type="button"
+              aria-label={`「${item.title}」の依頼変更のお知らせを閉じる`}
+              onClick={() => setCardDiscardNotice(false)}
+              className="rounded-full border border-[var(--border)] px-3 py-1.5 text-xs font-bold text-[var(--text)]"
+            >
+              閉じる
+            </button>
+          </div>
+        </div>
+      )}
       {panelOpen && panelStale && latestItem != null && latestRequestId != null && (
         <div className="mb-2">
           <button
@@ -7448,10 +7622,21 @@ function WaitingResponseActions({
               直接並ぶ（箱の中の箱にしない）。 */}
           <div className="vis-confirm-area">
             <div className="flex gap-2">
+              {/* 【item 69 subtask 2045 fix8】カード側で差し替
+                  えを検知している間は主ボタンを無効化する。検
+                  知を素通りして最新版のパネルを開き直すと、
+                  request_id が変わった場合はカードで書いたコ
+                  メントが無言で消え、版だけ変わった場合は旧版
+                  を見て書いたコメントが新版への承認として警告
+                  なしで送れてしまう。告知と切り替えボタンで切
+                  り替えを促し、パネル側の requestChanged と同
+                  じく「この画面からは送信できない」で止める
+                  （openPanel 内の表示＝最新チェックも従来どお
+                  り最後の砦として残る）。 */}
               <button
                 type="button"
                 aria-label={`「${item.title}」のやり直しを依頼する`}
-                disabled={buttonsDisabled}
+                disabled={buttonsDisabled || cardRequestChanged}
                 onClick={() => openPanel("redo")}
                 className="vis-redo-btn min-h-[44px] flex-1 rounded-full px-3 text-[15px] font-extrabold disabled:opacity-50"
               >
@@ -7460,7 +7645,7 @@ function WaitingResponseActions({
               <button
                 type="button"
                 aria-label={`「${item.title}」を済みにする`}
-                disabled={buttonsDisabled}
+                disabled={buttonsDisabled || cardRequestChanged}
                 onClick={() => openPanel("done")}
                 className="vis-done-btn min-h-[44px] flex-1 rounded-full px-3 text-[15px] font-extrabold disabled:opacity-50"
               >
