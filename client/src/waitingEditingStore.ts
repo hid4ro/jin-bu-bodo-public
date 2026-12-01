@@ -86,3 +86,86 @@ subscribe,
 () => editingIds,
 );
 }
+
+// 【item 69 subtask 2045 fix5、くろにゃん再レビュー指摘1】
+// 案件単位の「新しい依頼へ切り替え」。fix4 でお知らせ表示中も
+// ピンを保持するようにした結果、一覧と詳細の両方を開いていると
+// 両方のフォームが自分のピンを立て、片方の切り替えボタンは自分
+// のピンしか外せないため、もう片方が握り続けて両方とも古い版の
+// まま固まる退行が出た。切り替えは持ち主単位ではなく案件単位で
+// 行い、どの画面のボタンからでも全持ち主のピンを外して両方の
+// 表示を最新へ進める。
+//
+// もう片方の画面に下書き（フォーム入力）がある場合は黙って消さ
+// ないため、各フォームは入力の有無をここへ登録しておく
+// （setWaitingInputPresence）。切り替え時に自分以外の持ち主の
+// 入力があれば、その事実を切り替えイベントに載せる
+// （othersHadInput）。表示が切り替わった先のフォーム（再マウ
+// ントされた被害側）はイベントを見て、入力が破棄された旨のお
+// 知らせを出す。
+const inputOwnersByItem = new Map<number, Set<string>>();
+
+export function setWaitingInputPresence(
+owner: string,
+itemId: number,
+hasInput: boolean,
+) {
+const owners = inputOwnersByItem.get(itemId);
+if (hasInput) {
+if (owners?.has(owner)) return;
+const next = new Set(owners);
+next.add(owner);
+inputOwnersByItem.set(itemId, next);
+return;
+}
+if (!owners?.has(owner)) return;
+const next = new Set(owners);
+next.delete(owner);
+if (next.size === 0) inputOwnersByItem.delete(itemId);
+else inputOwnersByItem.set(itemId, next);
+}
+
+export interface WaitingSwitchEvent {
+seq: number;
+byOwner: string;
+othersHadInput: boolean;
+at: number;
+}
+
+const switchEventByItem = new Map<number, WaitingSwitchEvent>();
+let switchEvents: ReadonlyMap<number, WaitingSwitchEvent> = new Map();
+
+// 案件の表示を最新へ切り替える（全持ち主のピンを外す）。切り替
+// えイベントを記録し、購読側（各フォーム）が「自分以外の画面に
+// 下書きがあったか」を判定できるようにする。
+export function requestWaitingSwitchToLatest(
+itemId: number,
+byOwner: string,
+) {
+const inputOwners = inputOwnersByItem.get(itemId);
+const othersHadInput =
+inputOwners != null &&
+[...inputOwners].some((owner) => owner !== byOwner);
+if (ownersByItem.delete(itemId)) emit();
+const seq = (switchEventByItem.get(itemId)?.seq ?? 0) + 1;
+switchEventByItem.set(itemId, {
+seq,
+byOwner,
+othersHadInput,
+at: Date.now(),
+});
+switchEvents = new Map(switchEventByItem);
+for (const listener of listeners) listener();
+}
+
+// 案件の最新の切り替えイベント。切り替えが無ければ null。
+export function useWaitingSwitchEvent(
+itemId: number,
+): WaitingSwitchEvent | null {
+const events = useSyncExternalStore(
+subscribe,
+() => switchEvents,
+() => switchEvents,
+);
+return events.get(itemId) ?? null;
+}

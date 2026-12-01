@@ -14,9 +14,17 @@
 // App は、このモジュールの静的 import の後で動的 import すること
 // （waitingEditing2045fix4.test.tsx がその形。probe3fix4 で発火を
 // 確認済み）。
+//
+// 【fix5 で追加】この土台を使うテストファイルが2つ以上あると、
+// 先のファイルの afterAll（teardownHappyDomGlobals）がグローバ
+// ルを外した後、モジュールはキャッシュ済みで再評価されず、後の
+// ファイルでは document が undefined になる。2つ目以降のファイ
+// ルは beforeAll で setupHappyDomGlobals() を呼び直し、新しい
+// Window でグローバルを登録し直すこと（react／react-dom は最初
+// のファイルの読み込みで初期化済みのものが使い回されるが、
+// oninput 判定は初期化時に済んでおり、描画はコンテナの
+// ownerDocument 基準で動くため、そのまま使える）。
 import { Window } from "happy-dom";
-
-export const happyWindow = new Window({ url: "http://localhost/" });
 
 const globalRecord = globalThis as unknown as Record<string, unknown>;
 
@@ -48,26 +56,44 @@ const GLOBAL_KEYS = [
 ] as const;
 
 const originalGlobals = new Map<string, unknown>();
+let originalsCaptured = false;
+let currentWindow: Window | null = null;
 
-for (const key of GLOBAL_KEYS) {
-  originalGlobals.set(key, globalRecord[key]);
-  globalRecord[key] =
-    key === "window"
-      ? happyWindow
-      : (happyWindow as unknown as Record<string, unknown>)[key];
+function assignGlobals(win: Window) {
+  if (!originalsCaptured) {
+    originalsCaptured = true;
+    for (const key of GLOBAL_KEYS) {
+      originalGlobals.set(key, globalRecord[key]);
+    }
+  }
+  for (const key of GLOBAL_KEYS) {
+    globalRecord[key] =
+      key === "window"
+        ? win
+        : (win as unknown as Record<string, unknown>)[key];
+  }
+  globalRecord["getComputedStyle"] = win.getComputedStyle.bind(win);
+  globalRecord["requestAnimationFrame"] =
+    win.requestAnimationFrame.bind(win);
+  globalRecord["cancelAnimationFrame"] =
+    win.cancelAnimationFrame.bind(win);
+  globalRecord["matchMedia"] = win.matchMedia.bind(win);
+  // React 19 の input イベント対応判定（"oninput" in document）を
+  // 通す。代入だけで in 演算子は真になる。
+  (globalRecord["document"] as Document).oninput = null;
+  globalRecord["IS_REACT_ACT_ENVIRONMENT"] = true;
 }
-globalRecord["getComputedStyle"] = happyWindow.getComputedStyle.bind(
-  happyWindow,
-);
-globalRecord["requestAnimationFrame"] =
-  happyWindow.requestAnimationFrame.bind(happyWindow);
-globalRecord["cancelAnimationFrame"] =
-  happyWindow.cancelAnimationFrame.bind(happyWindow);
-globalRecord["matchMedia"] = happyWindow.matchMedia.bind(happyWindow);
-// React 19 の input イベント対応判定（"oninput" in document）を
-// 通す。代入だけで in 演算子は真になる。
-(globalRecord["document"] as Document).oninput = null;
-globalRecord["IS_REACT_ACT_ENVIRONMENT"] = true;
+
+// グローバルを新しい Window で登録する。import 時にも1回呼ぶ
+// （従来形）が、teardown の後は beforeAll から呼び直すこと。
+export function setupHappyDomGlobals(): Window {
+  const win = new Window({ url: "http://localhost/" });
+  currentWindow = win;
+  assignGlobals(win);
+  return win;
+}
+
+export const happyWindow = setupHappyDomGlobals();
 
 // 他のテストファイルへグローバルを漏らさないための後始末。
 export async function teardownHappyDomGlobals(): Promise<void> {
@@ -85,5 +111,8 @@ export async function teardownHappyDomGlobals(): Promise<void> {
   ]) {
     delete globalRecord[key];
   }
-  await happyWindow.happyDOM.close();
+  if (currentWindow != null) {
+    await currentWindow.happyDOM.close();
+    currentWindow = null;
+  }
 }

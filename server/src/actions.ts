@@ -102,7 +102,7 @@ const waitingRoleEnum = z.enum(["confirmation", "parallel"]);
 // subtask 1046 以降は、再確認の自動掲載の照合でも「対象環境が
 // このボード自身（self）の場合の現行版」として使う（稼働中の
 // プロセスのこの定数こそが、本人が開く稼働版の版そのもの）。
-export const CLIENT_BUILD_ID = "20261201-debate-integration-2045-fix4";
+export const CLIENT_BUILD_ID = "20261201-debate-integration-2045-fix5";
 
 // alt_routes の保存形（2026-11-19）：他に使えた経路の配列を、重複を
 // 除いて JSON 配列文字列にする。null / undefined は未記録（null）。
