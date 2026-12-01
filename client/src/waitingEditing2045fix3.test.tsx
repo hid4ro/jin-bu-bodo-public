@@ -311,7 +311,12 @@ expect(appSource).toContain("seenDisplayRequestKeyRef");
 expect(appSource).toContain(
 '`${request.request_id}:${request.target_version ?? ""}`',
 );
-expect(appSource).toContain("if (hadInput) setVersionDiscardNotice(true);");
+// 【fix6】切り替えイベントと同時に変わった表示では、切り替え
+// 購読側がお知らせを出し分けるため、変化検知は fromSwitch の
+// とき立てない（起点側への誤爆防止）。
+expect(appSource).toContain(
+"if (hadInput && !fromSwitch) setVersionDiscardNotice(true);",
+);
 });
 
 test("切り替えボタンが入力破棄とピン解除を行う（ソース）", () => {

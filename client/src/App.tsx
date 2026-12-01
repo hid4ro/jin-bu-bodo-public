@@ -220,6 +220,7 @@ import {
   itemDetailWaitingAnchorId,
 } from "./inbox/ItemDetail";
 import {
+  consumeWaitingSwitchDiscard,
   requestWaitingSwitchToLatest,
   setWaitingEditing,
   setWaitingInputPresence,
@@ -6063,48 +6064,74 @@ function WaitingQuestionsForm({
     : "";
   const seenDisplayRequestKeyRef = useRef(displayRequestKey);
   const [versionDiscardNotice, setVersionDiscardNotice] = useState(false);
+  // 【item 69 subtask 2045 fix6、あいすたんレビュー指摘2】
+  // 切り替えイベントと同時に変わった表示キーの印。下の表示版
+  // 変化検知が、切り替え経由の変化ではお知らせを重ねないため
+  // に使う（切り替え購読が先に走って印を付ける）。
+  const switchHandledKeyRef = useRef<string | null>(null);
+  // 【item 69 subtask 2045 fix6、あいすたんレビュー指摘1・2】
+  // 切り替えイベントの購読。フォーム起点でもパネル起点でも、
+  // 全フォームが同じ契約で処理する：新しい切り替えが来たら自
+  // 分の入力をリセットして最新表示へ進み、お知らせは「切り替
+  // え時点で入力があった被害側」に自分が含まれていたときだけ
+  // 出す（discardedOwners を1回だけ消費する）。
+  // fix5 は othersHadInput（真偽値）＋「再マウント後30秒以内
+  // なら拾う」ヒューリスティックで、切り替え後に再マウントさ
+  // れた入力の無い表示にもお知らせが誤爆した。fix6 では宛先
+  // をイベントに正確に持たせ、時間窓を廃止した。起点
+  // （byOwner）は集合に含まれないため起点側には絶対に出ず、
+  // 片方だけの切り替えでは被害者がいないため出ない（従来どお
+  // り）。
+  // 版だけの差し替えではフォームは再マウントされず、従来は表
+  // 示版の変化検知だけが入力を整えていたため、パネル起点では
+  // フォームの入力が残ったまま変化検知が走り、起点側にも破棄
+  // お知らせが出得た（request_id が変わる場合と挙動が割れてい
+  // た）。ここで先に入力をリセットし、同時に変わった表示キー
+  // を switchHandledKeyRef へ印付けすることで、下の変化検知
+  // はお知らせを重ねない。宣言順もこの購読を先にし、同じコ
+  // ミットでは必ずこちらが先に走る。
+  const switchEvent = useWaitingSwitchEvent(item.id);
+  const seenSwitchSeqRef = useRef(0);
+  useEffect(() => {
+    if (!switchEvent || switchEvent.seq <= seenSwitchSeqRef.current)
+      return;
+    seenSwitchSeqRef.current = switchEvent.seq;
+    switchHandledKeyRef.current = displayRequestKey;
+    setSelections(questions.map(() => null));
+    setTexts(questions.map(() => ""));
+    setSent(false);
+    setError(null);
+    if (consumeWaitingSwitchDiscard(item.id, editingOwnerId))
+      setVersionDiscardNotice(true);
+    // この effect は切り替えイベントが新しくなったときだけ処
+    // 理する。questions はその瞬間の表示中の依頼のものを読む
+    // ためのもので、依存には入れない。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [switchEvent, editingOwnerId, item.id, displayRequestKey]);
   useEffect(() => {
     if (seenDisplayRequestKeyRef.current === displayRequestKey) return;
     const hadInput =
       selections.some((v) => v != null) ||
       texts.some((t) => (t ?? "").trim() !== "");
     seenDisplayRequestKeyRef.current = displayRequestKey;
+    // 【fix6】切り替えイベントと同時に変わった表示は、上の切
+    // り替え購読が既に入力をリセットし、お知らせも
+    // discardedOwners の判定で出し分け済み。ここで重ねて立て
+    // ない（パネル起点の版だけの差し替えで、起点側にまで破棄
+    // お知らせが出ていた不整合の修正）。切り替えと無関係な変
+    // 化（畳んでいる間の追従など）は従来どおり知らせる。
+    const fromSwitch = switchHandledKeyRef.current === displayRequestKey;
+    if (fromSwitch) switchHandledKeyRef.current = null;
     setSelections(questions.map(() => null));
     setTexts(questions.map(() => ""));
     setSent(false);
     setError(null);
-    if (hadInput) setVersionDiscardNotice(true);
+    if (hadInput && !fromSwitch) setVersionDiscardNotice(true);
     // この effect は表示中の依頼が変わったときだけ走る。
     // selections／texts／questions は変わった瞬間の値を読むため
     // のもので、依存には入れない（入れると入力のたびに走る）。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [displayRequestKey]);
-  // 【item 69 subtask 2045 fix5、くろにゃん再レビュー指摘1】
-  // もう片方の画面から案件単位の切り替えが起き、この画面の下
-  // 書きが破棄されたときのお知らせ。request_id が変わる差し替
-  // えでは表示が切り替わるとこのフォームは再マウントされ、表
-  // 示版の変化検知（上の effect）は旧インスタンスごと消えるた
-  // め、破棄はそちらでは知らせられない。切り替えイベントは共
-  // 用ストアに残るので、再マウント後のインスタンスがマウント
-  // 直後のチェックで拾う（版だけの差し替えでは再マウントされ
-  // ず、表示版の変化検知が従来どおり知らせる。両方から同じお
-  // 知らせ state を立てるため二重表示にはならない）。自分が起
-  // こした切り替えと、自分以外の入力が無かった切り替えは対象
-  // 外。マウント時点で既にあった古いイベント（30秒超）は、切
-  // り替えと無関係に後から開いた画面が拾わないよう対象外に
-  // する。
-  const switchEvent = useWaitingSwitchEvent(item.id);
-  const seenSwitchSeqRef = useRef(0);
-  useEffect(() => {
-    if (!switchEvent || switchEvent.seq <= seenSwitchSeqRef.current)
-      return;
-    const firstCheck = seenSwitchSeqRef.current === 0;
-    seenSwitchSeqRef.current = switchEvent.seq;
-    if (switchEvent.byOwner === editingOwnerId) return;
-    if (!switchEvent.othersHadInput) return;
-    if (firstCheck && Date.now() - switchEvent.at > 30_000) return;
-    setVersionDiscardNotice(true);
-  }, [switchEvent, editingOwnerId]);
   // 【fix3】差し替えのお知らせから新しい版へ切り替える。本人の
   // 操作で切り替える形（くろにゃん指定）。入力は破棄し、ピンを
   // 外して最新表示へ進む。表示が新しい依頼に変われば、上の表示版
@@ -6854,6 +6881,12 @@ function WaitingResponseActions({
     // だけで、フォーム側のボタンをもう一度押す必要があった）。
     // 全持ち主のピンを外して表示を最新へ進め、パネルは最新の
     // スナップショットで開いたままにする。
+    // 【fix6、あいすたんレビュー指摘2】フォーム側は切り替えイ
+    // ベントを購読し、起点がフォームでもパネルでも同じ契約
+    // （入力リセット＋お知らせは discardedOwners のときだけ）
+    // で処理する。版だけの差し替え（フォームが再マウントされ
+    // ない）でも、パネル起点でフォームの入力が残ったまま変化
+    // 検知が走って起点側にお知らせが出る不整合は起きない。
     requestWaitingSwitchToLatest(item.id, ownerId);
   };
 

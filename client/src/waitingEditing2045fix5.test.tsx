@@ -45,6 +45,11 @@ import {
 import type { Root } from "react-dom/client";
 import type { SummaryItem } from "./App";
 
+// 【fix6 軽微点、あいすたんレビュー】動的 import の前にもう一
+// 度 setupHappyDomGlobals() を呼び、土台を張り直してから読み
+// 込む（先行ファイルの teardown 済みでも安全側に倒す）。
+setupHappyDomGlobals();
+
 const { act, createElement, Fragment } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { QueryClientProvider } = await import("@tanstack/react-query");
@@ -434,5 +439,17 @@ describe("両方の画面を開いているときの切り替え（fix5）", () 
     // た）。
     expect(host.textContent).toContain("新しい質問は？");
     expect(host.textContent).not.toContain("どちらがいい？");
+    // 【fix6 軽微点、あいすたんレビュー】パネル自体も開いたまま
+    // 新版になっていること：やり直し入力欄が残り（閉じていな
+    // い）、差し替えの告知と切り替えボタンが消えている（パネル
+    // のスナップショットが新版へ切り替わり、送信を止める条件
+    // が解けた）。
+    expect(
+      host.querySelector('textarea[id^="redo-comment-79-"]'),
+    ).not.toBeNull();
+    expect(host.textContent).not.toContain(
+      "この画面からは送信できません",
+    );
+    expect(switchButtons(host).length).toBe(0);
   });
 });

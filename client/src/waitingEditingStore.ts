@@ -98,11 +98,19 @@ subscribe,
 //
 // もう片方の画面に下書き（フォーム入力）がある場合は黙って消さ
 // ないため、各フォームは入力の有無をここへ登録しておく
-// （setWaitingInputPresence）。切り替え時に自分以外の持ち主の
-// 入力があれば、その事実を切り替えイベントに載せる
-// （othersHadInput）。表示が切り替わった先のフォーム（再マウ
-// ントされた被害側）はイベントを見て、入力が破棄された旨のお
-// 知らせを出す。
+// （setWaitingInputPresence）。
+//
+// 【fix6、あいすたんレビュー指摘1】破棄お知らせの宛先は、切り替
+// え時点で入力があった被害側の持ち主の集合（discardedOwners）
+// で正確に持つ。fix5 は othersHadInput（真偽値）＋「被害側フォー
+// ムのマウント後30秒以内なら拾う」ヒューリスティックだったた
+// め、切り替え後に被害側フォームが再マウントされると入力の無
+// かった表示にもお知らせが誤爆し、表示が3つ以上あると入力して
+// いない表示にも出た。フォーム側は、自分の持ち主が集合に含ま
+// れていたら consumeWaitingSwitchDiscard で1回だけ消費してお
+// 知らせを出す。起点（byOwner）は集合に含めないため、起点側に
+// は絶対に出ない。30秒の時間窓は廃止した（消費済みかどうかが
+// 唯一の再発防止になる）。
 const inputOwnersByItem = new Map<number, Set<string>>();
 
 export function setWaitingInputPresence(
@@ -128,7 +136,10 @@ else inputOwnersByItem.set(itemId, next);
 export interface WaitingSwitchEvent {
 seq: number;
 byOwner: string;
-othersHadInput: boolean;
+// 切り替え時点で入力があり、破棄の対象になった被害側の持ち主。
+// 起点（byOwner）は含めない。被害側フォームが消費するたびに
+// consumeWaitingSwitchDiscard がここから外していく。
+discardedOwners: string[];
 at: number;
 }
 
@@ -136,26 +147,47 @@ const switchEventByItem = new Map<number, WaitingSwitchEvent>();
 let switchEvents: ReadonlyMap<number, WaitingSwitchEvent> = new Map();
 
 // 案件の表示を最新へ切り替える（全持ち主のピンを外す）。切り替
-// えイベントを記録し、購読側（各フォーム）が「自分以外の画面に
-// 下書きがあったか」を判定できるようにする。
+// えイベントを記録し、被害側フォームが「自分の入力が破棄され
+// た」ことを正確に判定できるようにする。
 export function requestWaitingSwitchToLatest(
 itemId: number,
 byOwner: string,
 ) {
 const inputOwners = inputOwnersByItem.get(itemId);
-const othersHadInput =
-inputOwners != null &&
-[...inputOwners].some((owner) => owner !== byOwner);
+const discardedOwners =
+inputOwners != null
+? [...inputOwners].filter((owner) => owner !== byOwner)
+: [];
 if (ownersByItem.delete(itemId)) emit();
 const seq = (switchEventByItem.get(itemId)?.seq ?? 0) + 1;
 switchEventByItem.set(itemId, {
 seq,
 byOwner,
-othersHadInput,
+discardedOwners,
 at: Date.now(),
 });
 switchEvents = new Map(switchEventByItem);
 for (const listener of listeners) listener();
+}
+
+// 切り替えで入力を破棄された持ち主が、破棄お知らせを1回だけ消
+// 費する。最新の切り替えイベントの discardedOwners に自分が含
+// まれていたら、集合から外して true を返す（対象外・消費済み
+// は false）。消費はイベント自体を書き換えるため、同じ持ち主
+// のフォームが後から再マウントされても二度は出ない。
+export function consumeWaitingSwitchDiscard(
+itemId: number,
+owner: string,
+): boolean {
+const event = switchEventByItem.get(itemId);
+if (!event || !event.discardedOwners.includes(owner)) return false;
+switchEventByItem.set(itemId, {
+...event,
+discardedOwners: event.discardedOwners.filter((o) => o !== owner),
+});
+switchEvents = new Map(switchEventByItem);
+for (const listener of listeners) listener();
+return true;
 }
 
 // 案件の最新の切り替えイベント。切り替えが無ければ null。
