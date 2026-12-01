@@ -220,8 +220,11 @@ import {
   itemDetailWaitingAnchorId,
 } from "./inbox/ItemDetail";
 import {
+  requestWaitingSwitchToLatest,
   setWaitingEditing,
+  setWaitingInputPresence,
   useWaitingEditingIds,
+  useWaitingSwitchEvent,
 } from "./waitingEditingStore";
 import {
   clearFailureDraft,
@@ -246,7 +249,7 @@ import {
 // クライアント側のこの定数とサーバー側の CLIENT_BUILD_ID を必ず同じ
 // 値に更新すること。片方だけ変えると、開いている旧版が「新しい版が
 // 公開されています」と誤検知／未検知になる。
-const CLIENT_BUILD_ID = "20261201-debate-integration-2045-fix4";
+const CLIENT_BUILD_ID = "20261201-debate-integration-2045-fix5";
 
 export type Item = ApiResponse<typeof api, "listItems">["items"][number];
 // 保存されるステータスは 対応待ち／結果待ち／完了 の3つだけ。
@@ -5880,6 +5883,7 @@ function WaitingQuestionsForm({
   okLine,
   onClose,
   idSuffix,
+  editingOwnerId,
 }: {
   item: SummaryItem;
   /** 【item 69 subtask 2045 fix3、くろにゃん再レビュー指摘】
@@ -5914,6 +5918,11 @@ function WaitingQuestionsForm({
       の id（q-free-…）が重複しないよう付ける呼び出し側固有の
       接尾辞（WaitingResponseActions の useId 由来）。 */
   idSuffix: string;
+  /** 【item 69 subtask 2045 fix5、くろにゃん再レビュー指摘1】
+      このフォームの編集中ピンの持ち主（WaitingResponseActions
+      の useId）。入力の有無の登録と、案件単位の切り替え
+      （waitingEditingStore）の起点・起点判定に使う。 */
+  editingOwnerId: string;
 }) {
   const queryClient = useQueryClient();
   const demoMode = useDemoMode();
@@ -5974,6 +5983,21 @@ function WaitingQuestionsForm({
   // プでは最新の値を読む。
   const panelOpenRef = useRef(panelOpen);
   panelOpenRef.current = panelOpen;
+  // 【item 69 subtask 2045 fix5、くろにゃん再レビュー指摘1】
+  // 入力の有無を共用ストアへ登録する。もう片方の画面から案件
+  // 単位の切り替え（requestWaitingSwitchToLatest）が起きたとき、
+  // この画面に下書きがあるかを切り替え側が判定し、破棄を知ら
+  // せるために使う。アンマウント時は登録を消す（消えた画面の
+  // 入力を「下書きあり」と数え続けない）。
+  useEffect(() => {
+    setWaitingInputPresence(editingOwnerId, item.id, hasAnyInput);
+  }, [editingOwnerId, item.id, hasAnyInput]);
+  useEffect(
+    () => () => {
+      setWaitingInputPresence(editingOwnerId, item.id, false);
+    },
+    [editingOwnerId, item.id],
+  );
   useEffect(() => {
     // 【item 69 subtask 2045 fix3、くろにゃん再レビュー指摘】
     // 依頼が解決済み（やり直し送信・別マウントからの送信・外部
@@ -6055,18 +6079,53 @@ function WaitingQuestionsForm({
     // のもので、依存には入れない（入れると入力のたびに走る）。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [displayRequestKey]);
+  // 【item 69 subtask 2045 fix5、くろにゃん再レビュー指摘1】
+  // もう片方の画面から案件単位の切り替えが起き、この画面の下
+  // 書きが破棄されたときのお知らせ。request_id が変わる差し替
+  // えでは表示が切り替わるとこのフォームは再マウントされ、表
+  // 示版の変化検知（上の effect）は旧インスタンスごと消えるた
+  // め、破棄はそちらでは知らせられない。切り替えイベントは共
+  // 用ストアに残るので、再マウント後のインスタンスがマウント
+  // 直後のチェックで拾う（版だけの差し替えでは再マウントされ
+  // ず、表示版の変化検知が従来どおり知らせる。両方から同じお
+  // 知らせ state を立てるため二重表示にはならない）。自分が起
+  // こした切り替えと、自分以外の入力が無かった切り替えは対象
+  // 外。マウント時点で既にあった古いイベント（30秒超）は、切
+  // り替えと無関係に後から開いた画面が拾わないよう対象外に
+  // する。
+  const switchEvent = useWaitingSwitchEvent(item.id);
+  const seenSwitchSeqRef = useRef(0);
+  useEffect(() => {
+    if (!switchEvent || switchEvent.seq <= seenSwitchSeqRef.current)
+      return;
+    const firstCheck = seenSwitchSeqRef.current === 0;
+    seenSwitchSeqRef.current = switchEvent.seq;
+    if (switchEvent.byOwner === editingOwnerId) return;
+    if (!switchEvent.othersHadInput) return;
+    if (firstCheck && Date.now() - switchEvent.at > 30_000) return;
+    setVersionDiscardNotice(true);
+  }, [switchEvent, editingOwnerId]);
   // 【fix3】差し替えのお知らせから新しい版へ切り替える。本人の
   // 操作で切り替える形（くろにゃん指定）。入力は破棄し、ピンを
   // 外して最新表示へ進む。表示が新しい依頼に変われば、上の表示版
   // の変化検知が state を新しい依頼向けに整える（既に入力を空に
   // してあるため、破棄のお知らせは出ない）。
+  // 【fix5、くろにゃん再レビュー指摘1】ピンの解除は自分の持ち
+  // 主分だけでは足りない。一覧と詳細の両方を開いていると、入
+  // 力していない側もお知らせ表示のために自分のピンを立ててお
+  // り（fix4 のピン条件）、片方の解除ではもう片方が握り続けて
+  // 両方の表示が古いまま固まる。ここでは案件単位の切り替え
+  // （requestWaitingSwitchToLatest）で全持ち主のピンを外し、
+  // どちらの画面のボタンからでも1回で両方を最新へ進める。も
+  // う片方に下書きがあれば、切り替えイベント経由でそちらへ破
+  // 棄を知らせる（上の購読）。
   const switchToLatest = () => {
     setSelections(questions.map(() => null));
     setTexts(questions.map(() => ""));
     setSent(false);
     setError(null);
     setVersionDiscardNotice(false);
-    onEditingChange(item.id, false);
+    requestWaitingSwitchToLatest(item.id, editingOwnerId);
   };
   if (!request || questions.length === 0) return null;
   // 猶予中（grace）の「済」も送信予定の応答として扱い、その間
@@ -6476,9 +6535,16 @@ function WaitingResponseActions({
   // この部品の item は、呼び出し側が渡す表示版（編集中ピンで凍結
   // された版。一覧側は WaitingList の displayItems、詳細側は
   // QueueDetail の displayWaitingItem）。下のフォームの key は
-  // この表示版の request_id を見る。一覧の生の request_id を見る
-  // と、一覧が新版に追いついた瞬間にフォームが再マウントされ、
-  // 差し替えのお知らせも入力も無言で消える。
+  // この表示版の request_id にする。
+  // 【fix5、くろにゃん再レビュー指摘3】ただしこの部品の中では
+  // displayWaitingItem は item の別名であり、key の値は従来の
+  // item.waiting_request?.request_id と同じになる（key の変更
+  // 自体は実質無変化）。key の役割は、表示中の依頼が差し替わっ
+  // たときにフォームの state を破棄する同一性の印に留まる。
+  // fix4 で実際に効いたのは key ではなくピン条件の方（お知ら
+  // せ表示中は入力が無くてもピンを保持し、表示版を凍結し続け
+  // る）で、一覧が新版に追いついてもフォームが作り直されな
+  // かったのはそのため。
   const displayWaitingItem = item;
   const demoMode = useDemoMode();
   const queryClient = useQueryClient();
@@ -6781,6 +6847,14 @@ function WaitingResponseActions({
   const reopenWithLatestRequest = () => {
     if (!opened || !latestItem) return;
     openPanel(opened.kind, latestItem, { force: true });
+    // 【item 69 subtask 2045 fix5、くろにゃん再レビュー指摘2】
+    // パネル側のボタンからも、フォーム側と同じ案件単位の切り
+    // 替えを行う。従来はパネルを開き直すだけで編集中ピンが残
+    // り、フォームの表示は古い版のままだった（パネルが閉じる
+    // だけで、フォーム側のボタンをもう一度押す必要があった）。
+    // 全持ち主のピンを外して表示を最新へ進め、パネルは最新の
+    // スナップショットで開いたままにする。
+    requestWaitingSwitchToLatest(item.id, ownerId);
   };
 
   const closePanel = useCallback(() => {
@@ -7174,6 +7248,7 @@ function WaitingResponseActions({
           okLine={okLine}
           onClose={onCollapse}
           idSuffix={instanceSuffix}
+          editingOwnerId={ownerId}
         />
       ) : (
         <>
