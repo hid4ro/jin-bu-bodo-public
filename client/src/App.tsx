@@ -6715,6 +6715,11 @@ function WaitingResponseActions({
   const latestRequest = latestItem?.waiting_request ?? null;
   const latestRequestId = latestRequest?.request_id ?? null;
   const latestTargetVersion = latestRequest?.target_version ?? null;
+  // カードに表示中の依頼（表示版）のID。【fix7】カード内「コ
+  // メントを添える」の下書きキーに使う（パネル側は開いた依頼
+  // のIDで復元する。表示と最新が一致する通常時は同じキーにな
+  // り、カード内⇔パネルでコメントが引き継がれる）。
+  const displayRequestId = item.waiting_request?.request_id ?? null;
   // カードに表示されている内容から導出する応答範囲と、その表
   // 示の整合（item 139 subtask 1330、Codex先生の再々々レ
   // ビュー指摘・高1）。照合値（presented_*）は最新の取得値で
@@ -6784,10 +6789,67 @@ function WaitingResponseActions({
   const [doneComment, setDoneComment] = useState("");
   const [doneDraftRevision, setDoneDraftRevision] = useState<string | null>(null);
   const [doneDraftStorageFailed, setDoneDraftStorageFailed] = useState(false);
+  // カード内「コメントを添える」の開閉（【item 69 subtask 2045
+  // fix7】、ディベート統合案の質問なし仕様）。コメント本文は
+  // doneComment の state と下書き保存をパネル側と共有する。
+  const [cardCommentOpen, setCardCommentOpen] = useState(false);
   const [otherDrafts, setOtherDrafts] = useState<ReturnType<typeof readOtherRedoDrafts>>([]);
   const [draftStorageFailed, setDraftStorageFailed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const panelOpen = confirmingDone || redoOpen;
+  // 済みコメントの入力ハンドラ（【fix7】確認パネルの欄とカー
+  // ド内「コメントを添える」の欄で共用）：state（doneComment）
+  // と下書き保存を必ず共有し、どちらで書いても同じ文面になる。
+  // 下書きのキーは、パネル表示中は開いた依頼（openedRequestId）、
+  // カード内入力では表示中の依頼（displayRequestId）。パネルを
+  // 開くときは openPanel が下書きから復元するため、カード内で
+  // 書いた文はそのままパネル側へ引き継がれ、パネルで直した文
+  // も（下書き経由で）カード側へ戻る。確定送信時は従来どおり
+  // doneComment がコメント付き済として送られる。
+  const handleDoneCommentChange = (text: string) => {
+    setDoneComment(text);
+    const draftRequestId = confirmingDone ? openedRequestId : displayRequestId;
+    if (!draftRequestId) return;
+    if (text === "") {
+      if (doneDraftRevision) {
+        setDoneDraftStorageFailed(
+          !clearDoneDraft(item.id, draftRequestId, doneDraftRevision),
+        );
+        setDoneDraftRevision(null);
+      }
+      return;
+    }
+    const revision = newOperationId();
+    setDoneDraftRevision(revision);
+    setDoneDraftStorageFailed(
+      !saveDoneDraft(item.id, draftRequestId, {
+        comment: text,
+        revision,
+      }),
+    );
+  };
+  // カード内「コメントを添える」の開閉（【fix7】）。開くとき
+  // は確認パネルと同じく下書きから復元する（表示中の依頼の
+  // キー）。開いている間は編集中ピンを持つ（既存のコメント入
+  // 力と同じ扱い：パネル表示中は openPanel が握っているため、
+  // 閉じる側はパネルが開いていないときだけピンを外す）。パネ
+  // ルが開くときは openPanel 側でこちらを閉じ、コメント欄は
+  // パネル内に一本化する。
+  const toggleCardComment = () => {
+    if (cardCommentOpen) {
+      setCardCommentOpen(false);
+      if (!panelOpen) setEditing(item.id, false);
+      return;
+    }
+    if (displayRequestId) {
+      const saved = readDoneDraft(item.id, displayRequestId);
+      setDoneComment(saved.draft?.comment ?? "");
+      setDoneDraftRevision(saved.draft?.revision ?? null);
+      setDoneDraftStorageFailed(saved.draft != null && !saved.persisted);
+    }
+    setCardCommentOpen(true);
+    setEditing(item.id, true);
+  };
   const requestChanged =
     panelOpen &&
     (openedRequestId !== latestRequestId ||
@@ -6886,6 +6948,11 @@ function WaitingResponseActions({
       return;
     }
     setError(null);
+    // 【fix7】パネルを開くときはカード内「コメントを添える」
+    // の欄を閉じ、コメント欄をパネル内に一本化する（本文は
+    // doneComment と下書きで共有済みのため失われない）。編
+    // 集中ピンはこの後の setEditing(true) が引き続き握る。
+    setCardCommentOpen(false);
     if (kind === "done") {
       // 済みコメントは下書きから復元する（subtask 1818）：前回
       // 書きかけて閉じた文があればそのまま戻る。下書きが無け
@@ -7226,7 +7293,7 @@ function WaitingResponseActions({
           端末に下書きを保存できません。このページを閉じる前に文を控えてください。
         </p>
       )}
-      {confirmingDone && doneDraftStorageFailed && (
+      {(confirmingDone || cardCommentOpen) && doneDraftStorageFailed && (
         <p className="mb-2 text-sm font-bold" style={{ color: "var(--waiting-text)" }} role="alert">
           端末に下書きを保存できません。このページを閉じる前に文を控えてください。
         </p>
@@ -7401,6 +7468,44 @@ function WaitingResponseActions({
               </button>
             </div>
           </div>
+          {/* 【fix7、ディベート統合案の質問なし仕様】「コメント
+              を添える」を、済／やり直しの主ボタンより控えめな
+              独立した導線として確認エリアの下に置く。押した時
+              だけカード内にコメント欄（任意）が開き、もう一度
+              押すと閉じる。入力は確認パネルのコメント欄と
+              state・下書きを共有する（handleDoneCommentChange）。
+              パネルが開いている間はコメント欄がパネル内に一本
+              化されるため、この導線は無効化する。 */}
+          <div className="mt-2 flex justify-end px-1">
+            <button
+              type="button"
+              aria-label={`「${item.title}」にコメントを添える`}
+              aria-expanded={cardCommentOpen}
+              disabled={buttonsDisabled || panelOpen}
+              onClick={toggleCardComment}
+              className="text-sm font-bold text-[var(--dim)] underline decoration-dotted underline-offset-4 disabled:opacity-50"
+            >
+              コメントを添える
+            </button>
+          </div>
+          <CollapsibleRegion open={cardCommentOpen} speed="fast">
+            <div className="pt-2">
+              <label
+                className="mb-1 block text-sm font-bold text-[var(--text)]"
+                htmlFor={`done-comment-card-${item.id}-${instanceSuffix}`}
+              >
+                コメント（任意）
+              </label>
+              <textarea
+                id={`done-comment-card-${item.id}-${instanceSuffix}`}
+                value={doneComment}
+                onChange={(e) => handleDoneCommentChange(e.target.value)}
+                rows={3}
+                placeholder="例：グローは出ませんでした"
+                className="vis-input w-full rounded-xl border px-3 py-2 text-base"
+              />
+            </div>
+          </CollapsibleRegion>
         </>
       )}
       <CollapsibleRegion open={panelOpen} speed="fast">
@@ -7442,28 +7547,7 @@ function WaitingResponseActions({
               <textarea
                 id={`done-comment-${item.id}-${instanceSuffix}`}
                 value={doneComment}
-                onChange={(e) => {
-                  const text = e.target.value;
-                  setDoneComment(text);
-                  if (!openedRequestId || !confirmingDone) return;
-                  if (text === "") {
-                    if (doneDraftRevision) {
-                      setDoneDraftStorageFailed(
-                        !clearDoneDraft(item.id, openedRequestId, doneDraftRevision),
-                      );
-                      setDoneDraftRevision(null);
-                    }
-                    return;
-                  }
-                  const revision = newOperationId();
-                  setDoneDraftRevision(revision);
-                  setDoneDraftStorageFailed(
-                    !saveDoneDraft(item.id, openedRequestId, {
-                      comment: text,
-                      revision,
-                    }),
-                  );
-                }}
+                onChange={(e) => handleDoneCommentChange(e.target.value)}
                 rows={3}
                 placeholder="例：グローは出ませんでした"
                 className="vis-input w-full rounded-xl border px-3 py-2 text-base"
