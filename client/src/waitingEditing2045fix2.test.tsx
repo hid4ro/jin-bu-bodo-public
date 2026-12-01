@@ -312,8 +312,11 @@ expect(html).toContain("q-free-78-0-");
 });
 
 test("畳んだときはピンを外す（ソース：expanded 条件）", () => {
+// 【fix4】条件が「入力がある間」から「入力があるか差し替えのお知らせ
+// が出ている間」へ広がったが、expanded が条件に入る点は不変。
+// 畳んだ（expanded=false）ときはピンを立てず、else 側で外す。
 expect(appSource).toContain(
-"if (hasAnyInput && expanded) onEditingChange(item.id, true);",
+"if (expanded && (hasAnyInput || requestReplaced))",
 );
 });
 });

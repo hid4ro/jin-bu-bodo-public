@@ -246,7 +246,7 @@ import {
 // クライアント側のこの定数とサーバー側の CLIENT_BUILD_ID を必ず同じ
 // 値に更新すること。片方だけ変えると、開いている旧版が「新しい版が
 // 公開されています」と誤検知／未検知になる。
-const CLIENT_BUILD_ID = "20261201-debate-integration-2045-fix3";
+const CLIENT_BUILD_ID = "20261201-debate-integration-2045-fix4";
 
 export type Item = ApiResponse<typeof api, "listItems">["items"][number];
 // 保存されるステータスは 対応待ち／結果待ち／完了 の3つだけ。
@@ -6001,7 +6001,16 @@ function WaitingQuestionsForm({
     // 切り替えボタン・畳む・閉じるのいずれかで外れる。お知らせ
     // 無しでピンを立て続ける従来の形は、解決済みの場合と合わせ
     // てここで止める。
-    if (hasAnyInput && expanded) onEditingChange(item.id, true);
+    // 【item 69 subtask 2045 fix4、くろにゃん再レビュー指摘(d)
+    // 後半】お知らせが出ている間は入力が無くてもピンを保持する。
+    // 従来は hasAnyInput && expanded のときだけ立てていたため、
+    // お知らせだけが出て入力が無い間はピンが立たず、一覧が新版
+    // に追いついた瞬間に表示版ごと新版へ移ってフォームが再マウ
+    // ントされ、お知らせが無言で消えていた。畳んだときは従来ど
+    // おり外す（畳むと表示は最新へ追従し、開き直したときに
+    // effect がピンを立て直す）。
+    if (expanded && (hasAnyInput || requestReplaced))
+      onEditingChange(item.id, true);
     else if (!panelOpen) onEditingChange(item.id, false);
     // アンマウント時（または item.id 変更時）に編集中ピンを外す。
     // フォームだけ消えて親が残る場合（別カードへの切替／
@@ -6015,7 +6024,7 @@ function WaitingQuestionsForm({
     return () => {
       if (!panelOpenRef.current) onEditingChange(item.id, false);
     };
-  }, [hasAnyInput, panelOpen, expanded, item.id, onEditingChange, requestResolved]);
+  }, [hasAnyInput, panelOpen, expanded, item.id, onEditingChange, requestResolved, requestReplaced]);
   // 【item 69 subtask 2045 fix3、くろにゃん再レビュー指摘】
   // 表示中の依頼が変わったときの state の整え直し。key は
   // request_id のままのため、target_version だけ変わったときは
@@ -6463,6 +6472,14 @@ function WaitingResponseActions({
   onExpand,
   onCollapse,
 }: WaitingResponseProps & { item: SummaryItem }) {
+  // 【item 69 subtask 2045 fix4、くろにゃん再レビュー指摘(d)後半】
+  // この部品の item は、呼び出し側が渡す表示版（編集中ピンで凍結
+  // された版。一覧側は WaitingList の displayItems、詳細側は
+  // QueueDetail の displayWaitingItem）。下のフォームの key は
+  // この表示版の request_id を見る。一覧の生の request_id を見る
+  // と、一覧が新版に追いついた瞬間にフォームが再マウントされ、
+  // 差し替えのお知らせも入力も無言で消える。
+  const displayWaitingItem = item;
   const demoMode = useDemoMode();
   const queryClient = useQueryClient();
   // 【item 69 subtask 2045 fix2、くろにゃん指摘4】この部品の
@@ -7145,8 +7162,8 @@ function WaitingResponseActions({
            フォーム側が担う。畳むとフォームごと消えて入力が失わ
            れる退行を直す（旧シート版は閉じても保持していた）。 */
         <WaitingQuestionsForm
-          key={item.waiting_request?.request_id}
-          item={item}
+          key={displayWaitingItem.waiting_request?.request_id}
+          item={displayWaitingItem}
           latestRequest={latestRequest}
           panelOpen={panelOpen}
           expanded={expanded}
@@ -9679,7 +9696,9 @@ export function waitingResolvedKeepCandidatesFromLists(
   );
 }
 
-function WaitingList({
+// テスト用に公開（waitingEditing2045fix4.test.tsx で一覧の表示版
+// ピン留めを通しで確認する）。
+export function WaitingList({
   items,
   allItems,
   now,
