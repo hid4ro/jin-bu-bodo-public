@@ -8,16 +8,17 @@
 // - 案件名だけは小さく1行残し、タップで詳細を開く。操作
 //   （▲▼・編集）は ⋯ から開く操作シートへ移す。
 // - 構造化質問つき依頼では主ボタンを「回答する」に差し替え、
-//   回答は回答専用シートで行う。カードには質問数と必須回答の
-//   有無を示す。未回答の質問が残っている間は送信（＝済相当の
-//   解決）ができない（質問データに必須フラグが無いため全問を
-//   必須として扱う）。
+//   回答はカード内の質問フォームで行う（別シート起動は廃止、
+//   item 69 subtask 2045 のディベート統合案・確定版）。
+//   カードには質問数と必須回答の有無を示す。未回答の質問が
+//   残っている間は送信（＝済相当の解決）ができない（質問デー
+//   タに必須フラグが無いため全問を必須として扱う）。
 //   【W1（item 69 subtask 1884）で前提が変わった】回答ボタンは
 //   畳んだヒーローには置かず、展開した詳細の中だけに出す（統合
 //   決定 waiting_clutter_integration_20261129.md）。畳んだ状態
 //   では「次」の1行だけが出る。このファイルの主ボタン2件の
 //   テストも W1 の形に書き換えた（回答フロー自体は
-//   WaitingResponseActions／WaitingQuestionsSheet が担う）。
+//   WaitingResponseActions／WaitingQuestionsForm が担う）。
 // - 応答済みの保持カード（compact かつ非ヒーロー）は従来の
 //   描画を維持する（段6-3の据え置き範囲）。
 import { describe, expect, test } from "bun:test";
@@ -209,9 +210,13 @@ describe("確認依頼カードの情報分離（段7-A-1・ソース）", () =>
     expect(appSource).toContain("{(!compact || hero) && (");
   });
 
-  test("回答は回答専用シート（WaitingQuestionsSheet）で行う", () => {
-    expect(appSource).toContain("function WaitingQuestionsSheet({");
-    expect(appSource).not.toContain("WaitingQuestionsForm");
+  test("回答はカード内の質問フォーム（WaitingQuestionsForm）で行う", () => {
+    // 【item 69 subtask 2045、ディベート統合案（確定・凍結）】
+    // 構造化質問の回答は、カード内に質問フォームを直置きして
+    // 行う（別シート起動は廃止）。段7-A-1 時点の「回答専用
+    // シート（WaitingQuestionsSheet）」はこの統合案で置き換え。
+    expect(appSource).toContain("function WaitingQuestionsForm({");
+    expect(appSource).not.toContain("WaitingQuestionsSheet");
   });
 
   test("未回答が残る間は送信できない（必須ゲート）", () => {
@@ -221,5 +226,60 @@ describe("確認依頼カードの情報分離（段7-A-1・ソース）", () =>
     );
     // 旧文言（未回答でも送れる）には戻さない。
     expect(appSource).not.toContain("そのまま送ることもできます");
+  });
+
+  // 【item 69 subtask 2045、ふーたんレビュー指摘3】0バイトの
+  // 添付ファイルはサイズ無しではなく「0 B」と出す。
+  // formatFileSize(0) は "0 B" を返し、表示判定の != null も
+  // 0 を通す。サーバー側は toFile で size_bytes をそのまま
+  // 運ぶ（itemFilesDisplay.test.ts の同名テストと対）。
+  test("0バイトの添付ファイルは「0 B」と出す", () => {
+    const html = renderItemCard(
+      makeItem({
+        files: [
+          {
+            id: 1,
+            name: "empty.txt",
+            url: "https://example.com/empty.txt",
+            size_bytes: 0,
+            expires_at: null,
+            created_at: "2026-11-29T00:00:00",
+          },
+        ],
+      }),
+    );
+    expect(html).toContain("empty.txt");
+    expect(html).toContain("0 B");
+  });
+
+  test("サイズありの添付ファイルは KB 表示で出す", () => {
+    const html = renderItemCard(
+      makeItem({
+        files: [
+          {
+            id: 1,
+            name: "report.pdf",
+            url: "https://example.com/report.pdf",
+            size_bytes: 2048,
+            expires_at: null,
+            created_at: "2026-11-29T00:00:00",
+          },
+        ],
+      }),
+    );
+    expect(html).toContain("report.pdf");
+    expect(html).toContain("2.0 KB");
+  });
+
+  // 【item 69 subtask 2045、ふーたんレビュー指摘1】質問フォーム
+  // の送信完了表示は、再取得が遅れても行き止まりにならない：
+  // 一覧カードでは「閉じる」ボタンでカードを畳める（詳細側は
+  // 戻る導線があるためボタンは出さない）。
+  test("送信完了表示には一覧カードの「閉じる」導線がある", () => {
+    expect(appSource).toContain("回答を送りました。ありがとうございます！");
+    expect(appSource).toContain("onClick={onClose}");
+    expect(appSource).toContain("onCollapse={() => setExpanded(false)}");
+    // 送信後にピンを外すのは親のアンマウント時クリーンアップ。
+    expect(appSource).toContain("onEditingChange(item.id, false);");
   });
 });

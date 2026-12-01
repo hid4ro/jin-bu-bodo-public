@@ -216,9 +216,12 @@ import {
 import {
   ItemDetailJump,
   ItemDetailProgress,
-  ItemDetailWaitingSection,
   itemDetailWaitingAnchorId,
 } from "./inbox/ItemDetail";
+import {
+  setWaitingEditing,
+  useWaitingEditingIds,
+} from "./waitingEditingStore";
 import {
   clearFailureDraft,
   clearFailureRecordPendingFor,
@@ -242,7 +245,7 @@ import {
 // クライアント側のこの定数とサーバー側の CLIENT_BUILD_ID を必ず同じ
 // 値に更新すること。片方だけ変えると、開いている旧版が「新しい版が
 // 公開されています」と誤検知／未検知になる。
-const CLIENT_BUILD_ID = "20261201-waiting-card-2051";
+const CLIENT_BUILD_ID = "20261201-debate-integration-2045";
 
 export type Item = ApiResponse<typeof api, "listItems">["items"][number];
 // 保存されるステータスは 対応待ち／結果待ち／完了 の3つだけ。
@@ -294,10 +297,13 @@ function extractUrls(text: string | null | undefined): string[] {
 // 期限切れのファイルはリンクにせず「期限切れ」表示にする。
 type CollapsedChip =
   | { kind: "link"; url: string; label: string }
-  | { kind: "download"; url: string; name: string }
+  | { kind: "download"; url: string; name: string; sizeBytes: number | null }
   | { kind: "expired"; name: string };
 
 function CollapsedItemLinks({ item, now }: { item: SummaryItem; now: Date }) {
+  // 【item 69 subtask 2045、ディベート統合案】添付は最大2行まで
+  // の全幅行にし、残りは「ほかn件の添付」で畳む（白ピル廃止）。
+  const [expanded, setExpanded] = useState(false);
   // 表示中の本文はカード要約の決定（waitingCardContent）と一致
   // させる：依頼の構造化項目が優先表示されているときは、その
   // instruction が表示中の本文になる（subtask 1055）。
@@ -339,7 +345,7 @@ function CollapsedItemLinks({ item, now }: { item: SummaryItem; now: Date }) {
   if (file) {
     const fileChip: CollapsedChip = file.expired
       ? { kind: "expired", name: file.name }
-      : { kind: "download", url: file.url, name: file.name };
+      : { kind: "download", url: file.url, name: file.name, sizeBytes: file.sizeBytes };
     // 成果物URLチップの直後（あれば index 1、無ければ先頭）に差し込む。
     chips.splice(
       item.deliverable_url && item.deliverable_url !== downloadableUrl
@@ -350,10 +356,24 @@ function CollapsedItemLinks({ item, now }: { item: SummaryItem; now: Date }) {
     );
   }
   if (chips.length === 0) return null;
+  // 【item 69 subtask 2045、ディベート統合案】添付は白ピルを廃し、
+  // 全幅の行（44px）にする。強い塗りは済ボタンだけのものにする
+  // ため、行は地のまま文字とアイコンで示す。ファイル行は「名前＋
+  // サイズ＋ダウンロード」、リンク行は「ラベル＋↗」、期限切れは
+  // 「名前＋期限切れ」。3件目以降は「ほかn件の添付」で畳む。
+  const MAX_ATTACHMENT_ROWS = 2;
+  const visibleChips = expanded ? chips : chips.slice(0, MAX_ATTACHMENT_ROWS);
+  const hiddenCount = chips.length - visibleChips.length;
   return (
-    <div className="mt-1.5 flex flex-wrap gap-1.5">
-      {chips.map((c) =>
-        c.kind === "download" ? (
+    <div className="mt-1.5 flex flex-col gap-1">
+      {visibleChips.map((c) => {
+        // サイズ表示は1回だけ計算する（【item 69 subtask 2045、
+        // ふーたんレビュー指摘3】formatFileSize(0) は "0 B" を
+        // 返すため、0バイトでも表示される。null のときだけ出さ
+        // ない。判定と表示で別々に呼ぶと食い違うため1回に寄せる）。
+        const sizeLabel =
+          c.kind === "download" ? formatFileSize(c.sizeBytes) : null;
+        return c.kind === "download" ? (
           <a
             key={c.url}
             href={c.url}
@@ -361,17 +381,24 @@ function CollapsedItemLinks({ item, now }: { item: SummaryItem; now: Date }) {
             rel="noreferrer"
             aria-label={`${c.name}をダウンロード`}
             onClick={(e) => e.stopPropagation()}
-            className="inline-flex min-h-8 min-w-0 items-center rounded-full px-2.5 py-1 text-xs font-bold vis-btn-primary"
+            className="flex min-h-[44px] w-full items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm font-bold text-[var(--text)]"
           >
-            <span className="min-w-0 break-all">{c.name}</span> をダウンロード
+            <span className="min-w-0 flex-1 truncate">{c.name}</span>
+            {sizeLabel != null && (
+              <span className="shrink-0 text-xs font-medium text-[var(--dim)]">
+                {sizeLabel}
+              </span>
+            )}
+            <span className="shrink-0 text-xs">ダウンロード</span>
+            <span aria-hidden="true" className="shrink-0 text-xs">⭳</span>
           </a>
         ) : c.kind === "expired" ? (
           <span
             key={c.name}
-            className="inline-flex min-h-8 min-w-0 items-center rounded-full border px-2.5 py-1 text-xs font-bold text-[var(--dim)]"
-            style={{ borderColor: "var(--border)" }}
+            className="flex min-h-[44px] w-full items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm font-bold text-[var(--dim)]"
           >
-            <span className="min-w-0 break-all">{c.name}</span> 期限切れ
+            <span className="min-w-0 flex-1 truncate">{c.name}</span>
+            <span className="shrink-0 text-xs">期限切れ</span>
           </span>
         ) : (
           <a
@@ -381,11 +408,38 @@ function CollapsedItemLinks({ item, now }: { item: SummaryItem; now: Date }) {
             rel="noreferrer"
             aria-label={`${c.label}：${c.url}`}
             onClick={(e) => e.stopPropagation()}
-            className="vis-link-chip inline-flex min-h-8 items-center rounded-full border px-2.5 py-1 text-xs font-bold"
+            className="flex min-h-[44px] w-full items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm font-bold text-[var(--text)]"
           >
-            {c.label} ↗
+            <span className="min-w-0 flex-1 truncate">{c.label}</span>
+            <span aria-hidden="true" className="shrink-0 text-xs">↗</span>
           </a>
-        ),
+        );
+      })}
+      {hiddenCount > 0 && (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={(e) => {
+            e.stopPropagation();
+            setExpanded(true);
+          }}
+          className="flex min-h-[44px] w-full items-center justify-center rounded-xl border border-[var(--border)] px-3 py-2 text-xs font-bold text-[var(--dim)]"
+        >
+          ほか{hiddenCount}件の添付
+        </button>
+      )}
+      {expanded && chips.length > MAX_ATTACHMENT_ROWS && (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={(e) => {
+            e.stopPropagation();
+            setExpanded(false);
+          }}
+          className="flex min-h-[44px] w-full items-center justify-center rounded-xl border border-[var(--border)] px-3 py-2 text-xs font-bold text-[var(--dim)]"
+        >
+          添付をたたむ
+        </button>
       )}
     </div>
   );
@@ -3904,7 +3958,9 @@ export function SubtaskList({
   expandableRows,
 }: {
   item: Item;
-  activityMap: Map<string, string>;
+  // 活動文の対応表。QueueDetail からの呼び出しでは持たないため
+  // 任意（無いときは活動文を出さない。item 69 subtask 2045）。
+  activityMap?: Map<string, string>;
   now: Date;
   // INBOX ステージ5（確定事項10）：案件詳細（ItemCard）の中では
   // 集計進捗は詳細上部の ItemDetailProgress が1か所だけ出すため、
@@ -3937,9 +3993,10 @@ export function SubtaskList({
   // 追加フォームの詳細欄（担当・優先度・アクション・日時）は既定で
   // 折りたたみ。タイトル＋追加だけを常時見せて行を軽くする。
   const [draftDetail, setDraftDetail] = useState(false);
-  // 完了したサブタスクは、完了が DONE_COLLAPSE_THRESHOLD 件以上ある
-  // ときだけ既定で畳む（行自体を描かない）。未満のときは畳みトグル
-  // 自体を出さず、完了分も常に見える（2026-11-18 本人指示）。
+  // 完了したサブタスクは件数に関わらず既定で畳む（item 69 subtask
+  // 2045、ディベート統合案）。「＋追加」の下の静かな1行で開閉
+  // し、開いたときだけ完了分の行を並べる。2026-11-18 の「10件未
+  // 満は常に表示」は統合案で置き換える（記録に明記）。
   const [showDone, setShowDone] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   // 【subtask 2042、くろにゃんレイアウト処方】操作の下段を開いて
@@ -4304,18 +4361,51 @@ export function SubtaskList({
   });
   const doneCount = subs.filter((s) => s.done).length;
   const doneSubs = subs.filter((s) => s.done);
-  // 畳みトグルは完了が多いときだけ。未満では完了分も常に表示する。
-  const canCollapseDone = doneSubs.length >= DONE_COLLAPSE_THRESHOLD;
-  const doneVisible = !canCollapseDone || showDone;
-  // 統一順では完了分は必ず末尾に沈むので、畳む＝末尾を描かないこと。
+  // 【item 69 subtask 2045、ディベート統合案】完了分は件数に関わ
+  // らず既定で畳み、「＋追加」の下の静かな1行で開閉する（2026-11-18
+  // の「10件未満は常に表示」は統合案で置き換える。記録に明記）。
   // ドラッグ中・保存待ちの間は displaySubs（開始時固定／プレビュー
   // 順）で描く。
-  const visibleSubs = doneVisible
-    ? displaySubs
-    : displaySubs.filter((s) => !s.done);
+  const unfinishedDisplaySubs = displaySubs.filter((s) => !s.done);
+  const doneDisplaySubs = displaySubs.filter((s) => s.done);
   // 【subtask 2042、くろにゃんレイアウト処方】動かせる行（未完了）
   // の件数。1件だけなら並べ替えボタン自体を出さない。
   const movableCount = subs.filter((s) => !s.done).length;
+  // 【subtask 2042】グリップと▲▼は見出しの「並べ替え」を押した
+  // 時だけ出す。サブタスク（未完了）が1件だけなら並べ替えボタン
+  // 自体を出さない。編集中も出さない（モードへ入れない）。
+  // 【subtask 2042 差し戻し修正】モード中は、別経路の更新で未完了
+  // が1件以下になっても「完了」ボタンは消さない（消えると通常表示
+  // へ戻れなくなる）。失敗記録パネル表示中はボタン自体を出さない
+  // （排他：パネルを出したままチェック欄がグリップへすり替わるの
+  // を防ぐ）。
+  // 【item 69 subtask 2045、ディベート統合案】見出し行は「小数字
+  // ＋並べ替えボタン、すぐ下に細バー」（ItemDetailProgress の
+  // actions）に寄せる。見出しを出さない呼び出し
+  // （hideAggregateHeader：対応待ち詳細）では、同じボタンを右寄
+  // せで単独表示する（見出しへ寄せた際に消えていたのを復帰）。
+  const reorderButton =
+    (movableCount > 1 || reorderMode) &&
+    editingId == null &&
+    pendingDoneId == null ? (
+      <button
+        type="button"
+        aria-expanded={reorderMode}
+        aria-label={
+          reorderMode
+            ? "サブタスクの並べ替えを終える"
+            : "サブタスクの並べ替えを始める"
+        }
+        onClick={() => {
+          setReorderMode((v) => !v);
+          setOpenRowId(null);
+          setConfirmDeleteId(null);
+        }}
+        className="inline-flex min-h-11 items-center rounded-md px-2 py-1.5 text-xs font-bold text-[var(--dim)]"
+      >
+        {reorderMode ? "完了" : "並べ替え"}
+      </button>
+    ) : null;
 
   // 【subtask 2028、処方②】行のタイトルに付く補足表示（作業中・
   // 進行中・担当・優先度・期間・経路・活動文など）。従来はタイトル
@@ -4436,7 +4526,7 @@ export function SubtaskList({
                     // 名前が挙がっているだけでは、その人の活動文を
                     // この行に付けない（状態判定は主担当基準）。
                     const { main } = parsePeople(s.people);
-                    const act = main ? activityMap.get(main) : undefined;
+                    const act = main ? activityMap?.get(main) : undefined;
                     // その人の活動文は、このサブタスク自身か親案件に
                     // 言及している行にだけ出す。無関係な行にまで同じ
                     // 活動文が機械的に付くと、その行の作業をしている
@@ -4775,6 +4865,538 @@ export function SubtaskList({
     }
   }
 
+  // 【item 69 subtask 2045、行描画は未完了リス
+  // トと完了リストで共用する（完了は「＋追加」の下の静かな1行で
+  // 畳み、開いたときだけ同じ行を並べる）。
+  const renderSubtaskRow = (s: Subtask) => (
+        <Fragment key={s.id}>
+        <li
+          ref={rowRef(s.id)}
+          style={rowStyle(s.id)}
+          className="flex flex-wrap items-start gap-x-2 gap-y-0 text-sm"
+        >
+          {/* 【subtask 2042、くろにゃんレイアウト処方】左は44pxの
+              欄。通常時はチェック（欄全体が押下範囲で、行の展開
+              とは範囲を分ける）、並べ替えモードの間だけグリップ
+              へ差し替える。残り全部を本文（タイトル＋顔と名前）
+              に使う。 */}
+          <div className="flex w-11 shrink-0 items-start justify-center self-stretch">
+            {reorderMode ? (
+              subtaskHandleVisible({
+                done: s.done,
+                isEditing: editingId === s.id,
+                dragDisabled: dragHandleDisabled,
+              }) ? (
+                <div
+                  role="button"
+                  aria-label={`サブタスク「${s.title}」を掴んで並べ替え`}
+                  title="掴んで並べ替え"
+                  {...handlePropsFor(s)}
+                  className={SUBTASK_HANDLE_CLASS}
+                >
+                  ⠿
+                </div>
+              ) : (
+                <span
+                  aria-hidden="true"
+                  className={SUBTASK_HANDLE_PLACEHOLDER_CLASS}
+                />
+              )
+            ) : (
+              <label className="flex min-h-11 w-11 cursor-pointer items-center justify-center">
+                <input
+                  type="checkbox"
+                  checked={s.done}
+                  aria-label={`サブタスク「${s.title}」を${s.done ? "未完了に" : "完了に"}する`}
+                  onChange={(e) => {
+                    // 完了にするとき、初回結果が未記録か初回失敗なら
+                    // 失敗記録パネルを先に出す（記録せず完了も選べる）。
+                    // 初回成功が記録済みなら従来どおり即完了。
+                    if (
+                      e.target.checked &&
+                      !s.done &&
+                      (s.first_pass === false || s.first_pass == null)
+                    ) {
+                      openFailurePanel(item.id, s.id);
+                      return;
+                    }
+                    toggle.mutate({ id: s.id, done: e.target.checked });
+                  }}
+                  className="h-4 w-4 shrink-0"
+                  style={{ accentColor: "var(--done)" }}
+                />
+              </label>
+            )}
+          </div>
+          {editingId === s.id ? (
+            <form
+              className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5"
+              onSubmit={(e) => {
+                e.preventDefault();
+                submitRename(s.id);
+              }}
+            >
+              <input
+                {...FIELDS.updateSubtask.title}
+                aria-label="サブタスク名を編集"
+                className="vis-input min-w-0 flex-1 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
+                value={editText}
+                onChange={(e) => setEditText(e.target.value)}
+                autoFocus
+              />
+              {editTitleError && (
+                <span
+                  className="w-full text-xs font-bold"
+                  style={{ color: "var(--prio-high)" }}
+                  role="alert"
+                >
+                  {editTitleError}
+                </span>
+              )}
+              <input
+                aria-label="サブタスクの担当を編集"
+                className="w-28 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
+                value={editPeople}
+                onChange={(e) => setEditPeople(e.target.value)}
+                list="people-list"
+                placeholder="担当（任意）"
+              />
+              <select
+                aria-label="サブタスクの優先度を編集"
+                className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
+                value={editPriority}
+                onChange={(e) => setEditPriority(e.target.value)}
+              >
+                <option value="">優先度：未設定</option>
+                {PRIORITY_ORDER.map((p) => (
+                  <option key={p} value={p}>優先度：{p}</option>
+                ))}
+              </select>
+              <select
+                aria-label="サブタスクの所属アクションを編集"
+                className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
+                value={editActionId}
+                onChange={(e) => setEditActionId(e.target.value)}
+              >
+                <option value="">アクション：なし</option>
+                {groups.map((g) => (
+                  <option key={g.id} value={g.id}>アクション：{g.name}</option>
+                ))}
+              </select>
+              <input
+                aria-label="サブタスクの開始日時を編集"
+                type="datetime-local"
+                className="w-44 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
+                value={editStart}
+                onChange={(e) => setEditStart(e.target.value)}
+              />
+              <input
+                aria-label="サブタスクの終了日時を編集"
+                type="datetime-local"
+                className="w-44 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
+                value={editEnd}
+                onChange={(e) => setEditEnd(e.target.value)}
+              />
+              <input
+                aria-label="サブタスクの推定開始日時を編集"
+                type="datetime-local"
+                className="w-44 rounded-md border border-dashed border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
+                value={editEstStart}
+                onChange={(e) => setEditEstStart(e.target.value)}
+              />
+              <input
+                aria-label="サブタスクの推定終了日時を編集"
+                type="datetime-local"
+                className="w-44 rounded-md border border-dashed border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
+                value={editEstEnd}
+                onChange={(e) => setEditEstEnd(e.target.value)}
+              />
+              {editStart !== "" &&
+                item.rank == null &&
+                !item.rank_restore_pending &&
+                (item.status == null || item.status === "完了") && (
+                  <label className="flex basis-full items-center gap-1.5 text-xs text-[var(--dim)]">
+                    <input
+                      type="checkbox"
+                      aria-label="キューの先頭側に入れて着手する"
+                      className="h-4 w-4 shrink-0"
+                      checked={editInsertFront}
+                      onChange={(e) =>
+                        setEditInsertFront(e.target.checked)
+                      }
+                    />
+                    キューの先頭側に入れて着手する（順位なしの案件を開始する場合は必須。固定順位で入れないときは理由が表示されます）
+                  </label>
+                )}
+              <select
+                aria-label="サブタスクの実行経路を編集"
+                className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
+                value={editRoute}
+                onChange={(e) => setEditRoute(e.target.value)}
+              >
+                <option value="">経路なし</option>
+                <option value="直接">直接</option>
+                <option value="サブエージェント">サブエージェント</option>
+                <option value="ブラウザ">ブラウザ</option>
+                <option value="ぴーたん">ぴーたん</option>
+              </select>
+              <label className="flex items-center gap-1 text-xs text-[var(--dim)]">
+                試行
+                <input
+                  {...FIELDS.updateSubtask.attempts}
+                  aria-label="サブタスクの試行回数を編集"
+                  type="number"
+                  className="w-16 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
+                  value={editAttempts}
+                  onChange={(e) => setEditAttempts(e.target.value)}
+                />
+                回
+              </label>
+              <label className="flex items-center gap-1 text-xs text-[var(--dim)]">
+                進捗
+                <input
+                  {...FIELDS.updateSubtask.progress_pct}
+                  aria-label="サブタスクの進捗率を編集"
+                  type="number"
+                  className="w-16 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
+                  value={editProgress}
+                  onChange={(e) => setEditProgress(e.target.value)}
+                  placeholder="未設定"
+                />
+                %
+              </label>
+              <label className="flex items-center gap-1 text-xs text-[var(--dim)]">
+                推定
+                <input
+                  {...FIELDS.updateSubtask.est_minutes}
+                  aria-label="サブタスクの推定時間を編集"
+                  type="number"
+                  className="w-16 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
+                  value={editEstMinutes}
+                  onChange={(e) => setEditEstMinutes(e.target.value)}
+                  placeholder="未設定"
+                />
+                分
+              </label>
+              <label className="flex items-center gap-1 text-xs text-[var(--dim)]">
+                件数
+                <input
+                  {...FIELDS.updateSubtask.progress_done_count}
+                  aria-label="サブタスクの済んだ個数を編集"
+                  type="number"
+                  className="w-14 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
+                  value={editDoneCount}
+                  onChange={(e) => setEditDoneCount(e.target.value)}
+                  placeholder="済"
+                />
+                /
+                <input
+                  {...FIELDS.updateSubtask.progress_total_count}
+                  aria-label="サブタスクの全個数を編集"
+                  type="number"
+                  className="w-14 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
+                  value={editTotalCount}
+                  onChange={(e) => setEditTotalCount(e.target.value)}
+                  placeholder="全"
+                />
+                件
+              </label>
+              <label className="flex items-center gap-1.5 text-xs text-[var(--dim)]">
+                <input
+                  aria-label="サブタスクの差し戻し中を編集"
+                  type="checkbox"
+                  className="h-4 w-4 shrink-0"
+                  style={{ accentColor: "var(--prio-high)" }}
+                  checked={editIsReturned}
+                  onChange={(e) => setEditIsReturned(e.target.checked)}
+                />
+                差し戻し中
+              </label>
+              <label className="flex items-center gap-1.5 text-xs text-[var(--dim)]">
+                <input
+                  aria-label="サブタスクの宿題を編集"
+                  type="checkbox"
+                  className="h-4 w-4 shrink-0"
+                  checked={editIsHomework}
+                  onChange={(e) => setEditIsHomework(e.target.checked)}
+                />
+                宿題
+              </label>
+              <select
+                aria-label="サブタスクの初回成功を編集"
+                className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
+                value={editFirstPass}
+                onChange={(e) => setEditFirstPass(e.target.value)}
+              >
+                <option value="">初回：未記録</option>
+                <option value="yes">初回成功</option>
+                <option value="no">初回失敗</option>
+              </select>
+              {editFirstPass === "no" && (
+                <>
+                  <select
+                    aria-label="サブタスクの失敗の原因ジャンルを編集"
+                    className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
+                    value={editFailureCause}
+                    onChange={(e) => setEditFailureCause(e.target.value)}
+                  >
+                    <option value="">原因：未記録</option>
+                    {FAILURE_CAUSES.map((c) => (
+                      <option key={c} value={c}>原因：{c}</option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="サブタスクのリカバリ方法を編集"
+                    className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
+                    value={editRecovery}
+                    onChange={(e) => setEditRecovery(e.target.value)}
+                  >
+                    <option value="">リカバリ：未記録</option>
+                    {RECOVERY_METHODS.map((m) => (
+                      <option key={m} value={m}>リカバリ：{m}</option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="サブタスクの最終結果を編集"
+                    className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
+                    value={editOutcome}
+                    onChange={(e) => setEditOutcome(e.target.value)}
+                  >
+                    <option value="">結果：成功した</option>
+                    {FAILURE_OUTCOMES.map((o) => (
+                      <option key={o} value={o}>結果：{o}</option>
+                    ))}
+                  </select>
+                  {RECOVERY_DETAIL_METHODS.includes(editRecovery) && (
+                    <textarea
+                      aria-label="サブタスクのリカバリの詳しい中身を編集"
+                      className="w-full rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
+                      rows={3}
+                      value={editRecoveryDetail}
+                      onChange={(e) => {
+                        editDetailDirty.current = true;
+                        setEditRecoveryDetail(e.target.value);
+                      }}
+                      placeholder="リカバリの詳しい中身（変更前→変更後）"
+                    />
+                  )}
+                </>
+              )}
+              <button
+                type="submit"
+                className="shrink-0 rounded-md px-2 py-1 text-xs font-bold vis-btn-primary"
+              >
+                保存
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditingId(null)}
+                className="shrink-0 rounded-md px-2 py-1 text-xs text-[var(--dim)]"
+              >
+                取消
+              </button>
+            </form>
+          ) : (
+            <div className="min-w-0 flex-1">
+              {/* 【subtask 2042、くろにゃんレイアウト処方】通常行
+                  に残すのはチェック・タイトル・顔と名前だけ。
+                  タイトルは通常2行まで、タップで開いたら全文。
+                  並べ替えモードの間はタップ展開を止める。 */}
+              {reorderMode ? (
+                <>
+                  <span
+                    className="line-clamp-2 block leading-snug"
+                    style={
+                      s.done
+                        ? { color: "var(--dim)", textDecoration: "line-through" }
+                        : { color: "var(--text)" }
+                    }
+                  >
+                    {s.title}
+                  </span>
+                  <SubtaskPeopleLine s={s} now={now} />
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => toggleRowOpen(s.id)}
+                  aria-expanded={openRowId === s.id}
+                  aria-label={`サブタスク「${s.title}」の操作を${openRowId === s.id ? "閉じる" : "開く"}`}
+                  className="block w-full text-left leading-snug"
+                >
+                  <span
+                    className={`block${openRowId === s.id ? "" : " line-clamp-2"}`}
+                    style={
+                      s.done
+                        ? { color: "var(--dim)", textDecoration: "line-through" }
+                        : { color: "var(--text)" }
+                    }
+                  >
+                    {s.title}
+                  </span>
+                  {/* 【subtask 2042 差し戻し修正】顔＋名前の行も
+                      ボタンの内側に入れる。以前はタイトル文字だけ
+                      が当たり判定で、短いタイトルでは高さ約20px
+                      しかなく、行の下半分（顔・名前側）をタップ
+                      しても開かなかった。 */}
+                  <SubtaskPeopleLine s={s} now={now} />
+                </button>
+              )}
+              {/* コピー／編集／削除は行タップで下に開くインライン
+                  展開（「…」もシートも使わない）。開くのは一度に
+                  1行だけ。ボタンは44px以上、削除は右端に離して
+                  確認を挟む。 */}
+              {openRowId === s.id && !reorderMode && pendingDoneId == null && (
+                <div className="min-w-0">
+                  <div className="-ml-1.5 flex flex-wrap items-center leading-relaxed">
+                    {subMeta(s)}
+                  </div>
+                  {confirmDeleteId === s.id ? (
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                      <span
+                        className="text-xs font-bold"
+                        style={{ color: "var(--prio-high)" }}
+                      >
+                        このサブタスクを削除しますか？
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="flex min-h-11 items-center rounded-md px-3 text-xs font-bold text-[var(--dim)]"
+                      >
+                        やめる
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`サブタスク「${s.title}」を削除する`}
+                        onClick={() => {
+                          setConfirmDeleteId(null);
+                          remove.mutate(s.id);
+                        }}
+                        className="ml-auto flex min-h-11 items-center rounded-md px-3 text-xs font-bold"
+                        style={{ color: "var(--prio-high)" }}
+                      >
+                        削除する
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                      <CopyButton
+                        text={() => subtaskCheckText(item, s, now, groups)}
+                        label="コピー"
+                        ariaLabel={`サブタスク「${s.title}」の確認用テキストをコピー`}
+                        className="min-h-11"
+                      />
+                      <button
+                        type="button"
+                        aria-label={`サブタスク「${s.title}」を編集`}
+                        onClick={() => startEditing(s)}
+                        className="flex min-h-11 items-center rounded-md px-3 text-xs font-bold text-[var(--dim)]"
+                      >
+                        編集
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`サブタスク「${s.title}」を削除`}
+                        onClick={() => setConfirmDeleteId(s.id)}
+                        className="ml-auto flex min-h-11 items-center rounded-md px-3 text-xs font-bold"
+                        style={{ color: "var(--prio-high)" }}
+                      >
+                        削除
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+          {/* 並べ替えモードの間だけ、右に▲▼を縦に出す
+              （各44px）。通常時は出さない。 */}
+          {reorderMode && !s.done && editingId !== s.id && (
+            <span className="flex shrink-0 flex-col">
+              <button
+                type="button"
+                aria-label={`サブタスク「${s.title}」を前へ移動`}
+                disabled={subMoveDisabled(s.id, "up")}
+                onClick={() => moveSub(s.id, "up")}
+                className="flex min-h-11 min-w-11 items-center justify-center rounded px-2.5 text-[var(--dim)] disabled:opacity-40"
+              >
+                <ChevronUpIcon size={14} />
+              </button>
+              <button
+                type="button"
+                aria-label={`サブタスク「${s.title}」を後ろへ移動`}
+                disabled={subMoveDisabled(s.id, "down")}
+                onClick={() => moveSub(s.id, "down")}
+                className="flex min-h-11 min-w-11 items-center justify-center rounded px-2.5 text-[var(--dim)] disabled:opacity-40"
+              >
+                <ChevronDownIcon size={14} />
+              </button>
+            </span>
+          )}
+          {editingId !== s.id && (
+            <div className="min-w-0 basis-full">
+              <SubtaskProgress s={s} now={now} />
+            </div>
+          )}
+        </li>
+        {pendingDoneId === s.id && !s.done && (
+          <li>
+            <FailureRecordPanel
+              subtaskId={s.id}
+              subtaskTitle={s.title}
+              initialFirstPass={s.first_pass}
+              initialCause={s.failure_cause}
+              initialRecovery={s.recovery_method}
+              initialOutcome={s.failure_outcome}
+                initialRecoveryDetail={s.recovery_detail}
+              pending={
+                // 第4回再審査 中1（2026-11-21）：ローカルの mutation
+                // の pending は variables.id で対象に結び付ける（同じ
+                // 表示で案件を切り替えると別対象のパネルまで無効に
+                // なっていた）。共用ストアはサブタスクIDごとの集合
+                // なので has で照合する。
+                (completeWithRecord.isPending &&
+                  completeWithRecord.variables?.id === s.id) ||
+                (toggle.isPending && toggle.variables?.id === s.id) ||
+                skipPendingIds.has(s.id) ||
+                recordPendingIds.has(s.id)
+              }
+              onRecord={(rec) => {
+                // 第5回向け指摘3：送信中（記録／記録なしのどちらで
+                // も）は送信処理自体も止める。送信中の対象IDは共用
+                // ストアに立て、幅をまたいでも両表示で同じ pending
+                // を読む（ローカルの isPending は送信元のコンポー
+                // ネントが外れると読めない）。
+                if (failureCompletionPendingFor(s.id)) return;
+                setFailureRecordPending(s.id);
+                completeWithRecord.mutate({ id: s.id, ...rec });
+              }}
+              onSkip={() => {
+                // パネルを閉じる・下書きを消すのは、完了の通信が
+                // 成功してからにする（2026-11-21、再々審査の中
+                // 指摘）：以前は送信前に閉じて消していたため、失
+                // 敗したら入力が失われていた。成功時は対象を照合
+                // してから閉じる（その間に別案件のパネルが開いて
+                // いたら閉じない）。成功処理はフック側の onSuccess
+                // で行う（第3回再審査 中3）：呼び出し個別の onSuccess
+                // は、幅をまたいで元の詳細画面が外れると実行され
+                // ない。送信中の対象IDは共用ストアに立て、両表示で
+                // 同じ pending を読む。送信中は pending でボタンが
+                // 無効になるため、パネルは開いたままになる。
+                // 第5回向け指摘3：記録側が送信中の対象へは、記録
+                // なし側も送信しない（送信処理側のガード）。
+                if (failureCompletionPendingFor(s.id)) return;
+                setFailureSkipPending(s.id);
+                toggle.mutate({ id: s.id, done: true });
+              }}
+              onCancel={() => closeFailurePanel()}
+            />
+          </li>
+        )}
+        </Fragment>
+  );
+
   return (
     <div
       className={
@@ -4783,79 +5405,26 @@ export function SubtaskList({
           : "mt-2.5 border-t border-dashed border-[var(--border)] pt-2"
       }
     >
-      {!hideAggregateHeader && (
-        <>
-          <p className="text-xs font-bold text-[var(--dim)]">
-            サブタスク
-            {subs.length > 0 && (
-              <span className="ml-1.5 font-medium">
-                {doneCount}/{subs.length} 完了
-              </span>
-            )}
-          </p>
-          {subs.length > 0 && (
-            <div
-              className="mt-1.5 h-1.5 overflow-hidden rounded-full"
-              style={{ background: "var(--track)" }}
-              role="progressbar"
-              aria-valuenow={doneCount}
-              aria-valuemax={subs.length}
-              aria-label={`サブタスク進捗 ${doneCount}/${subs.length}`}
-            >
-              <AnimatedBarFill
-                pct={(doneCount / subs.length) * 100}
-                background="linear-gradient(90deg, var(--working), var(--working-2))"
-              />
-            </div>
-          )}
-        </>
+      {/* 【item 69 subtask 2045、ディベート統合案】見出しは「小数字＋
+          並べ替えボタン、すぐ下に細バー」の ItemDetailProgress に
+          一本化する（40px の特大カウンタは廃止）。サブタスクが0件
+          のときは見出しだけ出す（追加フォームの置き場を示す）。 */}
+      {!hideAggregateHeader && subs.length > 0 && (
+        <ItemDetailProgress
+          done={doneCount}
+          total={subs.length}
+          actions={reorderButton ?? undefined}
+        />
       )}
-      {canCollapseDone && (
-        // 【subtask 2028、くろにゃん処方④・再レビュー修正】
-        // 対応待ち詳細（expandableRows）ではこのトグルの点線も
-        // やめる（点線廃止）。キュー詳細など他の呼び出しは従来のまま。
-        <button
-          type="button"
-          aria-expanded={showDone}
-          aria-label={`完了したサブタスク${doneSubs.length}件を${showDone ? "隠す" : "表示する"}`}
-          onClick={() => setShowDone((v) => !v)}
-          className={`mt-2 w-full rounded-lg border border-[var(--border)] px-3 py-2 text-sm font-medium text-[var(--dim)]${expandableRows ? "" : " border-dashed"}`}
-        >
-          完了したサブタスク {doneSubs.length}件を
-          {showDone ? "隠す" : "表示"}
-        </button>
-      )}
-      {/* 【subtask 2042、くろにゃんレイアウト処方】グリップと▲▼は
-          見出しの「並べ替え」を押した時だけ出す。サブタスク（未
-          完了）が1件だけなら並べ替えボタン自体を出さない。編集
-          中も出さない（モードへ入れない）。
-          【subtask 2042 差し戻し修正】モード中は、別経路の更新で
-          未完了が1件以下になっても「完了」ボタンは消さない（消
-          えると通常表示へ戻れなくなる）。失敗記録パネル表示中は
-          ボタン自体を出さない（排他：パネルを出したままチェック
-          欄がグリップへすり替わるのを防ぐ）。 */}
-      {(movableCount > 1 || reorderMode) &&
-        editingId == null &&
-        pendingDoneId == null && (
+      {/* 見出しを出さない呼び出しでは、並べ替えボタンを右寄せで
+          単独表示する（上記 reorderButton と同じもの）。 */}
+      {hideAggregateHeader && reorderButton != null && (
         <div className="mt-1.5 flex items-center justify-end">
-          <button
-            type="button"
-            aria-expanded={reorderMode}
-            aria-label={
-              reorderMode
-                ? "サブタスクの並べ替えを終える"
-                : "サブタスクの並べ替えを始める"
-            }
-            onClick={() => {
-              setReorderMode((v) => !v);
-              setOpenRowId(null);
-              setConfirmDeleteId(null);
-            }}
-            className="inline-flex min-h-11 items-center rounded-md px-2 py-1.5 text-xs font-bold text-[var(--dim)]"
-          >
-            {reorderMode ? "完了" : "並べ替え"}
-          </button>
+          {reorderButton}
         </div>
+      )}
+      {!hideAggregateHeader && subs.length === 0 && (
+        <p className="text-xs font-bold text-[var(--dim)]">サブタスク</p>
       )}
       {reorderMode && (
         <p className="mt-1 text-[11px] text-[var(--dim)]">
@@ -4877,549 +5446,8 @@ export function SubtaskList({
         </p>
       )}
       <ul className="mt-1.5 space-y-1">
-        {visibleSubs.map((s) => (
-          <Fragment key={s.id}>
-          <li
-            ref={rowRef(s.id)}
-            style={rowStyle(s.id)}
-            className="flex flex-wrap items-start gap-x-2 gap-y-0 text-sm"
-          >
-            {/* 【subtask 2042、くろにゃんレイアウト処方】左は44pxの
-                欄。通常時はチェック（欄全体が押下範囲で、行の展開
-                とは範囲を分ける）、並べ替えモードの間だけグリップ
-                へ差し替える。残り全部を本文（タイトル＋顔と名前）
-                に使う。 */}
-            <div className="flex w-11 shrink-0 items-start justify-center self-stretch">
-              {reorderMode ? (
-                subtaskHandleVisible({
-                  done: s.done,
-                  isEditing: editingId === s.id,
-                  dragDisabled: dragHandleDisabled,
-                }) ? (
-                  <div
-                    role="button"
-                    aria-label={`サブタスク「${s.title}」を掴んで並べ替え`}
-                    title="掴んで並べ替え"
-                    {...handlePropsFor(s)}
-                    className={SUBTASK_HANDLE_CLASS}
-                  >
-                    ⠿
-                  </div>
-                ) : (
-                  <span
-                    aria-hidden="true"
-                    className={SUBTASK_HANDLE_PLACEHOLDER_CLASS}
-                  />
-                )
-              ) : (
-                <label className="flex min-h-11 w-11 cursor-pointer items-center justify-center">
-                  <input
-                    type="checkbox"
-                    checked={s.done}
-                    aria-label={`サブタスク「${s.title}」を${s.done ? "未完了に" : "完了に"}する`}
-                    onChange={(e) => {
-                      // 完了にするとき、初回結果が未記録か初回失敗なら
-                      // 失敗記録パネルを先に出す（記録せず完了も選べる）。
-                      // 初回成功が記録済みなら従来どおり即完了。
-                      if (
-                        e.target.checked &&
-                        !s.done &&
-                        (s.first_pass === false || s.first_pass == null)
-                      ) {
-                        openFailurePanel(item.id, s.id);
-                        return;
-                      }
-                      toggle.mutate({ id: s.id, done: e.target.checked });
-                    }}
-                    className="h-4 w-4 shrink-0"
-                    style={{ accentColor: "var(--done)" }}
-                  />
-                </label>
-              )}
-            </div>
-            {editingId === s.id ? (
-              <form
-                className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  submitRename(s.id);
-                }}
-              >
-                <input
-                  {...FIELDS.updateSubtask.title}
-                  aria-label="サブタスク名を編集"
-                  className="vis-input min-w-0 flex-1 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
-                  value={editText}
-                  onChange={(e) => setEditText(e.target.value)}
-                  autoFocus
-                />
-                {editTitleError && (
-                  <span
-                    className="w-full text-xs font-bold"
-                    style={{ color: "var(--prio-high)" }}
-                    role="alert"
-                  >
-                    {editTitleError}
-                  </span>
-                )}
-                <input
-                  aria-label="サブタスクの担当を編集"
-                  className="w-28 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
-                  value={editPeople}
-                  onChange={(e) => setEditPeople(e.target.value)}
-                  list="people-list"
-                  placeholder="担当（任意）"
-                />
-                <select
-                  aria-label="サブタスクの優先度を編集"
-                  className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
-                  value={editPriority}
-                  onChange={(e) => setEditPriority(e.target.value)}
-                >
-                  <option value="">優先度：未設定</option>
-                  {PRIORITY_ORDER.map((p) => (
-                    <option key={p} value={p}>優先度：{p}</option>
-                  ))}
-                </select>
-                <select
-                  aria-label="サブタスクの所属アクションを編集"
-                  className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
-                  value={editActionId}
-                  onChange={(e) => setEditActionId(e.target.value)}
-                >
-                  <option value="">アクション：なし</option>
-                  {groups.map((g) => (
-                    <option key={g.id} value={g.id}>アクション：{g.name}</option>
-                  ))}
-                </select>
-                <input
-                  aria-label="サブタスクの開始日時を編集"
-                  type="datetime-local"
-                  className="w-44 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
-                  value={editStart}
-                  onChange={(e) => setEditStart(e.target.value)}
-                />
-                <input
-                  aria-label="サブタスクの終了日時を編集"
-                  type="datetime-local"
-                  className="w-44 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
-                  value={editEnd}
-                  onChange={(e) => setEditEnd(e.target.value)}
-                />
-                <input
-                  aria-label="サブタスクの推定開始日時を編集"
-                  type="datetime-local"
-                  className="w-44 rounded-md border border-dashed border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
-                  value={editEstStart}
-                  onChange={(e) => setEditEstStart(e.target.value)}
-                />
-                <input
-                  aria-label="サブタスクの推定終了日時を編集"
-                  type="datetime-local"
-                  className="w-44 rounded-md border border-dashed border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
-                  value={editEstEnd}
-                  onChange={(e) => setEditEstEnd(e.target.value)}
-                />
-                {editStart !== "" &&
-                  item.rank == null &&
-                  !item.rank_restore_pending &&
-                  (item.status == null || item.status === "完了") && (
-                    <label className="flex basis-full items-center gap-1.5 text-xs text-[var(--dim)]">
-                      <input
-                        type="checkbox"
-                        aria-label="キューの先頭側に入れて着手する"
-                        className="h-4 w-4 shrink-0"
-                        checked={editInsertFront}
-                        onChange={(e) =>
-                          setEditInsertFront(e.target.checked)
-                        }
-                      />
-                      キューの先頭側に入れて着手する（順位なしの案件を開始する場合は必須。固定順位で入れないときは理由が表示されます）
-                    </label>
-                  )}
-                <select
-                  aria-label="サブタスクの実行経路を編集"
-                  className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
-                  value={editRoute}
-                  onChange={(e) => setEditRoute(e.target.value)}
-                >
-                  <option value="">経路なし</option>
-                  <option value="直接">直接</option>
-                  <option value="サブエージェント">サブエージェント</option>
-                  <option value="ブラウザ">ブラウザ</option>
-                  <option value="ぴーたん">ぴーたん</option>
-                </select>
-                <label className="flex items-center gap-1 text-xs text-[var(--dim)]">
-                  試行
-                  <input
-                    {...FIELDS.updateSubtask.attempts}
-                    aria-label="サブタスクの試行回数を編集"
-                    type="number"
-                    className="w-16 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
-                    value={editAttempts}
-                    onChange={(e) => setEditAttempts(e.target.value)}
-                  />
-                  回
-                </label>
-                <label className="flex items-center gap-1 text-xs text-[var(--dim)]">
-                  進捗
-                  <input
-                    {...FIELDS.updateSubtask.progress_pct}
-                    aria-label="サブタスクの進捗率を編集"
-                    type="number"
-                    className="w-16 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
-                    value={editProgress}
-                    onChange={(e) => setEditProgress(e.target.value)}
-                    placeholder="未設定"
-                  />
-                  %
-                </label>
-                <label className="flex items-center gap-1 text-xs text-[var(--dim)]">
-                  推定
-                  <input
-                    {...FIELDS.updateSubtask.est_minutes}
-                    aria-label="サブタスクの推定時間を編集"
-                    type="number"
-                    className="w-16 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
-                    value={editEstMinutes}
-                    onChange={(e) => setEditEstMinutes(e.target.value)}
-                    placeholder="未設定"
-                  />
-                  分
-                </label>
-                <label className="flex items-center gap-1 text-xs text-[var(--dim)]">
-                  件数
-                  <input
-                    {...FIELDS.updateSubtask.progress_done_count}
-                    aria-label="サブタスクの済んだ個数を編集"
-                    type="number"
-                    className="w-14 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
-                    value={editDoneCount}
-                    onChange={(e) => setEditDoneCount(e.target.value)}
-                    placeholder="済"
-                  />
-                  /
-                  <input
-                    {...FIELDS.updateSubtask.progress_total_count}
-                    aria-label="サブタスクの全個数を編集"
-                    type="number"
-                    className="w-14 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
-                    value={editTotalCount}
-                    onChange={(e) => setEditTotalCount(e.target.value)}
-                    placeholder="全"
-                  />
-                  件
-                </label>
-                <label className="flex items-center gap-1.5 text-xs text-[var(--dim)]">
-                  <input
-                    aria-label="サブタスクの差し戻し中を編集"
-                    type="checkbox"
-                    className="h-4 w-4 shrink-0"
-                    style={{ accentColor: "var(--prio-high)" }}
-                    checked={editIsReturned}
-                    onChange={(e) => setEditIsReturned(e.target.checked)}
-                  />
-                  差し戻し中
-                </label>
-                <label className="flex items-center gap-1.5 text-xs text-[var(--dim)]">
-                  <input
-                    aria-label="サブタスクの宿題を編集"
-                    type="checkbox"
-                    className="h-4 w-4 shrink-0"
-                    checked={editIsHomework}
-                    onChange={(e) => setEditIsHomework(e.target.checked)}
-                  />
-                  宿題
-                </label>
-                <select
-                  aria-label="サブタスクの初回成功を編集"
-                  className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
-                  value={editFirstPass}
-                  onChange={(e) => setEditFirstPass(e.target.value)}
-                >
-                  <option value="">初回：未記録</option>
-                  <option value="yes">初回成功</option>
-                  <option value="no">初回失敗</option>
-                </select>
-                {editFirstPass === "no" && (
-                  <>
-                    <select
-                      aria-label="サブタスクの失敗の原因ジャンルを編集"
-                      className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
-                      value={editFailureCause}
-                      onChange={(e) => setEditFailureCause(e.target.value)}
-                    >
-                      <option value="">原因：未記録</option>
-                      {FAILURE_CAUSES.map((c) => (
-                        <option key={c} value={c}>原因：{c}</option>
-                      ))}
-                    </select>
-                    <select
-                      aria-label="サブタスクのリカバリ方法を編集"
-                      className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
-                      value={editRecovery}
-                      onChange={(e) => setEditRecovery(e.target.value)}
-                    >
-                      <option value="">リカバリ：未記録</option>
-                      {RECOVERY_METHODS.map((m) => (
-                        <option key={m} value={m}>リカバリ：{m}</option>
-                      ))}
-                    </select>
-                    <select
-                      aria-label="サブタスクの最終結果を編集"
-                      className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
-                      value={editOutcome}
-                      onChange={(e) => setEditOutcome(e.target.value)}
-                    >
-                      <option value="">結果：成功した</option>
-                      {FAILURE_OUTCOMES.map((o) => (
-                        <option key={o} value={o}>結果：{o}</option>
-                      ))}
-                    </select>
-                    {RECOVERY_DETAIL_METHODS.includes(editRecovery) && (
-                      <textarea
-                        aria-label="サブタスクのリカバリの詳しい中身を編集"
-                        className="w-full rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
-                        rows={3}
-                        value={editRecoveryDetail}
-                        onChange={(e) => {
-                          editDetailDirty.current = true;
-                          setEditRecoveryDetail(e.target.value);
-                        }}
-                        placeholder="リカバリの詳しい中身（変更前→変更後）"
-                      />
-                    )}
-                  </>
-                )}
-                <button
-                  type="submit"
-                  className="shrink-0 rounded-md px-2 py-1 text-xs font-bold vis-btn-primary"
-                >
-                  保存
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setEditingId(null)}
-                  className="shrink-0 rounded-md px-2 py-1 text-xs text-[var(--dim)]"
-                >
-                  取消
-                </button>
-              </form>
-            ) : (
-              <div className="min-w-0 flex-1">
-                {/* 【subtask 2042、くろにゃんレイアウト処方】通常行
-                    に残すのはチェック・タイトル・顔と名前だけ。
-                    タイトルは通常2行まで、タップで開いたら全文。
-                    並べ替えモードの間はタップ展開を止める。 */}
-                {reorderMode ? (
-                  <>
-                    <span
-                      className="line-clamp-2 block leading-snug"
-                      style={
-                        s.done
-                          ? { color: "var(--dim)", textDecoration: "line-through" }
-                          : { color: "var(--text)" }
-                      }
-                    >
-                      {s.title}
-                    </span>
-                    <SubtaskPeopleLine s={s} now={now} />
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => toggleRowOpen(s.id)}
-                    aria-expanded={openRowId === s.id}
-                    aria-label={`サブタスク「${s.title}」の操作を${openRowId === s.id ? "閉じる" : "開く"}`}
-                    className="block w-full text-left leading-snug"
-                  >
-                    <span
-                      className={`block${openRowId === s.id ? "" : " line-clamp-2"}`}
-                      style={
-                        s.done
-                          ? { color: "var(--dim)", textDecoration: "line-through" }
-                          : { color: "var(--text)" }
-                      }
-                    >
-                      {s.title}
-                    </span>
-                    {/* 【subtask 2042 差し戻し修正】顔＋名前の行も
-                        ボタンの内側に入れる。以前はタイトル文字だけ
-                        が当たり判定で、短いタイトルでは高さ約20px
-                        しかなく、行の下半分（顔・名前側）をタップ
-                        しても開かなかった。 */}
-                    <SubtaskPeopleLine s={s} now={now} />
-                  </button>
-                )}
-                {/* コピー／編集／削除は行タップで下に開くインライン
-                    展開（「…」もシートも使わない）。開くのは一度に
-                    1行だけ。ボタンは44px以上、削除は右端に離して
-                    確認を挟む。 */}
-                {openRowId === s.id && !reorderMode && pendingDoneId == null && (
-                  <div className="min-w-0">
-                    <div className="-ml-1.5 flex flex-wrap items-center leading-relaxed">
-                      {subMeta(s)}
-                    </div>
-                    {confirmDeleteId === s.id ? (
-                      <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                        <span
-                          className="text-xs font-bold"
-                          style={{ color: "var(--prio-high)" }}
-                        >
-                          このサブタスクを削除しますか？
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteId(null)}
-                          className="flex min-h-11 items-center rounded-md px-3 text-xs font-bold text-[var(--dim)]"
-                        >
-                          やめる
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`サブタスク「${s.title}」を削除する`}
-                          onClick={() => {
-                            setConfirmDeleteId(null);
-                            remove.mutate(s.id);
-                          }}
-                          className="ml-auto flex min-h-11 items-center rounded-md px-3 text-xs font-bold"
-                          style={{ color: "var(--prio-high)" }}
-                        >
-                          削除する
-                        </button>
-                      </div>
-                    ) : (
-                      <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                        <CopyButton
-                          text={() => subtaskCheckText(item, s, now, groups)}
-                          label="コピー"
-                          ariaLabel={`サブタスク「${s.title}」の確認用テキストをコピー`}
-                          className="min-h-11"
-                        />
-                        <button
-                          type="button"
-                          aria-label={`サブタスク「${s.title}」を編集`}
-                          onClick={() => startEditing(s)}
-                          className="flex min-h-11 items-center rounded-md px-3 text-xs font-bold text-[var(--dim)]"
-                        >
-                          編集
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`サブタスク「${s.title}」を削除`}
-                          onClick={() => setConfirmDeleteId(s.id)}
-                          className="ml-auto flex min-h-11 items-center rounded-md px-3 text-xs font-bold"
-                          style={{ color: "var(--prio-high)" }}
-                        >
-                          削除
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-            {/* 並べ替えモードの間だけ、右に▲▼を縦に出す
-                （各44px）。通常時は出さない。 */}
-            {reorderMode && !s.done && editingId !== s.id && (
-              <span className="flex shrink-0 flex-col">
-                <button
-                  type="button"
-                  aria-label={`サブタスク「${s.title}」を前へ移動`}
-                  disabled={subMoveDisabled(s.id, "up")}
-                  onClick={() => moveSub(s.id, "up")}
-                  className="flex min-h-11 min-w-11 items-center justify-center rounded px-2.5 text-[var(--dim)] disabled:opacity-40"
-                >
-                  <ChevronUpIcon size={14} />
-                </button>
-                <button
-                  type="button"
-                  aria-label={`サブタスク「${s.title}」を後ろへ移動`}
-                  disabled={subMoveDisabled(s.id, "down")}
-                  onClick={() => moveSub(s.id, "down")}
-                  className="flex min-h-11 min-w-11 items-center justify-center rounded px-2.5 text-[var(--dim)] disabled:opacity-40"
-                >
-                  <ChevronDownIcon size={14} />
-                </button>
-              </span>
-            )}
-            {editingId !== s.id && (
-              <div className="min-w-0 basis-full">
-                <SubtaskProgress s={s} now={now} />
-              </div>
-            )}
-          </li>
-          {pendingDoneId === s.id && !s.done && (
-            <li>
-              <FailureRecordPanel
-                subtaskId={s.id}
-                subtaskTitle={s.title}
-                initialFirstPass={s.first_pass}
-                initialCause={s.failure_cause}
-                initialRecovery={s.recovery_method}
-                initialOutcome={s.failure_outcome}
-                  initialRecoveryDetail={s.recovery_detail}
-                pending={
-                  // 第4回再審査 中1（2026-11-21）：ローカルの mutation
-                  // の pending は variables.id で対象に結び付ける（同じ
-                  // 表示で案件を切り替えると別対象のパネルまで無効に
-                  // なっていた）。共用ストアはサブタスクIDごとの集合
-                  // なので has で照合する。
-                  (completeWithRecord.isPending &&
-                    completeWithRecord.variables?.id === s.id) ||
-                  (toggle.isPending && toggle.variables?.id === s.id) ||
-                  skipPendingIds.has(s.id) ||
-                  recordPendingIds.has(s.id)
-                }
-                onRecord={(rec) => {
-                  // 第5回向け指摘3：送信中（記録／記録なしのどちらで
-                  // も）は送信処理自体も止める。送信中の対象IDは共用
-                  // ストアに立て、幅をまたいでも両表示で同じ pending
-                  // を読む（ローカルの isPending は送信元のコンポー
-                  // ネントが外れると読めない）。
-                  if (failureCompletionPendingFor(s.id)) return;
-                  setFailureRecordPending(s.id);
-                  completeWithRecord.mutate({ id: s.id, ...rec });
-                }}
-                onSkip={() => {
-                  // パネルを閉じる・下書きを消すのは、完了の通信が
-                  // 成功してからにする（2026-11-21、再々審査の中
-                  // 指摘）：以前は送信前に閉じて消していたため、失
-                  // 敗したら入力が失われていた。成功時は対象を照合
-                  // してから閉じる（その間に別案件のパネルが開いて
-                  // いたら閉じない）。成功処理はフック側の onSuccess
-                  // で行う（第3回再審査 中3）：呼び出し個別の onSuccess
-                  // は、幅をまたいで元の詳細画面が外れると実行され
-                  // ない。送信中の対象IDは共用ストアに立て、両表示で
-                  // 同じ pending を読む。送信中は pending でボタンが
-                  // 無効になるため、パネルは開いたままになる。
-                  // 第5回向け指摘3：記録側が送信中の対象へは、記録
-                  // なし側も送信しない（送信処理側のガード）。
-                  if (failureCompletionPendingFor(s.id)) return;
-                  setFailureSkipPending(s.id);
-                  toggle.mutate({ id: s.id, done: true });
-                }}
-                onCancel={() => closeFailurePanel()}
-              />
-            </li>
-          )}
-          </Fragment>
-        ))}
+        {unfinishedDisplaySubs.map(renderSubtaskRow)}
       </ul>
-      {/* 下側のトグルは展開中だけ出す（畳んでいる時は上側の1個だけ。
-          2026-11-18 本人指示）。 */}
-      {canCollapseDone && showDone && (
-        <button
-          type="button"
-          aria-expanded={showDone}
-          aria-label={`完了したサブタスク${doneSubs.length}件を${showDone ? "隠す" : "表示する"}`}
-          onClick={() => setShowDone((v) => !v)}
-          className="mt-2 w-full rounded-lg border border-dashed border-[var(--border)] px-3 py-2 text-sm font-medium text-[var(--dim)]"
-        >
-          完了したサブタスク {doneSubs.length}件を
-          {showDone ? "隠す" : "表示"}
-        </button>
-      )}
       {item.rank == null &&
         (item.status == null || item.status === "完了") &&
         !item.rank_restore_pending && (
@@ -5641,6 +5669,27 @@ export function SubtaskList({
         </div>
       </form>
       )}
+      {/* 【item 69 subtask 2045、ディベート統合案】完了分は「＋追加」
+          の下の静かな1行に畳む。件数に関わらず既定で畳み、タップ
+          で開いたときだけ完了分の行を同じ行仕様で並べる。 */}
+      {doneSubs.length > 0 && (
+        <>
+          <button
+            type="button"
+            aria-expanded={showDone}
+            aria-label={`完了したサブタスク${doneSubs.length}件を${showDone ? "隠す" : "表示する"}`}
+            onClick={() => setShowDone((v) => !v)}
+            className={`mt-2 w-full rounded-lg border border-[var(--border)] px-3 py-2 text-left text-xs font-medium text-[var(--dim)]${expandableRows ? "" : " border-dashed"}`}
+          >
+            {showDone ? "▾" : "▸"} 完了したサブタスク {doneSubs.length}件
+          </button>
+          {showDone && (
+            <ul className="mt-1.5 space-y-1">
+              {doneDisplaySubs.map(renderSubtaskRow)}
+            </ul>
+          )}
+        </>
+      )}
     </div>
   );
 }
@@ -5732,6 +5781,19 @@ type WaitingResponseProps = {
   // 呼び出し側で外に描かず prop で渡す。外に置くと線が間に挟まって
   // ボタンから30px超離れる。
   okLine?: string | null;
+  // 【item 69 subtask 2045、ディベート統合案】カードの展開状態。
+  // 構造化質問つき依頼では、畳んだカードでは質問数と「回答する」
+  // だけを出し、フォームは展開したカード内に直置きする（別シート
+  // は廃止）。渡さないときは展開済みとして扱う（QueueDetail など
+  // 常に詳細側の呼び出し）。
+  expanded?: boolean;
+  // 畳んだカードの「回答する」からカードを展開する導線。
+  onExpand?: () => void;
+  // 展開したカードを畳む導線（【item 69 subtask 2045、ふーたん
+  // レビュー指摘1】一覧カードだけが渡す。質問フォームの送信
+  // 完了表示の「閉じる」に使う。詳細側は戻る導線があるため
+  // 渡さない）。
+  onCollapse?: () => void;
 };
 
 /* 対応待ちタブ専用：本人の「済み」「やり直し」応答ボタン。
@@ -5780,24 +5842,44 @@ type WaitingResponseProps = {
    入力欄へフォーカスが移り、入力内容が回答になる
    （selected_option=「その他」＋ free_text で保存される）。
    選択肢の無い質問には影響しない。
-   【段7-A-1（2026-11-29、仕様 §10.3／§10.13）：回答専用シート化】
-   フォームの置き場はカード内から回答専用シート（下からの
-   ActionSheet）へ移した。カード側は主ボタンを「回答する」に
-   差し替え、質問数と必須回答の有無だけを示す。質問データに
-   必須フラグは無いため、本段では全問を必須として扱う：未回
-   答の質問が残っている間は送信（＝回答による「済」相当の解
-   決）ができない。シートを閉じても入力途中の回答は保持する
-   （状態はシート部品側に置き、開閉で破棄しない）。 */
+   【item 69 subtask 2045（2026-12-01、ディベート統合案）：
+   カード内直置き】段7-A-1 で回答専用シートへ移したフォームを、
+   統合案でカード内へ戻した。別シートは廃止し、済み側の主ボタ
+   ンは「回答して済みにする」1本（済の通常ボタンと「コメント
+   を添える」は出さない。質問への自由入力がコメントの代わり
+   になる）。「1本」は済み側の話で、「やり直し」は統合案どお
+   り並べて残す（sub 2052 決定：やり直しは必須ガードの対象外
+   で、未回答が残っていても押せる）。質問データに必須フラグ
+   は無いため、全問を必須として扱う：未回答の質問が残ってい
+   る間は送信（＝回答による「済」相当の解決）ができない。
+   フォームの状態はこの部品側に置き、依頼が差し替わったときは
+   key={request.request_id} で破棄する（呼び出し側で付ける）。 */
 const OTHER_OPTION_LABEL = "その他";
 
-function WaitingQuestionsSheet({
+function WaitingQuestionsForm({
   item,
-  open,
+  panelOpen,
+  onEditingChange,
+  onOpenRedo,
+  buttonsDisabled,
+  okLine,
   onClose,
 }: {
   item: SummaryItem;
-  open: boolean;
-  onClose: () => void;
+  /** やり直しパネルが開いている間は、フォーム入力が無くても
+      ピンを外さない（パネル側がピンを握る）。 */
+  panelOpen: boolean;
+  onEditingChange: (itemId: number, editing: boolean) => void;
+  /** やり直しボタンの挙動（親の done/redo パネルを開く）。 */
+  onOpenRedo: () => void;
+  /** 親側のボタン群と同じ無効条件（猶予バー表示中など）。 */
+  buttonsDisabled: boolean;
+  /** 手順末尾の「OKなら済」の一文。ボタン直上に小さく出す。 */
+  okLine?: string | null;
+  /** 送信完了表示の「閉じる」導線（【item 69 subtask 2045、
+      ふーたんレビュー指摘1】一覧カードだけが渡す。詳細側は
+      戻る導線があるため渡さない）。 */
+  onClose?: () => void;
 }) {
   const queryClient = useQueryClient();
   const demoMode = useDemoMode();
@@ -5815,6 +5897,17 @@ function WaitingQuestionsSheet({
   const [sent, setSent] = useState(false);
   // 「その他」を選んだ時にフォーカスを移す自由入力欄の参照。
   const textRefs = useRef<Array<HTMLTextAreaElement | null>>([]);
+  // 編集中の間、対象案件の表示版を固定する（WaitingList の
+  // displayItems ミラーが編集中の行を最新版で置き換えない）。
+  // やり直しパネルが開いている間はピン解除をパネル側に任せ、
+  // フォーム入力が無くても外さない。
+  const hasAnyInput = questions.some(
+    (_, i) => selections[i] != null || (texts[i] ?? "").trim() !== "",
+  );
+  useEffect(() => {
+    if (hasAnyInput) onEditingChange(item.id, true);
+    else if (!panelOpen) onEditingChange(item.id, false);
+  }, [hasAnyInput, panelOpen, item.id, onEditingChange]);
   if (!request || questions.length === 0) return null;
   // 猶予中（grace）の「済」も送信予定の応答として扱い、その間
   // は回答の送信を止める（段7-C-2：猶予が明ければ同じ依頼へ
@@ -5860,25 +5953,16 @@ function WaitingQuestionsSheet({
       setSubmitting(false);
     }
   };
-  // 回答専用シートのヘッダー（段7-A-1）：質問数と案件名を示す。
-  const sheetHeader = (
-    <span className="min-w-0 flex-1">
-      <span className="block truncate text-[15px] font-bold leading-snug text-[var(--text)]">
-        質問への回答（{questions.length}件）
-      </span>
-      <span className="block truncate text-xs text-[var(--dim)]">
-        {item.title}
-      </span>
-    </span>
-  );
   if (sent) {
+    // 送信後は通常、items の再取得で依頼が解決済みになりこの
+    // 部品ごと消える（answerWaitingRequest が依頼を解決する）。
+    // 再取得が遅れた間も行き止まりにしないため、閉じる導線
+    // （一覧カードの畳み）をここにも出す。詳細側は戻る導線が
+    // あるため onClose は渡さず、ボタンは出ない。編集中ピンは
+    // 親（WaitingResponseActions）のアンマウント時クリーンアッ
+    // プで外れる。
     return (
-      <ActionSheet
-        open={open}
-        onClose={onClose}
-        ariaLabel={`「${item.title}」への回答`}
-        header={sheetHeader}
-      >
+      <div className="mt-2">
         <p className="flex items-center gap-2 px-1 py-2 text-sm font-bold text-[var(--text)]" role="status">
           {/* 送信成功の合図に描画チェックを添える（段7-C-1、
               7C-1 と同じ線描画）。 */}
@@ -5901,27 +5985,24 @@ function WaitingQuestionsSheet({
           </svg>
           回答を送りました。ありがとうございます！
         </p>
-        <button
-          type="button"
-          onClick={onClose}
-          className="vis-done-btn mt-2 min-h-[50px] w-full rounded-full px-3 text-[15px] font-extrabold"
-        >
-          閉じる
-        </button>
-      </ActionSheet>
+        {onClose && (
+          <button
+            type="button"
+            aria-label={`「${item.title}」の確認依頼カードを閉じる`}
+            onClick={onClose}
+            className="mt-1 min-h-[44px] rounded-full border border-[var(--border)] px-4 text-sm font-bold text-[var(--text)]"
+          >
+            閉じる
+          </button>
+        )}
+      </div>
     );
   }
   return (
-    <ActionSheet
-      open={open}
-      onClose={onClose}
-      ariaLabel={`「${item.title}」への回答`}
-      header={sheetHeader}
-    >
-      {/* 質問が多い場合はシート内でスクロールさせ、送信ボタンは
-          常に見える位置に残す（段7-A-1）。 */}
-      <div className="max-h-[55vh] overflow-y-auto pr-0.5">
-        <div className="flex flex-col gap-3">
+    <div className="mt-2">
+      {/* カード内に直置きするため、シート時代のスクロール枠は
+          無くし、カード自体のスクロールに任せる。 */}
+      <div className="flex flex-col gap-3">
         {questions.map((q, i) => {
           const unanswered =
             selections[i] == null && (texts[i] ?? "").trim() === "";
@@ -6059,7 +6140,6 @@ function WaitingQuestionsSheet({
             </fieldset>
           );
         })}
-        </div>
       </div>
       {unansweredCount > 0 && (
         <p className="mt-2 text-xs font-bold text-[var(--dim)]" role="status">
@@ -6081,16 +6161,32 @@ function WaitingQuestionsSheet({
           別の応答が同期待ちです。送信が終わってから回答してください。
         </p>
       )}
-      <button
-        type="button"
-        aria-label={`「${item.title}」の質問への回答を送る`}
-        disabled={disabled || unansweredCount > 0}
-        onClick={() => void submit()}
-        className="vis-done-btn mt-3 min-h-[50px] w-full rounded-full px-3 text-[15px] font-extrabold disabled:opacity-50"
-      >
-        {submitting ? "送信中…" : "回答を送る"}
-      </button>
-    </ActionSheet>
+      {okLine && (
+        <p className="vis-waiting-steps mt-2 text-xs leading-relaxed">{okLine}</p>
+      )}
+      <div className="vis-confirm-area">
+        <div className="mt-3 flex gap-2">
+          <button
+            type="button"
+            aria-label={`「${item.title}」の確認依頼をやり直しにする`}
+            disabled={buttonsDisabled}
+            onClick={onOpenRedo}
+            className="vis-redo-btn min-h-[44px] flex-1 rounded-full px-3 text-[15px] font-extrabold disabled:opacity-50"
+          >
+            やり直し
+          </button>
+          <button
+            type="button"
+            aria-label={`「${item.title}」の質問への回答を送る`}
+            disabled={disabled || unansweredCount > 0}
+            onClick={() => void submit()}
+            className="vis-done-btn min-h-[50px] flex-1 rounded-full px-3 text-[15px] font-extrabold disabled:opacity-50"
+          >
+            {submitting ? "送信中…" : "回答して済みにする"}
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -6099,6 +6195,9 @@ function WaitingResponseActions({
   latestItem,
   onEditingChange,
   okLine,
+  expanded = true,
+  onExpand,
+  onCollapse,
 }: WaitingResponseProps & { item: SummaryItem }) {
   const demoMode = useDemoMode();
   const queryClient = useQueryClient();
@@ -6206,23 +6305,14 @@ function WaitingResponseActions({
   } | null>(null);
   const confirmingDone = opened?.kind === "done";
   const redoOpen = opened?.kind === "redo";
-  // 構造化質問つき依頼（段7-A-1、仕様 §10.3）：主ボタンを
-  // 「回答する」に差し替え、回答は回答専用シートで行う。質問
-  // 数と必須回答の有無はカード側（確認エリアの上）に出す。
+  // 構造化質問つき依頼（段7-A-1、仕様 §10.3／item 69 subtask
+  // 2045 ディベート統合案）：質問フォームはカード内に直置きし、
+  // 済み側の主ボタンは「回答して済みにする」1本にする。別シート
+  // は廃止（回答中ピンはフォーム側の編集中ピンが握る）。「やり
+  // 直し」は統合案どおり並べて残し、必須ガードの対象外とする
+  // （sub 2052 決定）。
   const questions = item.waiting_request?.questions ?? [];
   const hasQuestions = questions.length > 0;
-  const [answerOpen, setAnswerOpen] = useState(false);
-  const openAnswerSheet = () => {
-    if (buttonsDisabled) return;
-    setAnswerOpen(true);
-    // 回答中はカードの表示版を固定する（パネルと同じ扱い）。
-    onEditingChange(item.id, true);
-  };
-  const closeAnswerSheet = () => {
-    setAnswerOpen(false);
-    // 済／やり直しパネルが開いている間は、そちらの固定を維持する。
-    if (opened == null) onEditingChange(item.id, false);
-  };
   const openedRequestId = opened?.requestId ?? null;
   const openedTargetVersion = opened?.targetVersion ?? null;
   const openedInstruction = opened?.instruction ?? null;
@@ -6766,87 +6856,115 @@ function WaitingResponseActions({
   return (
     <div className="mt-5 border-t border-[var(--border)] pt-3">
       {!panelOpen && notices}
-      {/* 構造化質問の案内（段7-A-1、仕様 §10.3）：フォーム本体は
-          回答専用シートへ移し、カードには質問数と必須回答の有無
-          だけを示す（主ボタンを押すまで質問の存在が分からない
-          設計にしない）。 */}
-      {!panelOpen && hasQuestions && (
-        <p className="mb-3 text-xs font-bold text-[var(--text)] opacity-80" role="status">
-          質問が{questions.length}件あります（全問回答が必要です）。「回答する」を押して答えてください。
-        </p>
-      )}
-      {hasQuestions && (
-        <WaitingQuestionsSheet
-          item={item}
-          open={answerOpen}
-          onClose={closeAnswerSheet}
-        />
-      )}
-      {/* 【subtask 2028、再レビュー修正】手順末尾の「OKなら済」の一文は、
-          仕切り線の内側・ボタン群（vis-confirm-area）の直上に置く。
-          外（この div の前）に置くと mt-5 border-t pt-3 が間に挟ま
-          ってボタンから30px超離れ、上の detailBody 末尾にも余白0px
-          で張り付く。処方①の「ボタンの直上に小さく置く」はこの位置
-          が正解。まとまりの間20pxはこの div の mt-5 が担う。 */}
-      {okLine && (
-        <p className="vis-waiting-steps mb-1 text-xs leading-relaxed">
-          {okLine}
-        </p>
-      )}
-      {/* 済み／やり直しのボタン行は常時表示し、確認と入力は
-          カード内のインラインパネルで受ける（INBOX ステージ3、
-          本人決定C「カード内に開く欄」。開閉は 0.2 秒）。 */}
-      {/* ボタンの並びは JSX の順＝画面の順（左＝やり直し、右＝済み）
-          にして Tab 順を表示順に合わせる（subtask 1663、レビュー
-          指摘9）。
-          【対応待ち練り直し・subtask 2007、2026-11-30 本人決定
-          B】幅は左右均等、高さは 44px（旧仕様の済み広め
-          1.45fr／50px は置き換え）。 */}
-      {/* 段5-2（仕様 §6.2／§10.3）：2ピルはカード最下部の独立した
-          確認エリア（.vis-confirm-area）の中に置き、本文や質問
-          フォームの流れと分離する。様式は theme.css の
-          vis-done-btn／vis-redo-btn に統一する。
-          【subtask 2007】明るい面のカード（.vis-waiting-card）内
-          では確認エリアの面は無効化され、ボタンはカードの面に
-          直接並ぶ（箱の中の箱にしない）。 */}
-      <div className="vis-confirm-area">
-        <div className="flex gap-2">
-          <button
-            type="button"
-            aria-label={`「${item.title}」のやり直しを依頼する`}
-            disabled={buttonsDisabled}
-            onClick={() => openPanel("redo")}
-            className="vis-redo-btn min-h-[44px] flex-1 rounded-full px-3 text-[15px] font-extrabold disabled:opacity-50"
-          >
-            ↩ やり直し
-          </button>
-          {hasQuestions ? (
-            /* 構造化質問つき依頼の主ボタン（段7-A-1、仕様
-               §10.3／§10.12）：「済」の位置を「回答する」に差し
-               替える。回答の送信が「済」相当の解決になるため、
-               未回答のまま済ませる経路はカードに残らない。 */
-            <button
-              type="button"
-              aria-label={`「${item.title}」の質問に回答する`}
-              disabled={buttonsDisabled}
-              onClick={openAnswerSheet}
-              className="vis-done-btn min-h-[44px] flex-1 rounded-full px-3 text-[15px] font-extrabold disabled:opacity-50"
-            >
-              回答する
-            </button>
-          ) : (
-            <button
-              type="button"
-              aria-label={`「${item.title}」を済みにする`}
-              disabled={buttonsDisabled}
-              onClick={() => openPanel("done")}
-              className="vis-done-btn min-h-[44px] flex-1 rounded-full px-3 text-[15px] font-extrabold disabled:opacity-50"
-            >
-              ✓ 済み
-            </button>
+      {hasQuestions && !expanded ? (
+        /* 畳んだカードの構造化質問（対応待ち練り直し・subtask
+           2007、本人決定）：質問数と「回答する」だけを出し、質問
+           フォームは常設しない。「回答する」を押すとカードが展開
+           し、フォームがカード内に直置きで開く（統合案：別シート
+           廃止）。「済」は「回答する」に差し替わるため出ない。 */
+        <>
+          {!panelOpen && (
+            <p className="mb-3 text-xs font-bold text-[var(--text)] opacity-80" role="status">
+              質問が{questions.length}件あります（全問回答が必要です）。「回答する」を押して答えてください。
+            </p>
           )}
-        </div>
-      </div>
+          {okLine && (
+            <p className="vis-waiting-steps mb-1 text-xs leading-relaxed">
+              {okLine}
+            </p>
+          )}
+          <div className="vis-confirm-area">
+            <div className="flex gap-2">
+              <button
+                type="button"
+                aria-label={`「${item.title}」のやり直しを依頼する`}
+                disabled={buttonsDisabled}
+                onClick={() => openPanel("redo")}
+                className="vis-redo-btn min-h-[44px] flex-1 rounded-full px-3 text-[15px] font-extrabold disabled:opacity-50"
+              >
+                ↩ やり直し
+              </button>
+              <button
+                type="button"
+                aria-label={`「${item.title}」の質問に回答する`}
+                disabled={buttonsDisabled}
+                onClick={() => onExpand?.()}
+                className="vis-done-btn min-h-[44px] flex-1 rounded-full px-3 text-[15px] font-extrabold disabled:opacity-50"
+              >
+                回答する
+              </button>
+            </div>
+          </div>
+        </>
+      ) : hasQuestions ? (
+        /* 構造化質問はカード内に直置き（item 69 subtask 2045、
+           ディベート統合案）：フォームと「回答して済みにする」
+           ボタンをこの場で出す。「やり直し」もフォーム内に並べ
+           て残す（統合案どおり。必須ガードの対象外）。質問なし
+           のときだけ下の通常のボタン行（済／やり直し）を使う。 */
+        <WaitingQuestionsForm
+          key={item.waiting_request?.request_id}
+          item={item}
+          panelOpen={panelOpen}
+          onEditingChange={onEditingChange}
+          onOpenRedo={() => openPanel("redo")}
+          buttonsDisabled={buttonsDisabled}
+          okLine={okLine}
+          onClose={onCollapse}
+        />
+      ) : (
+        <>
+          {/* 【subtask 2028、再レビュー修正】手順末尾の「OKなら済」の一文は、
+              仕切り線の内側・ボタン群（vis-confirm-area）の直上に置く。
+              外（この div の前）に置くと mt-5 border-t pt-3 が間に挟ま
+              ってボタンから30px超離れ、上の detailBody 末尾にも余白0px
+              で張り付く。処方①の「ボタンの直上に小さく置く」はこの位置
+              が正解。まとまりの間20pxはこの div の mt-5 が担う。 */}
+          {okLine && (
+            <p className="vis-waiting-steps mb-1 text-xs leading-relaxed">
+              {okLine}
+            </p>
+          )}
+          {/* 済み／やり直しのボタン行は常時表示し、確認と入力は
+              カード内のインラインパネルで受ける（INBOX ステージ3、
+              本人決定C「カード内に開く欄」。開閉は 0.2 秒）。 */}
+          {/* ボタンの並びは JSX の順＝画面の順（左＝やり直し、右＝済み）
+              にして Tab 順を表示順に合わせる（subtask 1663、レビュー
+              指摘9）。
+              【対応待ち練り直し・subtask 2007、2026-11-30 本人決定
+              B】幅は左右均等、高さは 44px（旧仕様の済み広め
+              1.45fr／50px は置き換え）。 */}
+          {/* 段5-2（仕様 §6.2／§10.3）：2ピルはカード最下部の独立した
+              確認エリア（.vis-confirm-area）の中に置き、本文や質問
+              フォームの流れと分離する。様式は theme.css の
+              vis-done-btn／vis-redo-btn に統一する。
+              【subtask 2007】明るい面のカード（.vis-waiting-card）内
+              では確認エリアの面は無効化され、ボタンはカードの面に
+              直接並ぶ（箱の中の箱にしない）。 */}
+          <div className="vis-confirm-area">
+            <div className="flex gap-2">
+              <button
+                type="button"
+                aria-label={`「${item.title}」のやり直しを依頼する`}
+                disabled={buttonsDisabled}
+                onClick={() => openPanel("redo")}
+                className="vis-redo-btn min-h-[44px] flex-1 rounded-full px-3 text-[15px] font-extrabold disabled:opacity-50"
+              >
+                ↩ やり直し
+              </button>
+              <button
+                type="button"
+                aria-label={`「${item.title}」を済みにする`}
+                disabled={buttonsDisabled}
+                onClick={() => openPanel("done")}
+                className="vis-done-btn min-h-[44px] flex-1 rounded-full px-3 text-[15px] font-extrabold disabled:opacity-50"
+              >
+                ✓ 済み
+              </button>
+            </div>
+          </div>
+        </>
+      )}
       <CollapsibleRegion open={panelOpen} speed="fast">
         <div className="pt-3">
           {notices}
@@ -8101,13 +8219,18 @@ function QueueCleanupDisplay({ item }: { item: SummaryItem }) {
 export function WaitingProcedureText({
   text,
   blocks,
+  defaultOpen,
 }: {
   text: string;
   /** 呼び出し側で splitWaitingProcedure 済みのブロック。渡された
       ときはここでテキストを再分割しない（subtask 2028）。 */
   blocks?: NextStepBlock[];
+  /** 【item 69 subtask 2045、ディベート統合案】対応待ちは初期
+      展開にする（6項目以上でも、確認依頼があるときは最初から
+      開く）。依頼なしのときは従来どおり 5項目以下だけ全開。 */
+  defaultOpen?: boolean;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen ?? false);
   const user = blocks ?? splitNextSteps(text).user;
   const stepCount = user.filter((b) => b.type === "step").length;
   if (user.length === 0) return null;
@@ -8132,7 +8255,11 @@ export function WaitingProcedureText({
 /* 詳細の結果報告（subtask 2007）：主役から降ろし、初期は畳む。
    タップで従来どおり LazyReportText の全文を開く。 */
 function WaitingReportFold({ item }: { item: SummaryItem }) {
-  const [open, setOpen] = useState(false);
+  // 【item 69 subtask 2045、ディベート統合案】結果報告はステー
+  // タス連動で開く：完了の案件では初期表示で開き、それ以外では
+  // 閉じて1行目だけ見せる。手動の開閉はそのまま残す（初期値
+  // のみで、ステータス変化で開閉を上書きしない）。
+  const [open, setOpen] = useState(item.status === "完了");
   // 【subtask 2028、くろにゃん処方④】点線の仕切りは廃止し、
   // まとまりの間は20px（mt-5）にする。
   return (
@@ -8145,10 +8272,16 @@ function WaitingReportFold({ item }: { item: SummaryItem }) {
       >
         {open ? "▾" : "▸"} 結果報告
       </button>
-      {open && (
+      {open ? (
         <p className="mt-1 whitespace-pre-wrap text-sm leading-relaxed text-[var(--text)]">
           <LazyReportText item={item} />
         </p>
+      ) : (
+        item.has_report && (
+          <p className="mt-1 line-clamp-1 text-sm leading-relaxed text-[var(--text)]">
+            <LazyReportText item={item} firstLineOnly />
+          </p>
+        )
       )}
     </div>
   );
@@ -8320,7 +8453,15 @@ export function ItemCard({
   const [showSubs, setShowSubs] = useState(false);
   // 畳んだ確認依頼カードの「確認手順（N項目）」の展開状態
   // （対応待ち練り直し・subtask 2007）。
-  const [stepsOpen, setStepsOpen] = useState(false);
+  // 【item 69 subtask 2045、ディベート統合案】手順は「対応待ち
+  // なら最初は開き、依頼なしの「次」は2行を超えたら続きを開け
+  // る」（統合案の手順節）。畳んだカードのこのトグルは、確認
+  // 依頼がある案件（waiting_request あり）のときだけ初期展開
+  // にし、依頼なしのときは件数だけを出す（全文常時表示は一覧
+  // を押し出すため廃止、という 2007 の設計は維持）。
+  const [stepsOpen, setStepsOpen] = useState(
+    compact && item.waiting_request != null,
+  );
   // compact（対応待ちタブ）ではデフォルト折りたたみ。タップで展開する。
   // 展開しても要約ゾーン（次ステップ・締切・リンク）と開閉ボタンの
   // 位置は固定で、詳細はボタンの下へだけ開く（2026-11-18 本人指摘の
@@ -9040,6 +9181,7 @@ export function ItemCard({
                           <WaitingProcedureText
                             text={cardContent.supplement}
                             blocks={procedureBlocks}
+                            defaultOpen
                           />
                         </div>
                       )}
@@ -9086,7 +9228,7 @@ export function ItemCard({
                 </div>
               ) : (
                 heroPreview && (
-                  <p className="block truncate text-sm leading-snug text-[var(--text)]">
+                  <p className="block line-clamp-2 break-words text-sm leading-snug text-[var(--text)]">
                     {heroPreview}
                   </p>
                 )
@@ -9136,6 +9278,9 @@ export function ItemCard({
                     item={item}
                     {...waitingResponse}
                     okLine={procedureOkLine}
+                    expanded={expanded}
+                    onExpand={() => setExpanded(true)}
+                    onCollapse={() => setExpanded(false)}
                   />
                 </div>
               )}
@@ -9302,16 +9447,20 @@ function WaitingList({
   // 空状態の文面を呼び出し側が担う場合は true（ホーム）。
   suppressEmptyMessage?: boolean;
 }) {
-  const [editingIds, setEditingIds] = useState<ReadonlySet<number>>(() => new Set());
-  const onEditingChange = useCallback((id: number, editing: boolean) => {
-    setEditingIds((current) => {
-      if (current.has(id) === editing) return current;
-      const next = new Set(current);
-      if (editing) next.add(id);
-      else next.delete(id);
-      return next;
-    });
-  }, []);
+  // 【item 69 subtask 2045】編集中ピンはモジュール共用のストア
+  // （waitingEditingStore）で持つ。詳細内の応答カード（QueueDetail）
+  // から開いたパネルも、同じ集合で一覧側の表示を固定する。
+  const editingIds = useWaitingEditingIds();
+  const onEditingChange = setWaitingEditing;
+  // 【item 69 subtask 2045】複数件あるときは1件目だけ既定で展開
+  // する（確認依頼カードの1枚への統合）。ユーザーが開閉を触った
+  // 後はその選択を保つ（触る前は先頭のカードが展開対象）。
+  // 変数名は WaitingList 側のものと分かる形にする（キューの展開
+  // 行は App が queueExpandedId で持ち NowNext へ渡す、段7-C-2）。
+  const [waitingExpandedId, setWaitingExpandedId] = useState<
+    number | null
+  >(null);
+  const [expandedTouched, setExpandedTouched] = useState(false);
   // 最新状態の索引は全掲載依頼から作る（概要の先頭1件だけでは、編
   // 集中に新着が先頭に来ただけで最新状態が null になり「終了してい
   // ます」と誤表示される）。表示の有無（復活・離脱の判定）は表示
@@ -9546,6 +9695,10 @@ function WaitingList({
 
   const idsKey = displayItems.map((i) => i.id).join(",");
   const listRef = useFlipList(idsKey);
+  // ユーザーが開閉を触る前は先頭のカードを展開対象にする。
+  const effectiveExpandedId = expandedTouched
+    ? waitingExpandedId
+    : (displayItems[0]?.id ?? null);
 
   if (displayItems.length === 0) {
     if (suppressEmptyMessage) return null;
@@ -9578,6 +9731,11 @@ function WaitingList({
           waitingUnread={isUnread(item)}
           rowLeaving={leavingIds.has(item.id)}
           rowEnter={enterIds.has(item.id)}
+          expandedOverride={effectiveExpandedId === item.id}
+          onExpandedChange={(next) => {
+            setExpandedTouched(true);
+            setWaitingExpandedId(next ? item.id : null);
+          }}
           waitingResponse={
             resolvedIds.has(item.id) && !displayById.has(item.id)
               ? undefined
@@ -10954,136 +11112,22 @@ export function QueueDetail({
   // alignHeader は呼び出し側の互換のため残す（余白は出し分けない）。
   alignHeader?: boolean;
 }) {
-  const queryClient = useQueryClient();
-  const toggle = useMutation({
-    mutationFn: async (v: { id: number; done: boolean }) =>
-      await api.updateSubtask(v),
-    onSuccess: (_data, v) => {
-      // 「記録せず完了」の成功処理はフック側で行う（2026-11-21、第3回
-      // 再審査 中3）：呼び出し個別の onSuccess は、幅をまたいで元の
-      // 詳細画面が外れると実行されない（TanStack Query はリスナーが
-      // 無くなった observer の個別 onSuccess を呼ばない）。フック側の
-      // onSuccess は mutation 自身に保存され、外れた後も実行される。
-      // 対象IDを照合してから閉じる（その間に別案件のパネルが開いて
-      // いたら閉じない）。通常のチェックボックス操作ではパネル・下書
-      // きが無ければ何もしない。
-      closeFailurePanelFor(v.id);
-      clearFailureDraft(v.id);
-      void queryClient.invalidateQueries({ queryKey: ["items"] });
-    },
-    onSettled: (_data, _error, v) => {
-      // 送信中の共有表示は成功・失敗のどちらでも下ろす。
-      clearFailureSkipPendingFor(v.id);
-    },
-  });
-  // 完了操作で失敗記録パネルを出しているサブタスクの id（一覧タブと
-  // 同じ完了フロー。2026-11-18）。対象は共用ストア
-  // （failurePanelStore）から自分の案件に属するものだけを導出する
-  // ため、別案件で開いたパネルの対象がここに残ることはない。
-  // 対象が現在も未完了で存在する場合だけを有効な対象とする
-  // （2026-11-21、第3回再審査 中3）：再取得で対象が完了・削除され
-  // ると、パネルは s.done の条件で消えるのに、ストアの open が残っ
-  // てドラッグ制限だけが残り続けた。パネルとドラッグ制限の両方で
-  // 同じ有効な対象を使う。
-  const failureOpen = useFailurePanelOpen();
-  const skipPendingIds = useFailureSkipPending();
-  const recordPendingIds = useFailureRecordPending();
-  const rawPendingDoneId =
-    failureOpen && failureOpen.itemId === item.id
-      ? failureOpen.subtaskId
-      : null;
-  const pendingDoneId =
-    rawPendingDoneId != null &&
-    item.subtasks.some((s) => s.id === rawPendingDoneId && !s.done)
-      ? rawPendingDoneId
-      : null;
-  // 対象が完了・削除されたら、ストアの開きっぱなしの対象も閉じる
-  // （2026-11-21、第3回再審査 中3）：再取得で対象が消えた後も open
-  // が残ると、対象を未完了へ戻したときに古い下書き付きのパネルが
-  // いきなり開いてしまう。
-  useEffect(() => {
-    if (rawPendingDoneId != null && pendingDoneId == null) {
-      closeFailurePanelFor(rawPendingDoneId);
-    }
-  }, [rawPendingDoneId, pendingDoneId]);
-  const completeWithRecord = useMutation({
-    mutationFn: async (v: { id: number } & FailureRecord) =>
-      await api.updateSubtask({
-        id: v.id,
-        done: true,
-        first_pass: v.first_pass,
-        failure_cause:
-          v.failure_cause === undefined
-            ? undefined
-            : (v.failure_cause as (typeof FAILURE_CAUSES)[number] | null),
-        recovery_method:
-          v.recovery_method === undefined
-            ? undefined
-            : (v.recovery_method as (typeof RECOVERY_METHODS)[number] | null),
-        failure_outcome:
-          v.failure_outcome === undefined
-            ? undefined
-            : (v.failure_outcome as (typeof FAILURE_OUTCOMES)[number] | null),
-        recovery_detail: v.recovery_detail,
-      }),
-    onSuccess: (_data, v) => {
-      // 閉じる対象はこの完了のサブタスクだけに照合する（2026-11-21、
-      // 再々審査の中指摘）：応答が遅れて返った間に別案件のパネルが
-      // 開いていたら、そちらは閉じない。
-      closeFailurePanelFor(v.id);
-      clearFailureDraft(v.id);
-      void queryClient.invalidateQueries({ queryKey: ["items"] });
-    },
-    onSettled: (_data, _error, v) => {
-      // 「記録して完了」の送信中の共有表示は成功・失敗のどちらでも
-      // 下ろす（第5回向け指摘3）。
-      clearFailureRecordPendingFor(v.id);
-    },
-  });
   // サブタスクはサマリ（5秒ポーリング）に同梱されているので、詳細を
   // 開いた瞬間に追加取得なしで表示でき、更新もポーリングで反映される。
   const fullItem = itemFromSummary(item);
-  // 並べ替え（guide45＋ドラッグ）：SubtaskList と同じ▲▼＋ドラッグ操作を
-  // キュー詳細でも使えるようにする。保存・並び計算・状態は
-  // useSubtaskReorder に集約（保存方式も同じ）。失敗記録パネル表示中は
-  // ドラッグを開始できない。
-  const {
-    orderedSubs,
-    displaySubs,
-    reorderPending,
-    reorderError: subReorderError,
-    dragHandleDisabled,
-    moveSub,
-    subMoveDisabled,
-    rowRef,
-    rowStyle,
-    handlePropsFor,
-  } = useSubtaskReorder({
-    itemId: item.id,
-    subs: fullItem.subtasks,
-    dragBlocked: pendingDoneId != null,
-  });
-  // 完了したサブタスクは、完了が DONE_COLLAPSE_THRESHOLD 件以上ある
-  // ときだけ既定で畳む（行自体を描かない）。未満のときは畳みトグル
-  // 自体を出さず、完了分も常に見える（2026-11-18 本人指示）。
-  const [showDone, setShowDone] = useState(false);
-  // 【subtask 2042、くろにゃんレイアウト処方】並べ替えモード。
-  // SubtaskList と同じく、「並べ替え」を押した間だけグリップと
-  // ▲▼を出す。
-  const [subReorderMode, setSubReorderMode] = useState(false);
-  const doneSubCount = orderedSubs.filter((s) => s.done).length;
-  const canCollapseDone = doneSubCount >= DONE_COLLAPSE_THRESHOLD;
-  const doneVisible = !canCollapseDone || showDone;
-  // ドラッグ中・保存待ちの間は displaySubs（開始時固定／プレビュー
-  // 順）で描く。
-  const visibleSubs = doneVisible
-    ? displaySubs
-    : displaySubs.filter((s) => !s.done);
   // 詳細の先頭に出す「次」（subtask 1844）：行側の「次」は行を
   // 畳んだ時の要約（次のサブタスク名優先）だが、詳細では次の一手
   // （next_step）そのものを優先し、無い時だけ次のサブタスク名へ
   // 落とす（行で見えていた情報を詳細で落とさないため）。
   const detailNextText = item.next_step ?? item.next_title ?? null;
+  // 【item 69 subtask 2045、ディベート統合案】手順末尾の「OKなら済」
+  // は、詳細内の応答カードのボタン直上へ回す（ItemCard と同じ
+  // splitWaitingProcedure の1回切り）。確認依頼が無い案件では
+  // 「次」に全文を出す（OK文を消さない）。
+  const { blocks: detailProcedureBlocks, okLine: detailOkLine } =
+    detailNextText != null
+      ? splitWaitingProcedure(detailNextText)
+      : { blocks: [], okLine: null };
   return (
     <div className="px-5 pb-3 pt-1">
       {/* 詳細ヘッダー（段7-A-4、仕様 §10.6）：順位・案件名・状態・
@@ -11114,6 +11158,7 @@ export function QueueDetail({
           text={detailNextText}
           linkify
           className="mt-1.5 text-sm leading-snug"
+          blocks={item.waiting_request ? detailProcedureBlocks : undefined}
         />
       )}
       {/* W2（subtask 1885）：「次」から分離した Muse の作業手順は、
@@ -11127,292 +11172,36 @@ export function QueueDetail({
       {item.waiting_request && (
         <ItemDetailJump itemId={item.id} count={1} />
       )}
-      {fullItem.subtasks.length > 0 && (
-        <>
-        {/* 進捗は上部の1か所だけ（確定事項10）：集計バーをここに
-            出し、サブタスク行ごとの進捗（SubtaskProgress）とは別に
-            数えない。 */}
-        <ItemDetailProgress done={doneSubCount} total={orderedSubs.length} />
-        {canCollapseDone && (
-          <button
-            type="button"
-            aria-expanded={showDone}
-            aria-label={`完了したサブタスク${doneSubCount}件を${showDone ? "隠す" : "表示する"}`}
-            onClick={() => setShowDone((v) => !v)}
-            className="mt-2 w-full rounded-lg border border-dashed border-[var(--border)] px-3 py-2 text-sm font-medium text-[var(--dim)]"
-          >
-            完了したサブタスク {doneSubCount}件を
-            {showDone ? "隠す" : "表示"}
-          </button>
-        )}
-        {/* 【subtask 2042、くろにゃんレイアウト処方】グリップと
-            ▲▼は「並べ替え」を押した時だけ（SubtaskList と同じ）。
-            未完了が1件だけならボタン自体を出さない。
-            【subtask 2042 差し戻し修正】モード中は未完了が1件
-            以下になっても「完了」を消さない。失敗記録パネル表示
-            中は出さない（SubtaskList と同じ排他）。 */}
-        {(orderedSubs.filter((x) => !x.done).length > 1 ||
-          subReorderMode) &&
-          pendingDoneId == null && (
-          <div className="mt-1.5 flex items-center justify-end">
-            <button
-              type="button"
-              aria-expanded={subReorderMode}
-              aria-label={
-                subReorderMode
-                  ? "サブタスクの並べ替えを終える"
-                  : "サブタスクの並べ替えを始める"
-              }
-              onClick={() => setSubReorderMode((v) => !v)}
-              className="inline-flex min-h-11 items-center rounded-md px-2 py-1.5 text-xs font-bold text-[var(--dim)]"
-            >
-              {subReorderMode ? "完了" : "並べ替え"}
-            </button>
-          </div>
-        )}
-        {subReorderMode && (
-          <p className="mt-1 text-[11px] text-[var(--dim)]">
-            ⠿を掴んでドラッグ、または行の▲▼で順番を入れ替え（「次」の表示と着手順もこの順番になります）。「完了」で通常の表示に戻ります
-          </p>
-        )}
-        {reorderPending && (
-          <p className="mt-1.5 text-xs text-[var(--dim)]" role="status">
-            並べ替えを保存中…
-          </p>
-        )}
-        {subReorderError && (
-          <p
-            className="mt-1.5 text-xs font-bold"
-            style={{ color: "var(--prio-high)" }}
-            role="alert"
-          >
-            {subReorderError}
-          </p>
-        )}
-        <ul className="mt-2 space-y-1.5">
-          {visibleSubs.map((s) => (
-            <Fragment key={s.id}>
-            <li
-              ref={rowRef(s.id)}
-              style={rowStyle(s.id)}
-              className="flex flex-wrap items-start gap-x-2 gap-y-0 text-sm"
-            >
-              {/* 【subtask 2042、くろにゃんレイアウト処方】SubtaskList
-                  と同じ組み替え：左は44px欄（通常はチェック、並べ
-                  替えモードの間だけグリップ）、残り全部を本文へ。 */}
-              <div className="flex w-11 shrink-0 items-start justify-center self-stretch">
-                {subReorderMode ? (
-                  subtaskHandleVisible({
-                    done: s.done,
-                    isEditing: false,
-                    dragDisabled: dragHandleDisabled,
-                  }) ? (
-                    <div
-                      role="button"
-                      aria-label={`サブタスク「${s.title}」を掴んで並べ替え`}
-                      title="掴んで並べ替え"
-                      {...handlePropsFor(s)}
-                      className={SUBTASK_HANDLE_CLASS}
-                    >
-                      ⠿
-                    </div>
-                  ) : (
-                    <span
-                      aria-hidden="true"
-                      className={SUBTASK_HANDLE_PLACEHOLDER_CLASS}
-                    />
-                  )
-                ) : (
-                  <label className="flex min-h-11 w-11 cursor-pointer items-center justify-center">
-                    <input
-                      type="checkbox"
-                      checked={s.done}
-                      aria-label={`サブタスク「${s.title}」を${s.done ? "未完了に" : "完了に"}する`}
-                      onChange={(e) => {
-                        if (
-                          e.target.checked &&
-                          !s.done &&
-                          (s.first_pass === false || s.first_pass == null)
-                        ) {
-                          openFailurePanel(item.id, s.id);
-                          return;
-                        }
-                        toggle.mutate({ id: s.id, done: e.target.checked });
-                      }}
-                      className="h-4 w-4 shrink-0"
-                      style={{ accentColor: "var(--done)" }}
-                    />
-                  </label>
-                )}
-              </div>
-              <div className="min-w-0 flex-1">
-                <span
-                  className="block leading-snug"
-                  style={
-                    s.done
-                      ? { color: "var(--dim)", textDecoration: "line-through" }
-                      : { color: "var(--text)" }
-                  }
-                >
-                  {s.title}
-                </span>
-                {/* 顔＋名前はタイトルの下に1行（折り返し禁止・末尾
-                    省略）。作業中と完了日時は同じ行の後ろに小さく。 */}
-                {(parsePeople(s.people).main != null ||
-                  isSubtaskWorking(s, now) ||
-                  doneAtLabel(s)) && (
-                  <div className="mt-0.5 flex min-w-0 items-center gap-1.5">
-                    {parsePeople(s.people).main != null && (
-                      <>
-                        <PersonAvatar
-                          name={parsePeople(s.people).main!}
-                          variant={isSubtaskWorking(s, now) ? "lime" : "idle"}
-                          size={22}
-                        />
-                        <span className="min-w-0 truncate text-[11px] font-bold text-[var(--dim)]">
-                          {canonicalPeopleLabel(s.people)}
-                        </span>
-                      </>
-                    )}
-                    {isSubtaskWorking(s, now) && (
-                      <span
-                        className="shrink-0 text-[11px] font-bold"
-                        style={{ color: "var(--working-ink)" }}
-                      >
-                        作業中
-                      </span>
-                    )}
-                    {(() => {
-                      const label = doneAtLabel(s);
-                      if (!label) return null;
-                      return (
-                        <span
-                          className="shrink-0 text-[11px] font-medium"
-                          style={{ color: "var(--dim)" }}
-                        >
-                          {label}
-                        </span>
-                      );
-                    })()}
-                  </div>
-                )}
-              </div>
-              {subReorderMode && !s.done && (
-                <span className="flex shrink-0 flex-col">
-                  <button
-                    type="button"
-                    aria-label={`サブタスク「${s.title}」を前へ移動`}
-                    disabled={subMoveDisabled(s.id, "up")}
-                    onClick={() => moveSub(s.id, "up")}
-                    className="flex min-h-11 min-w-11 items-center justify-center rounded px-2.5 text-[var(--dim)] disabled:opacity-40"
-                  >
-                    <ChevronUpIcon size={14} />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={`サブタスク「${s.title}」を後ろへ移動`}
-                    disabled={subMoveDisabled(s.id, "down")}
-                    onClick={() => moveSub(s.id, "down")}
-                    className="flex min-h-11 min-w-11 items-center justify-center rounded px-2.5 text-[var(--dim)] disabled:opacity-40"
-                  >
-                    <ChevronDownIcon size={14} />
-                  </button>
-                </span>
-              )}
-              <div className="min-w-0 basis-full">
-                <SubtaskProgress s={s} now={now} />
-              </div>
-            </li>
-            {pendingDoneId === s.id && !s.done && (
-              <li>
-                <FailureRecordPanel
-                  subtaskId={s.id}
-                  subtaskTitle={s.title}
-                  initialFirstPass={s.first_pass}
-                  initialCause={s.failure_cause}
-                  initialRecovery={s.recovery_method}
-                  initialOutcome={s.failure_outcome}
-                  initialRecoveryDetail={s.recovery_detail}
-                  pending={
-                    // 第4回再審査 中1（2026-11-21）：ローカルの mutation
-                    // の pending は variables.id で対象に結び付ける（同じ
-                    // 表示で案件を切り替えると別対象のパネルまで無効に
-                    // なっていた）。共用ストアはサブタスクIDごとの集合
-                    // なので has で照合する。
-                    (completeWithRecord.isPending &&
-                      completeWithRecord.variables?.id === s.id) ||
-                    (toggle.isPending && toggle.variables?.id === s.id) ||
-                    skipPendingIds.has(s.id) ||
-                    recordPendingIds.has(s.id)
-                  }
-                  onRecord={(rec) => {
-                    // 第5回向け指摘3：送信中（記録／記録なしのどちら
-                    // でも）は送信処理自体も止める。送信中の対象IDは
-                    // 共用ストアに立て、幅をまたいでも両表示で同じ
-                    // pending を読む。
-                    if (failureCompletionPendingFor(s.id)) return;
-                    setFailureRecordPending(s.id);
-                    completeWithRecord.mutate({ id: s.id, ...rec });
-                  }}
-                  onSkip={() => {
-                    // パネルを閉じる・下書きを消すのは、完了の通信が
-                    // 成功してからにする（2026-11-21、再々審査の中
-                    // 指摘）：以前は送信前に閉じて消していたため、失
-                    // 敗したら入力が失われていた。成功時は対象を照合
-                    // してから閉じる。成功処理はフック側の onSuccess
-                    // で行う（第3回再審査 中3）：呼び出し個別の onSuccess
-                    // は、幅をまたいで元の詳細画面が外れると実行され
-                    // ない。送信中の対象IDは共用ストアに立て、両表示で
-                    // 同じ pending を読む。
-                    // 第5回向け指摘3：記録側が送信中の対象へは、記録
-                    // なし側も送信しない（送信処理側のガード）。
-                    if (failureCompletionPendingFor(s.id)) return;
-                    setFailureSkipPending(s.id);
-                    toggle.mutate({ id: s.id, done: true });
-                  }}
-                  onCancel={() => closeFailurePanel()}
-                />
-              </li>
-            )}
-            </Fragment>
-          ))}
-        </ul>
-        {/* 下側のトグルは展開中だけ出す（畳んでいる時は上側の1個だけ。
-            2026-11-18 本人指示）。 */}
-        {canCollapseDone && showDone && (
-          <button
-            type="button"
-            aria-expanded={showDone}
-            aria-label={`完了したサブタスク${doneSubCount}件を${showDone ? "隠す" : "表示する"}`}
-            onClick={() => setShowDone((v) => !v)}
-            className="mt-2 w-full rounded-lg border border-dashed border-[var(--border)] px-3 py-2 text-sm font-medium text-[var(--dim)]"
-          >
-            完了したサブタスク {doneSubCount}件を
-            {showDone ? "隠す" : "表示"}
-          </button>
-        )}
-        </>
-      )}
+      {/* 【item 69 subtask 2045、ディベート統合案】サブタスク欄は
+          SubtaskList へ委譲する（一のの行のく、タップ展開の操作、
+          追加フォーム、完了の畳みを共通化）。サブタスク
+          0件のときも見出し＋追加フォームを出す。 */}
+      <SubtaskList item={fullItem} now={now} />
       <ItemFiles item={item} now={now} />
       {/* 結果報告（INBOX ステージ5、確定事項10）：並びは「サブタスク
           → 成果物 → 報告」にし、報告はその案件分のみ（横断は
-          ステージ6の報告タブ）。従来はサブタスクの前に出ていたが、
-          ここへ移す。 */}
-      {item.has_report && (
-        <div className="mt-2.5 border-t border-dashed border-[var(--border)] pt-2">
-          <p className="text-xs font-bold text-[var(--dim)]">結果報告</p>
-          <p className="mt-1 whitespace-pre-wrap text-sm leading-relaxed text-[var(--text)]">
-            <LazyReportText item={item} />
-          </p>
-        </div>
-      )}
+          ステージ6の報告タブ）。【item 69 subtask 2045】ステータス
+          連動の WaitingReportFold にする（完了＝開く、それ以外＝
+          閉じて1行目だけ）。 */}
+      {item.has_report && <WaitingReportFold item={item} />}
       {/* 確認依頼セクション（INBOX ステージ5）：ジャンプの行き先。
-          回答は「確認」タブで行うため、ここは表示専用。 */}
+          【item 69 subtask 2045】表示専用セクションを廃し、確認タブ
+          と同じ応答カード（WaitingResponseActions）を共用する。
+          構造化質問・済／やり直し・猶予バーは同じ部品で動き、編集
+          中ピンは共用ストア（waitingEditingStore）で一覧側と協調
+          する。 */}
       {item.waiting_request && (
-        <ItemDetailWaitingSection
-          itemId={item.id}
-          request={item.waiting_request}
-        />
+        <div
+          id={itemDetailWaitingAnchorId(item.id)}
+          style={{ scrollMarginTop: 150 }}
+        >
+          <WaitingResponseActions
+            item={item}
+            latestItem={item}
+            onEditingChange={setWaitingEditing}
+            okLine={detailOkLine}
+          />
+        </div>
       )}
       <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1.5">
         <CopyButton
@@ -13355,7 +13144,7 @@ function NowNext({
           {wideDetail && (
             <section
               aria-label="選択中の案件の詳細"
-              className="rounded-[var(--radius-md)] border border-transparent bg-[var(--surface)] shadow-[var(--sheet-shadow)] lg:max-h-[calc(100vh-1.5rem)] lg:overflow-y-auto"
+              className="rounded-[var(--radius-md)] border border-transparent bg-[var(--surface)] pb-[calc(52px+max(12px,env(safe-area-inset-bottom,0px)))] shadow-[var(--sheet-shadow)] lg:max-h-[calc(100vh-1.5rem)] lg:overflow-y-auto"
             >
               {selectedItem ? (
                 <>
@@ -18950,7 +18739,15 @@ function reportIsUnread(item: SummaryItem, lastSeenMs: number): boolean {
    そのまま描く。本文が落ちている（既読の）報告は、コンポーネントが
    表示されたタイミングで getItemReports から1件分だけ取得する
    （「出してから読み込み」）。案件詳細の展開表示でも使う。 */
-function LazyReportText({ item }: { item: SummaryItem }) {
+function LazyReportText({
+  item,
+  firstLineOnly,
+}: {
+  item: SummaryItem;
+  /** 閉じた折りたたみで冒頭1行だけ見せるときに使う（統合案：
+      結果報告は「閉でも冒頭1行は見せる」）。 */
+  firstLineOnly?: boolean;
+}) {
   const needsFetch = item.has_report && item.report == null;
   const q = useQuery({
     queryKey: ["report-body", item.id],
@@ -18962,7 +18759,11 @@ function LazyReportText({ item }: { item: SummaryItem }) {
     enabled: needsFetch,
   });
   const text = item.report ?? q.data ?? null;
-  if (text != null) return <LinkifiedText text={text} />;
+  // 冒頭1行だけのときは、2行目以降を DOM にも出さない（line-clamp
+  // だけだと静的描画や読み上げで全文が見えてしまうため）。
+  const displayText =
+    firstLineOnly && text != null ? (text.split(/\r?\n/)[0] ?? "") : text;
+  if (displayText != null) return <LinkifiedText text={displayText} />;
   // 取得が失敗した（見切り時間切れ含む）か、取得できたのに本文が
   // 無かった場合は「読み込み中…」のままにせず、失敗として打ち切り
   // 再試行ボタンを出す（2026-11-19、永遠に読み込み中になる対策）。
