@@ -538,13 +538,17 @@ describe("処方④：色と余白", () => {
 });
 
 describe("守ること：触らない範囲", () => {
-  test("W4 の回答バー（済み／やり直し）の寸法・比率は変わらない", () => {
+  test("一覧の回答ボタン（済み／やり直し）の寸法・比率は変わらない", () => {
+    // 【item 69 subtask 1882、W4】詳細側の回答バーは固定バー
+    // （52px・角丸12px・文字16px・幅 やり直し4：済み6）へ変わった
+    // ため、この固定は一覧カードのインラインの並びだけを守る。
+    // 44px・均等幅・丸ピル・15px の文字列が残っていること。
     expect(appSource).toContain("vis-confirm-area");
     expect(appSource).toContain(
-      'className="vis-redo-btn min-h-[44px] flex-1 rounded-full px-3 text-[15px] font-extrabold disabled:opacity-50"',
+      '"vis-redo-btn min-h-[44px] flex-1 rounded-full px-3 text-[15px] font-extrabold disabled:opacity-50"',
     );
     expect(appSource).toContain(
-      'className="vis-done-btn min-h-[44px] flex-1 rounded-full px-3 text-[15px] font-extrabold disabled:opacity-50"',
+      '"vis-done-btn min-h-[44px] flex-1 rounded-full px-3 text-[15px] font-extrabold disabled:opacity-50"',
     );
   });
 

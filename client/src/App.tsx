@@ -251,7 +251,7 @@ import {
 // クライアント側のこの定数とサーバー側の CLIENT_BUILD_ID を必ず同じ
 // 値に更新すること。片方だけ変えると、開いている旧版が「新しい版が
 // 公開されています」と誤検知／未検知になる。
-const CLIENT_BUILD_ID = "20261203-w3-subtask-display-1881";
+const CLIENT_BUILD_ID = "20261203-w4-answer-bar-1882";
 
 export type Item = ApiResponse<typeof api, "listItems">["items"][number];
 // 保存されるステータスは 対応待ち／結果待ち／完了 の3つだけ。
@@ -6003,6 +6003,16 @@ type WaitingResponseProps = {
   // 完了表示の「閉じる」に使う。詳細側は戻る導線があるため
   // 渡さない）。
   onCollapse?: () => void;
+  // 【item 69 subtask 1882、W4：回答バーの固定化】詳細側だけが
+  // 渡す。true のとき、質問なし依頼の済／やり直しボタン行を
+  // カード内の並びから外し、下部タブ（章レール）のすぐ上に固定
+  // した回答バー（52px・角丸12px・間隔12px・文字16px・幅
+  // やり直し4：済み6）として出し、タップで開くコメント欄は
+  // 下から出る小さいシート（ActionSheet）にする。一覧カードは
+  // 渡さないため従来のインラインの並び（44px・均等幅・丸ピル）
+  // のまま。構造化質問つき依頼では固定バーは出さない（質問
+  // フォームが回答の主役のため）。
+  answerBarFixed?: boolean;
 };
 
 /* 対応待ちタブ専用：本人の「済み」「やり直し」応答ボタン。
@@ -6756,6 +6766,7 @@ function WaitingResponseActions({
   expanded = true,
   onExpand,
   onCollapse,
+  answerBarFixed = false,
 }: WaitingResponseProps & { item: SummaryItem }) {
   // 【item 69 subtask 2045 fix4、くろにゃん再レビュー指摘(d)後半】
   // この部品の item は、呼び出し側が渡す表示版（編集中ピンで凍結
@@ -6940,6 +6951,47 @@ function WaitingResponseActions({
   const [draftStorageFailed, setDraftStorageFailed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const panelOpen = confirmingDone || redoOpen;
+  // 【item 69 subtask 1882、W4】固定回答バーの表示条件。
+  // 「方式」と「可視」を分けて持つ（sub 2217、あいすたん
+  // レビュー指摘1の修正。旧形は showFixedBar 1つに畳んで
+  // おり、カードが画面外に出た瞬間にインライン行が挿入
+  // されて高さが変わりガタつくうえ、入力中の ActionSheet
+  // がアンマウントされて消えた）。
+  // 方式（useFixedBar）：詳細側・質問なしのときだけ固定バー
+  // 方式を使う。画面外に出てもインラインへは戻さない。
+  // 可視（answerDetailVisible）：詳細コンテナが画面内に
+  // 見えている間だけバーを出す。見えていない間はバーだけ
+  // 非表示にする（描かない）。
+  // 既知の仕様上の限界（sub 2217 で整理・許容）：詳細は
+  // 複数同時に展開できるため、広い画面で2件の詳細が同時に
+  // 画面内にあると、両方の固定バーが同じ位置に出て重なる。
+  // 1つだけ出すには詳細同士の調整（共有ストア）が要る大が
+  // かりな変更になるため、今回は許容する。狭い画面では詳細
+  // が縦に長く、2件のバーが同時に見えることはまず無い。
+  // くろにゃんレビュー／W5 実機検品への申し送りとする。
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const [answerDetailVisible, setAnswerDetailVisible] = useState(true);
+  useEffect(() => {
+    if (!answerBarFixed || hasQuestions) return;
+    // 監視対象は確認カード単体ではなく詳細コンテナ全体
+    // （sub 2217、レビュー指摘2の修正）。カードの下には
+    // 「編集」ボタン行や末尾スペーサーがあるため、カード
+    // だけを見ていると詳細の後半までスクロールしたときに
+    // バーが消えてしまう。詳細のどこかが見えている間は
+    // バーを残す。
+    const detail = rootRef.current?.closest("[data-queue-detail]");
+    if (!detail || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      ([entry]) => setAnswerDetailVisible(entry?.isIntersecting ?? true),
+      { threshold: 0 },
+    );
+    observer.observe(detail);
+    return () => observer.disconnect();
+  }, [answerBarFixed, hasQuestions]);
+  // 固定バー方式を使うか（可視とは分離）。
+  const useFixedBar = answerBarFixed && !hasQuestions;
+  // 固定バーを今表示するか（方式×可視）。
+  const showFixedBar = useFixedBar && answerDetailVisible;
   // 済みコメントの入力ハンドラ（【fix7】確認パネルの欄とカー
   // ド内「コメントを添える」の欄で共用）：state（doneComment）
   // と下書き保存を必ず共有し、どちらで書いても同じ文面になる。
@@ -7192,10 +7244,21 @@ function WaitingResponseActions({
     requestWaitingSwitchToLatest(item.id, ownerId);
   };
 
+  // 【item 69 subtask 2217、W4レビュー指摘の修正】祝
+  // 福アニメーション中（celebrating）は閉じ操作を弾く。
+  // 確定ボタンと「キャンセル」は celebrating 中に無効化
+  // 済みだが、ActionSheet の onClose（背景タップ・×・
+  // 下スワイプ）と Escape は直接 closePanel を呼ぶため、
+  // ここで弾かないと再生中の祝福が途中で切れる。閉じは
+  // 祝福タイマー（confirmDone 側）が行う。タイマーが握る
+  // closePanel は celebrating が false の時点のクロージャ
+  // のため、ガードに引っかからず閉じられる。
+  const [celebrating, setCelebrating] = useState(false);
   const closePanel = useCallback(() => {
+    if (celebrating) return;
     setOpened(null);
     setEditing(item.id, false);
-  }, [item.id, setEditing]);
+  }, [item.id, setEditing, celebrating]);
 
   // パネル状態の最新値を effect から読むための ref（フォーム
   // 側の panelOpenRef と同じ理由：クリーンアップや購読が作
@@ -7319,7 +7382,8 @@ function WaitingResponseActions({
      入力保持になる。動きを減らす設定では祝福を省いて即時に
      閉じる。 */
   const reducedMotion = usePrefersReducedMotion();
-  const [celebrating, setCelebrating] = useState(false);
+  // 祝福アニメーションのタイマー（宣言は closePanel より前の
+  // celebrating の側へ移した。sub 2217）。
   const celebrateTimer = useRef<number | null>(null);
   useEffect(
     () => () => {
@@ -7692,11 +7756,241 @@ function WaitingResponseActions({
       )}
     </>
   );
+  // 【item 69 subtask 1882、W4】確認パネル（済／やり直し）の
+  // 中身。置き場で包み方が変わる：一覧・インライン時は従来の
+  // CollapsibleRegion、詳細の固定バー時は下から出る小さい
+  // シート（ActionSheet）。中身（お知らせ・完了する確認の表示・
+  // コメント欄＋確定ボタン）は両方で同じにする。コメントは済み
+  // が任意・やり直しが必須のまま（2026-11-18 の本人決定と
+  // 2045 統合案の扱いを維持。W4 の「コメント任意」はシートの
+  // 欄が任意入力であること＝済み側の扱いで、やり直しの必須を
+  // 緩めるものではない）。
+  const panelBody = (
+    <>
+    {notices}
+    {confirmingDone && (
+      <>
+        {/* 確定前に実際の対象を表示する（item 139 subtask
+            1330、Codex先生の再々々レビュー指摘・高1）：この
+            「済み」で完了する確認のタイトルを、パネルを開い
+            た時点の表示そのままに出す。照合値もこの表示から
+            作っているため、ここに出ている範囲と応答範囲は一
+            致する。 */}
+        {opened && (
+          <p className="mb-2 text-sm text-[var(--text)]">
+            <span className="font-bold">完了する確認：</span>
+            {opened.scopeTitles.length > 0
+              ? opened.scopeTitles.join("、")
+              : "なし（依頼だけが解決されます）"}
+          </p>
+        )}
+        <p className="mb-2 text-sm text-[var(--text)]">
+          {item.status === "対応待ち"
+            ? "この対応を「済み」にしますか？（確認系のサブタスクが完了になり、キュー内に戻ります）"
+            : "この対応を「済み」にしますか？（確認系のサブタスクが完了になります）"}
+        </p>
+        {/* 済みコメント（INBOX ステージ3、subtask 1632 の本体）：
+            任意入力で、空のままでも済みにできる。グローが出た／
+            出なかった等の結果を済みと一緒に残すための欄。
+            入力は下書きとして端末に保存される（subtask 1818）：
+            パネルを閉じても・再描画されても、次に開いたときに
+            復元される。消えるのは確定送信が保存できたときだけ。 */}
+        <label
+          className="mb-1 block text-sm font-bold text-[var(--text)]"
+          htmlFor={`done-comment-${item.id}-${instanceSuffix}`}
+        >
+          コメント（任意）
+        </label>
+        <textarea
+          id={`done-comment-${item.id}-${instanceSuffix}`}
+          value={doneComment}
+          onChange={(e) => handleDoneCommentChange(e.target.value)}
+          rows={3}
+          placeholder="例：グローは出ませんでした"
+          className="vis-input w-full rounded-xl border px-3 py-2 text-base"
+        />
+        <div className="mt-2 flex gap-2">
+          {/* 確定ボタンは主ボタンと同じ vis-done-btn に揃える
+              （item 139 subtask 1780）。完了の意味色（--done、
+              暖灰）を背景に使うと、押せるのにグレーアウトして
+              押せないように見えた。高さも段5-2で主ボタンと
+              同じ 50px に統一した。 */}
+          <button
+            type="button"
+            aria-label={`「${item.title}」を済みとして確定する`}
+            disabled={!confirmingDone || submitDisabled || celebrating}
+            onClick={confirmDone}
+            className="vis-done-btn relative min-h-[50px] flex-1 overflow-hidden rounded-full px-3 text-base font-extrabold disabled:opacity-50"
+          >
+            {celebrating ? (
+              <>
+                {/* 祝福（段7-C-1、7C-1）：円形フィルが広がり、
+                    チェックが描画される。再生後にパネルが
+                    閉じる（confirmDone 側のタイマー）。 */}
+                <span
+                  aria-hidden="true"
+                  className="vis-done-fill absolute inset-0"
+                  style={{ background: "var(--text)" }}
+                />
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 24 24"
+                  className="relative mx-auto block h-6 w-6"
+                  fill="none"
+                >
+                  <path
+                    className="vis-done-check-path"
+                    pathLength={1}
+                    d="M4 12.5l5 5L20 6.5"
+                    stroke="var(--surface)"
+                    strokeWidth={2.6}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              </>
+            ) : (
+              "済みにする"
+            )}
+          </button>
+          <button
+            type="button"
+            aria-label="済みの確認をやめる"
+            disabled={celebrating}
+            onClick={closePanel}
+            className="min-h-11 flex-1 rounded-full border border-[var(--border)] px-3 text-base font-bold text-[var(--dim)] disabled:opacity-50"
+          >
+            キャンセル
+          </button>
+        </div>
+      </>
+    )}
+    {redoOpen && (
+      <>
+        {otherDrafts.length > 0 && (
+          <details className="mb-2 text-sm">
+            <summary>別の依頼・旧版の下書き</summary>
+            {otherDrafts.map((other) => (
+              <div key={other.key} className="mt-2 rounded-lg border border-[var(--border)] p-2">
+                <p className="whitespace-pre-wrap break-words">{other.comment}</p>
+                <CopyButton
+                  text={() => other.comment}
+                  label="下書きをコピー"
+                  ariaLabel={other.legacy ? "旧版の下書きをコピー" : "別の依頼の下書きをコピー"}
+                />
+              </div>
+            ))}
+          </details>
+        )}
+        <label
+          className="mb-1 block text-sm font-bold text-[var(--text)]"
+          htmlFor={`redo-comment-${item.id}-${instanceSuffix}`}
+        >
+          やり直しの内容（何をどう直してほしいか）
+        </label>
+        <textarea
+          id={`redo-comment-${item.id}-${instanceSuffix}`}
+          value={comment}
+          onChange={(e) => {
+            if (!openedRequestId || !redoOpen) return;
+            const text = e.target.value;
+            if (text === "") {
+              setDraft(null);
+              if (draft) setDraftStorageFailed(!clearRedoDraft(item.id, openedRequestId, draft.revision));
+              return;
+            }
+            const next = { comment: text, revision: newOperationId() };
+            setDraft(next);
+            setDraftStorageFailed(!saveRedoDraft(item.id, openedRequestId, next));
+          }}
+          rows={3}
+          placeholder="例：吹き出しがまだ右端で潰れます"
+          className="vis-input w-full rounded-xl border px-3 py-2 text-base"
+        />
+        <div className="mt-2 flex gap-2">
+          <button
+            type="button"
+            aria-label={`「${item.title}」のやり直しコメントを送信する`}
+            disabled={!redoOpen || submitDisabled || comment.trim() === ""}
+            onClick={() => savePendingResponse("redo")}
+            className="vis-done-btn min-h-[50px] flex-1 rounded-full px-3 text-base font-extrabold disabled:opacity-50"
+          >
+            送信
+          </button>
+          <button
+            type="button"
+            aria-label="やり直し入力をやめる"
+            onClick={() => {
+              if (!redoOpen) return;
+              if (draft && openedRequestId) {
+                clearRedoDraft(item.id, openedRequestId, draft.revision);
+              }
+              setDraft(null);
+              closePanel();
+            }}
+            className="min-h-11 flex-1 rounded-full border border-[var(--border)] px-3 text-base font-bold text-[var(--dim)] disabled:opacity-50"
+          >
+            キャンセル
+          </button>
+        </div>
+      </>
+    )}
+    </>
+  );
   // 【subtask 2028、くろにゃん処方④】この上の線が、対応待ち詳細
   // で残す唯一の仕切り線（ボタンの上の1本）。細かい仕切り線は
   // 他に無い。まとまりの間は20px（mt-5）。
+  // 【item 69 subtask 1882、W4】済／やり直しの主ボタン2本。寸法
+  // は置き場で変わる：一覧・インライン時は従来どおり 44px・均
+  // 等幅・丸ピル・15px。詳細の固定バー時は仕様どおり 52px・
+  // 角丸12px・文字16px・幅 やり直し4：済み6。挙動（無効条件・
+  // 開くパネル・aria-label）は両方で同じ。並びは JSX の順＝画面
+  // の順（左＝やり直し、右＝済み）で Tab 順を表示順に合わせる
+  // （subtask 1663、レビュー指摘9）。
+  const answerButtons = (
+    <>
+      {/* 【item 69 subtask 2045 fix8】カード側で差し替えを検知して
+          いる間は主ボタンを無効化する。検知を素通りして最新版の
+          パネルを開き直すと、request_id が変わった場合はカードで
+          書いたコメントが無言で消え、版だけ変わった場合は旧版を
+          見て書いたコメントが新版への承認として警告なしで送れて
+          しまう。告知と切り替えボタンで切り替えを促し、パネル側
+          の requestChanged と同じく「この画面からは送信できない」
+          で止める（openPanel 内の表示＝最新チェックも従来どおり
+          最後の砦として残る）。 */}
+      <button
+        type="button"
+        aria-label={`「${item.title}」のやり直しを依頼する`}
+        disabled={buttonsDisabled || cardRequestChanged}
+        onClick={() => openPanel("redo")}
+        className={
+          useFixedBar
+            ? "vis-redo-btn h-[52px] flex-[4] rounded-xl px-3 text-base font-extrabold disabled:opacity-50"
+            : "vis-redo-btn min-h-[44px] flex-1 rounded-full px-3 text-[15px] font-extrabold disabled:opacity-50"
+        }
+      >
+        ↩ やり直し
+      </button>
+      <button
+        type="button"
+        aria-label={`「${item.title}」を済みにする`}
+        disabled={buttonsDisabled || cardRequestChanged}
+        onClick={() => openPanel("done")}
+        className={
+          useFixedBar
+            ? "vis-done-btn h-[52px] flex-[6] rounded-xl px-3 text-base font-extrabold disabled:opacity-50"
+            : "vis-done-btn min-h-[44px] flex-1 rounded-full px-3 text-[15px] font-extrabold disabled:opacity-50"
+        }
+      >
+        ✓ 済み
+      </button>
+    </>
+  );
   return (
-    <div className="mt-5 border-t border-[var(--border)] pt-3">
+    <div
+      ref={rootRef}
+      className="mt-5 border-t border-[var(--border)] pt-3"
+    >
       {!panelOpen && notices}
       {hasQuestions ? (
         /* 構造化質問はカード内に直置き（item 69 subtask 2045、
@@ -7751,40 +8045,47 @@ function WaitingResponseActions({
               vis-done-btn／vis-redo-btn に統一する。
               【subtask 2007】明るい面のカード（.vis-waiting-card）内
               では確認エリアの面は無効化され、ボタンはカードの面に
-              直接並ぶ（箱の中の箱にしない）。 */}
-          <div className="vis-confirm-area">
-            <div className="flex gap-2">
-              {/* 【item 69 subtask 2045 fix8】カード側で差し替
-                  えを検知している間は主ボタンを無効化する。検
-                  知を素通りして最新版のパネルを開き直すと、
-                  request_id が変わった場合はカードで書いたコ
-                  メントが無言で消え、版だけ変わった場合は旧版
-                  を見て書いたコメントが新版への承認として警告
-                  なしで送れてしまう。告知と切り替えボタンで切
-                  り替えを促し、パネル側の requestChanged と同
-                  じく「この画面からは送信できない」で止める
-                  （openPanel 内の表示＝最新チェックも従来どお
-                  り最後の砦として残る）。 */}
-              <button
-                type="button"
-                aria-label={`「${item.title}」のやり直しを依頼する`}
-                disabled={buttonsDisabled || cardRequestChanged}
-                onClick={() => openPanel("redo")}
-                className="vis-redo-btn min-h-[44px] flex-1 rounded-full px-3 text-[15px] font-extrabold disabled:opacity-50"
+              直接並ぶ（箱の中の箱にしない）。
+              【item 69 subtask 1882、W4】詳細側ではこの行を下部タブ
+              （章レール）のすぐ上に固定した回答バーにする。バーは
+              画面下端に fixed で置き、章レール（52px＋セーフエリア）
+              の上に12pxの間隔を空ける。ボタンはカードの橙グラデー
+              ションと同じ地の浮いた面に並べ、vis-done-btn／
+              vis-redo-btn の見た目（済み＝主色の塗り、やり直し＝
+              枠線）をそのまま保つ。バーが画面に残るのは詳細が
+              見えている間だけ（showFixedBar＝方式×可視）。見え
+              ていない間はバーだけ出さず、インライン行へは戻さ
+              ない（sub 2217、レビュー指摘1の修正。戻すと行の
+              挿入・消滅で高さが変わりガタつく）。 */}
+          {useFixedBar ? (
+            // 固定バー方式のときは、詳細が画面外に出てもインライン
+            // へ戻さない。見えていない間はバーだけ描かない。
+            showFixedBar && (
+              <div
+                className="vis-answerbar pointer-events-none fixed inset-x-0 z-40"
+                style={{
+                  bottom:
+                    "calc(52px + max(12px, env(safe-area-inset-bottom, 0px)) + 12px)",
+                }}
               >
-                ↩ やり直し
-              </button>
-              <button
-                type="button"
-                aria-label={`「${item.title}」を済みにする`}
-                disabled={buttonsDisabled || cardRequestChanged}
-                onClick={() => openPanel("done")}
-                className="vis-done-btn min-h-[44px] flex-1 rounded-full px-3 text-[15px] font-extrabold disabled:opacity-50"
-              >
-                ✓ 済み
-              </button>
+                <div className="pointer-events-auto mx-auto max-w-3xl px-4">
+                  <div
+                    className="flex gap-3 rounded-xl p-2"
+                    style={{
+                      background: "var(--waiting-grad)",
+                      boxShadow: "var(--sheet-shadow)",
+                    }}
+                  >
+                    {answerButtons}
+                  </div>
+                </div>
+              </div>
+            )
+          ) : (
+            <div className="vis-confirm-area">
+              <div className="flex gap-2">{answerButtons}</div>
             </div>
-          </div>
+          )}
           {/* 【fix7、ディベート統合案の質問なし仕様】「コメント
               を添える」を、済／やり直しの主ボタンより控えめな
               独立した導線として確認エリアの下に置く。押した時
@@ -7825,178 +8126,45 @@ function WaitingResponseActions({
           </CollapsibleRegion>
         </>
       )}
-      <CollapsibleRegion open={panelOpen} speed="fast">
-        <div className="pt-3">
-          {notices}
-          {confirmingDone && (
-            <>
-              {/* 確定前に実際の対象を表示する（item 139 subtask
-                  1330、Codex先生の再々々レビュー指摘・高1）：この
-                  「済み」で完了する確認のタイトルを、パネルを開い
-                  た時点の表示そのままに出す。照合値もこの表示から
-                  作っているため、ここに出ている範囲と応答範囲は一
-                  致する。 */}
-              {opened && (
-                <p className="mb-2 text-sm text-[var(--text)]">
-                  <span className="font-bold">完了する確認：</span>
-                  {opened.scopeTitles.length > 0
-                    ? opened.scopeTitles.join("、")
-                    : "なし（依頼だけが解決されます）"}
-                </p>
-              )}
-              <p className="mb-2 text-sm text-[var(--text)]">
-                {item.status === "対応待ち"
-                  ? "この対応を「済み」にしますか？（確認系のサブタスクが完了になり、キュー内に戻ります）"
-                  : "この対応を「済み」にしますか？（確認系のサブタスクが完了になります）"}
-              </p>
-              {/* 済みコメント（INBOX ステージ3、subtask 1632 の本体）：
-                  任意入力で、空のままでも済みにできる。グローが出た／
-                  出なかった等の結果を済みと一緒に残すための欄。
-                  入力は下書きとして端末に保存される（subtask 1818）：
-                  パネルを閉じても・再描画されても、次に開いたときに
-                  復元される。消えるのは確定送信が保存できたときだけ。 */}
-              <label
-                className="mb-1 block text-sm font-bold text-[var(--text)]"
-                htmlFor={`done-comment-${item.id}-${instanceSuffix}`}
-              >
-                コメント（任意）
-              </label>
-              <textarea
-                id={`done-comment-${item.id}-${instanceSuffix}`}
-                value={doneComment}
-                onChange={(e) => handleDoneCommentChange(e.target.value)}
-                rows={3}
-                placeholder="例：グローは出ませんでした"
-                className="vis-input w-full rounded-xl border px-3 py-2 text-base"
-              />
-              <div className="mt-2 flex gap-2">
-                {/* 確定ボタンは主ボタンと同じ vis-done-btn に揃える
-                    （item 139 subtask 1780）。完了の意味色（--done、
-                    暖灰）を背景に使うと、押せるのにグレーアウトして
-                    押せないように見えた。高さも段5-2で主ボタンと
-                    同じ 50px に統一した。 */}
-                <button
-                  type="button"
-                  aria-label={`「${item.title}」を済みとして確定する`}
-                  disabled={!confirmingDone || submitDisabled || celebrating}
-                  onClick={confirmDone}
-                  className="vis-done-btn relative min-h-[50px] flex-1 overflow-hidden rounded-full px-3 text-base font-extrabold disabled:opacity-50"
-                >
-                  {celebrating ? (
-                    <>
-                      {/* 祝福（段7-C-1、7C-1）：円形フィルが広がり、
-                          チェックが描画される。再生後にパネルが
-                          閉じる（confirmDone 側のタイマー）。 */}
-                      <span
-                        aria-hidden="true"
-                        className="vis-done-fill absolute inset-0"
-                        style={{ background: "var(--text)" }}
-                      />
-                      <svg
-                        aria-hidden="true"
-                        viewBox="0 0 24 24"
-                        className="relative mx-auto block h-6 w-6"
-                        fill="none"
-                      >
-                        <path
-                          className="vis-done-check-path"
-                          pathLength={1}
-                          d="M4 12.5l5 5L20 6.5"
-                          stroke="var(--surface)"
-                          strokeWidth={2.6}
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        />
-                      </svg>
-                    </>
-                  ) : (
-                    "済みにする"
-                  )}
-                </button>
-                <button
-                  type="button"
-                  aria-label="済みの確認をやめる"
-                  disabled={celebrating}
-                  onClick={closePanel}
-                  className="min-h-11 flex-1 rounded-full border border-[var(--border)] px-3 text-base font-bold text-[var(--dim)] disabled:opacity-50"
-                >
-                  キャンセル
-                </button>
-              </div>
-            </>
-          )}
-          {redoOpen && (
-            <>
-              {otherDrafts.length > 0 && (
-                <details className="mb-2 text-sm">
-                  <summary>別の依頼・旧版の下書き</summary>
-                  {otherDrafts.map((other) => (
-                    <div key={other.key} className="mt-2 rounded-lg border border-[var(--border)] p-2">
-                      <p className="whitespace-pre-wrap break-words">{other.comment}</p>
-                      <CopyButton
-                        text={() => other.comment}
-                        label="下書きをコピー"
-                        ariaLabel={other.legacy ? "旧版の下書きをコピー" : "別の依頼の下書きをコピー"}
-                      />
-                    </div>
-                  ))}
-                </details>
-              )}
-              <label
-                className="mb-1 block text-sm font-bold text-[var(--text)]"
-                htmlFor={`redo-comment-${item.id}-${instanceSuffix}`}
-              >
-                やり直しの内容（何をどう直してほしいか）
-              </label>
-              <textarea
-                id={`redo-comment-${item.id}-${instanceSuffix}`}
-                value={comment}
-                onChange={(e) => {
-                  if (!openedRequestId || !redoOpen) return;
-                  const text = e.target.value;
-                  if (text === "") {
-                    setDraft(null);
-                    if (draft) setDraftStorageFailed(!clearRedoDraft(item.id, openedRequestId, draft.revision));
-                    return;
-                  }
-                  const next = { comment: text, revision: newOperationId() };
-                  setDraft(next);
-                  setDraftStorageFailed(!saveRedoDraft(item.id, openedRequestId, next));
-                }}
-                rows={3}
-                placeholder="例：吹き出しがまだ右端で潰れます"
-                className="vis-input w-full rounded-xl border px-3 py-2 text-base"
-              />
-              <div className="mt-2 flex gap-2">
-                <button
-                  type="button"
-                  aria-label={`「${item.title}」のやり直しコメントを送信する`}
-                  disabled={!redoOpen || submitDisabled || comment.trim() === ""}
-                  onClick={() => savePendingResponse("redo")}
-                  className="vis-done-btn min-h-[50px] flex-1 rounded-full px-3 text-base font-extrabold disabled:opacity-50"
-                >
-                  送信
-                </button>
-                <button
-                  type="button"
-                  aria-label="やり直し入力をやめる"
-                  onClick={() => {
-                    if (!redoOpen) return;
-                    if (draft && openedRequestId) {
-                      clearRedoDraft(item.id, openedRequestId, draft.revision);
-                    }
-                    setDraft(null);
-                    closePanel();
-                  }}
-                  className="min-h-11 flex-1 rounded-full border border-[var(--border)] px-3 text-base font-bold text-[var(--dim)] disabled:opacity-50"
-                >
-                  キャンセル
-                </button>
-              </div>
-            </>
-          )}
-        </div>
-      </CollapsibleRegion>
+      {useFixedBar ? (
+        /* 【item 69 subtask 1882、W4】固定バーのタップでは、
+           コメント欄をカード内のインライン展開ではなく下から
+           出る小さいシートで受ける（約3行のコメント欄＋確定
+           ボタン）。シートの閉じ方（×・下スワイプ・外側タップ・
+           Escape）は ActionSheet の共通仕様。
+           【sub 2217、レビュー指摘1の修正】分岐は可視
+           （showFixedBar）ではなく方式（useFixedBar）で行う。
+           シートが開いている間（panelOpen）は詳細が画面外に
+           出ても ActionSheet をアンマウントしない（入力中の
+           シートが消えて CollapsibleRegion へ移る事故を防ぐ）。
+           ActionSheet 自体が open で開閉を担うため、方式が
+           固定の間はこの分岐は変わらない。 */
+        <ActionSheet
+          open={panelOpen}
+          onClose={closePanel}
+          ariaLabel={`「${item.title}」の回答`}
+          header={
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-[15px] font-bold leading-snug text-[var(--text)]">
+                {opened?.kind === "done"
+                  ? "済みにする"
+                  : opened?.kind === "redo"
+                    ? "やり直しを依頼する"
+                    : "回答する"}
+              </span>
+              <span className="block truncate text-xs text-[var(--dim)]">
+                {item.title}
+              </span>
+            </span>
+          }
+        >
+          {panelBody}
+        </ActionSheet>
+      ) : (
+        <CollapsibleRegion open={panelOpen} speed="fast">
+          <div className="pt-3">{panelBody}</div>
+        </CollapsibleRegion>
+      )}
     </div>
   );
 }
@@ -12271,7 +12439,10 @@ export function QueueDetail({
       ? splitWaitingProcedure(detailNextText)
       : { blocks: [], okLine: null };
   return (
-    <div className="px-5 pb-3 pt-1">
+    <div
+      data-queue-detail
+      className="px-5 pb-3 pt-1"
+    >
       {/* 詳細ヘッダー（段7-A-4、仕様 §10.6）：順位・案件名・状態・
           メタ（カテゴリ・担当・期間・締切・更新）はここが担う。
           従来この直下にあった「期間：… ・ 担当：…」の1行は、
@@ -12345,6 +12516,7 @@ export function QueueDetail({
       {displayWaitingItem.waiting_request && (
         <div
           id={itemDetailWaitingAnchorId(item.id)}
+          data-waiting-answer-card
           style={{ scrollMarginTop: 150 }}
           className="vis-waiting-card mt-2.5 rounded-[var(--radius-lg)] px-4 pb-5 pt-3"
         >
@@ -12364,6 +12536,7 @@ export function QueueDetail({
             latestItem={item}
             onEditingChange={setWaitingEditing}
             okLine={detailOkLine}
+            answerBarFixed
           />
         </div>
       )}
@@ -12397,6 +12570,27 @@ export function QueueDetail({
           編集
         </button>
       </div>
+      {/* 【item 69 subtask 1882、W4】固定回答バーの分の下余白。
+          バー（52px）＋間隔12px＋章レール（52px＋セーフエリア）の
+          高さだけ本文末尾を空け、固定バーとタブに末尾の内容が隠れ
+          ないようにする。質問つき依頼では固定バーが出ないため余白
+          も付けない。条件は WaitingResponseActions の
+          hasQuestions（`item.waiting_request?.questions ?? []` の
+          長さ）と同一の定義。片方だけ変えるとバーと余白がズレる
+          ため、変えるときは両方を一緒に変える（sub 2217 で確認）。
+          ここでは item={displayWaitingItem} で渡した側と同じ
+          displayWaitingItem を見ている。 */}
+      {displayWaitingItem.waiting_request &&
+        (displayWaitingItem.waiting_request.questions ?? []).length ===
+          0 && (
+          <div
+            aria-hidden="true"
+            style={{
+              height:
+                "calc(52px + 12px + 52px + max(12px, env(safe-area-inset-bottom, 0px)))",
+            }}
+          />
+        )}
     </div>
   );
 }
