@@ -178,6 +178,7 @@ function buildItem(now: Date, spec: ItemSpec): SummaryItem {
     waiting_request: null,
     waiting_listed: false,
     waiting_lifecycle: null,
+    latest_waiting_response: null,
     work_availability: {
       has_startable: countCategory("startable") > 0,
       only_future: openCount > 0 && countCategory("future") === openCount,
@@ -388,6 +389,7 @@ function buildItems(now: Date): SummaryItem[] {
         resolved_kind: null,
         resolved_operation_id: null,
       },
+      latest_waiting_response: null,
       rank: 2,
       priority: "高",
       people: "みゅーちゃん・ぴーたん",
@@ -692,6 +694,7 @@ export function buildDemoFull(now: Date): Full {
       waiting_request: item.waiting_request,
       waiting_listed: item.waiting_listed,
       waiting_lifecycle: item.waiting_lifecycle,
+      latest_waiting_response: item.latest_waiting_response,
       work_availability: item.work_availability,
       queue_excluded: item.queue_excluded,
       queue_cleanup_candidate: item.queue_cleanup_candidate,

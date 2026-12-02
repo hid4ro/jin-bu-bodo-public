@@ -17,6 +17,9 @@
 // - 3つは詳細の先頭（QueueDetail、通常面）へ移す。ライフサイクル
 //   は詳細ヘッダー直下の1行表示、「次」はラベル付きで通常面に
 //   出し、詳細の「次」は next_step を優先し next_title へ落とす。
+//   【item 69 subtask 1905、D1】ライフサイクルの1行表示は廃止
+//   し、解決済み応答は確認結果ブロック（WaitingResultBlock）
+//   へ統合した。ブロックはジャンプの後に置く。
 // - 詳細側に緑面（.working-face）を持ち込まない。
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -55,11 +58,17 @@ describe("詳細の頭の緑バナーの解消（subtask 1844）", () => {
     );
   });
 
-  test("詳細の先頭にライフサイクルと掃除表示が通常面で出る", () => {
+  test("詳細の先頭に確認結果ブロックと掃除表示が通常面で出る", () => {
+    // 【item 69 subtask 1905、D1】旧ライフサイクル1行表示は廃止
+    // し、解決済み応答は確認結果ブロックへ統合した。掃除表示は
+    // 従来どおり詳細の先頭に出る。
     expect(queueDetailBlock).toContain(
-      "<WaitingLifecycleDisplay item={item} now={now} />",
+      "<WaitingResultBlock item={item} now={now} />",
     );
     expect(queueDetailBlock).toContain("<QueueCleanupDisplay item={item} />");
+    expect(queueDetailBlock).not.toContain(
+      "<WaitingLifecycleDisplay item={item} now={now} />",
+    );
   });
 
   test("詳細の「次」は next_step 優先でラベル付きに出る", () => {
@@ -70,14 +79,19 @@ describe("詳細の頭の緑バナーの解消（subtask 1844）", () => {
   });
 
   test("3点セットは詳細ヘッダーの後・確認依頼ジャンプの前に置く", () => {
+    // 【item 69 subtask 1905、D1】構成順はヘッダー → 掃除表示 →
+    // 「次」→ ジャンプ → 確認結果ブロック。旧ライフサイクル1行
+    // 表示は確認結果ブロックへ統合され、ジャンプの後に置く。
     const headerIdx = queueDetailBlock.indexOf("<ItemDetailHeader");
-    const lifecycleIdx = queueDetailBlock.indexOf("<WaitingLifecycleDisplay");
+    const cleanupIdx = queueDetailBlock.indexOf("<QueueCleanupDisplay");
     const nextIdx = queueDetailBlock.indexOf("text={detailNextText}");
     const jumpIdx = queueDetailBlock.indexOf("<ItemDetailJump");
+    const resultIdx = queueDetailBlock.indexOf("<WaitingResultBlock");
     expect(headerIdx).toBeGreaterThanOrEqual(0);
-    expect(lifecycleIdx).toBeGreaterThan(headerIdx);
-    expect(nextIdx).toBeGreaterThan(lifecycleIdx);
+    expect(cleanupIdx).toBeGreaterThan(headerIdx);
+    expect(nextIdx).toBeGreaterThan(cleanupIdx);
     expect(jumpIdx).toBeGreaterThan(nextIdx);
+    expect(resultIdx).toBeGreaterThan(jumpIdx);
   });
 
   test("詳細側に緑面（working-face）を持ち込まない", () => {

@@ -90,9 +90,11 @@ export function ItemDetailProgress({
   return (
     <div className="mt-1.5">
       <div className="flex items-center gap-2">
-        <p className="text-xs font-bold text-[var(--dim)]">
+        {/* item 69 subtask 1905（D1）：見出しは16px、数字は
+            14〜16pxへ（統合決定の寸法感。旧12pxの小数字は廃止）。 */}
+        <p className="text-base font-bold text-[var(--dim)]">
           サブタスク
-          <span className="ml-1.5 font-medium">
+          <span className="ml-1.5 text-sm font-medium">
             {done}/{total} 完了
           </span>
         </p>

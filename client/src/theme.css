@@ -896,6 +896,7 @@
   align-items: center;
   gap: 10px;
   padding: 10px;
+  border: 1px solid var(--border);
   border-radius: 14px;
   background: var(--file-row-bg);
   box-shadow: inset 0 1px 3px var(--file-row-inset);
@@ -990,7 +991,7 @@
    上16px・下20px。スクロールでセンチネルが画面外へ出ると
    縮小形（data-shrunk）へ切り替わり、高さ56pxの1本バー
    （.vis-detail-bar：数字24px＋案件名16pxを1行省略＋状態
-   ドット）になる。ヘッダー自体は sticky で上部に留まる。
+   ラベル）になる。ヘッダー自体は sticky で上部に留まる。
    地色は置き場所の面に合わせる：通常面は --surface、ヒーロー
    （確認依頼カード）内は橙グラデーション。 */
 .vis-detail-header {

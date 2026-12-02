@@ -98,7 +98,12 @@ function rankColor(status: InboxQueueStatus): string {
  * detail=56px（詳細ヘッダーの大きい形。subtask 1834 で統合案イ
  * （sub 1821）に作り替え：112px の横並びはスマホ幅で破綻するため、
  * 数字は 56px／800 でタイトルの上に積む形になった。例外トークン
- * --hero-detail-rank と同値）、
+ * --hero-detail-rank と同値。item 69 subtask 1905（D1）で詳細
+ * ヘッダーの大きい形は detailSmall へ移行し、detail は旧形の
+ * 参照として残す）、
+ * detailSmall=16px（詳細ヘッダーの大きい形。item 69 subtask
+ * 1905、D1：順位はタイトル（26px）より小さく、タイトル行の先頭
+ * にインラインで置く）、
  * detailBar=24px（詳細ヘッダーの縮小形＝高さ56pxの1本バーの数字）、
  * compact=28px（カードのタイトル行）。
  * lead=68px（見た目ラウンド第2段・段4：先頭の作業中カードだけ
@@ -116,34 +121,38 @@ export function InboxRankNumber({
 }: {
   rank: number | null | undefined;
   status?: InboxQueueStatus;
-  size?: "queue" | "detail" | "detailBar" | "compact" | "lead";
+  size?: "queue" | "detail" | "detailSmall" | "detailBar" | "compact" | "lead";
   tone?: "state" | "ink";
 }) {
   if (rank == null) return null;
   const px =
     size === "detail"
       ? 56
-      : size === "detailBar"
-        ? 24
-        : size === "compact"
-          ? 28
-          : size === "lead"
-            ? 68
-            : 52;
+      : size === "detailSmall"
+        ? 16
+        : size === "detailBar"
+          ? 24
+          : size === "compact"
+            ? 28
+            : size === "lead"
+              ? 68
+              : 52;
   return (
     <span
-      className={`flex shrink-0 ${size === "detail" || size === "detailBar" ? "justify-start" : "justify-center"}`}
+      className={`flex shrink-0 ${size === "detail" || size === "detailBar" ? "justify-start" : size === "detailSmall" ? "justify-start" : "justify-center"}`}
       style={{
         width:
           size === "detail"
             ? 96
-            : size === "detailBar"
-              ? 32
-              : size === "compact"
-                ? 36
-                : size === "lead"
-                  ? 84
-                  : 62,
+            : size === "detailSmall"
+              ? 28
+              : size === "detailBar"
+                ? 32
+                : size === "compact"
+                  ? 36
+                  : size === "lead"
+                    ? 84
+                    : 62,
       }}
       aria-label={`キュー：${rank}番目`}
     >

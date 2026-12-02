@@ -57,13 +57,20 @@ describe("確認依頼ダイアログの押し直し（subtask 1779／1780）", 
     expect(calls.length).toBeGreaterThanOrEqual(3);
   });
 
-  test("記録済み応答の取り消しボタン（WaitingRevertButton）がライフサイクル表示に付く", () => {
+  test("記録済み応答の取り消しボタン（WaitingRevertButton）がライフサイクル表示と確認結果ブロックに付く", () => {
     expect(appSource).toContain("function WaitingRevertButton");
     const renders = appSource.match(/<WaitingRevertButton item=\{item\} \/>/g) ?? [];
     // compact（畳んだ状態の短いラベル行／展開した詳細の A1 の
-    // 1段）／通常表示の各表示に出す（subtask 2007 で compact が
-    // 2形になったため3か所）。
-    expect(renders.length).toBe(3);
+    // 1段）の2か所は従来どおりピル型。旧・非 compact 表示の1か所
+    // は D1（item 69 subtask 1905）で確認結果ブロックへ移り、
+    // 取り消しは小さなテキストリンク（variant="link"）になった。
+    expect(renders.length).toBe(2);
+    expect(appSource).toContain(
+      '<WaitingRevertButton item={item} variant="link" />',
+    );
+    const allRenders =
+      appSource.match(/<WaitingRevertButton item=\{item\}[^/]*\/>/g) ?? [];
+    expect(allRenders.length).toBe(3);
     // 取り消しの対象指定はライフサイクルの resolved_operation_id。
     expect(appSource).toContain("lifecycle.resolved_operation_id");
   });

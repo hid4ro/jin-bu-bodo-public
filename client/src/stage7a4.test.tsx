@@ -1,15 +1,20 @@
 // 詳細ヘッダーの回帰テスト。段7-A-4（subtask 1808）で共通化し、
 // subtask 1834 で統合案イ（sub 1821、2026-11-29 本人確定）へ
-// 作り替えた。
+// 作り替え、item 69 subtask 1905（D1、2026-12-02）でタイトル行
+// を組み替えた。
 //
-// 受け入れ条件（統合案イ）：
-// - 大きい形：順位数字 56px／800 を上に積み、右端に状態チップを
-//   1個だけ下揃えで置く。その下に案件名を全幅 26px／800・行間
-//   1.3で置き、メタは2行（①カテゴリ・担当 ②期間・締切・更新）
-//   に圧縮する。状態表示はチップ1個に統一する。
+// 受け入れ条件（D1・統合決定）:
+// - 大きい形：順位数字はタイトルより小さく（16px）、タイトル行の
+//   先頭にインラインで置く。案件名は全幅 26px／800・行間 1.3で
+//   折り返し表示（切らない）。右端に状態チップ1個＋閉じる ▾。
+//   メタは2行（①カテゴリ・顔＋担当 ②期間・締切・更新）に圧縮
+//   する。状態表示はチップ1個に統一する。旧56pxの積み上げ形は
+//   廃止（統合案イの56pxは InboxRankNumber の size="detail"
+//   として残るが、詳細ヘッダーでは使わない）。
 // - 順位なし案件には架空の数字を出さず、案件名を主役にする。
 // - 縮小形：高さ56pxの1本バー（数字24px＋案件名16pxを1行省略＋
-//   状態ドット）。切り替えは従来どおりセンチネル＋
+//   状態ラベル）。意味の分からないグレー丸ドットは廃止し、状態は
+//   ラベル付き表示へ統合する。切り替えは従来どおりセンチネル＋
 //   IntersectionObserver で、ヘッダーは sticky で留まる
 //   （IntersectionObserver の実挙動は静的描画では検証できない
 //   ため、描画テストは大きい形の初期状態を対象にし、縮小形は
@@ -89,10 +94,18 @@ function countOccurrences(html: string, needle: string): number {
 }
 
 describe("詳細ヘッダー（統合案イ・描画）", () => {
-  test("大きい形：順位56pxを上に積み＋案件名26px全幅＋状態チップ1個＋メタ2行", () => {
+  test("大きい形：順位16pxをタイトル行の先頭にインライン＋案件名26px全幅＋状態チップ1個＋メタ2行", () => {
     const html = renderHeader(makeItem());
-    expect(html).toContain("font-size:56px");
+    // 【item 69 subtask 1905、D1】順位はタイトルより小さい16pxで、
+    // タイトル行の先頭にインライン。旧56pxの積み上げ形には戻さない。
+    expect(html).toContain("font-size:16px");
+    expect(html).not.toContain("font-size:56px");
     expect(html).toContain("font-size:26px");
+    // 順位の数字がタイトル文より前にある（タイトル行の先頭）。
+    const rankIdx = html.indexOf("vis-rank-num");
+    const titleIdx = html.indexOf("詳細ヘッダーの案件");
+    expect(rankIdx).toBeGreaterThanOrEqual(0);
+    expect(titleIdx).toBeGreaterThan(rankIdx);
     // 旧形（112px／27px）には戻さない。
     expect(html).not.toContain("font-size:112px");
     expect(html).not.toContain("font-size:27px");
@@ -101,7 +114,8 @@ describe("詳細ヘッダー（統合案イ・描画）", () => {
     // バッジは重複整理 subtask 2011 で廃止）。
     expect(countOccurrences(html, "キュー内")).toBe(0);
     expect(countOccurrences(html, "キュー外")).toBe(0);
-    // メタ行：カテゴリ・担当・締切・更新。
+    // メタ行：カテゴリ・担当・締切・更新。担当には顔アイコン
+    // （PersonAvatar の頭文字サークル）も付く。
     expect(html).toContain("テスト");
     expect(html).toContain("はなちゃん");
     expect(html).toContain("締切");
@@ -180,6 +194,31 @@ describe("詳細ヘッダー（統合案イ・ソース）", () => {
     expect(appSource).toContain("vis-detail-bar");
     expect(appSource).toContain("fontSize: 26");
     expect(appSource).toContain("fontSize: 16");
+  });
+
+  test("縮小形の状態表示はグレー丸ドットではなくラベル（item 69 subtask 1905、D1）", () => {
+    // 縮小バー内に InboxStatusDot を出さない。状態は大きい形と
+    // 同じ InboxStatusLabel の小さい版へ統合する。なお
+    // InboxStatusDot 自体はキュー行（順位なし行の左列）で使う
+    // ため、部品そのものは残る。
+    const headerBlock = appSource.slice(
+      appSource.indexOf("export function ItemDetailHeader"),
+      appSource.indexOf("export function QueueDetail"),
+    );
+    expect(headerBlock).not.toContain("InboxStatusDot");
+    expect(headerBlock).toContain("InboxStatusLabel status={effStatus} small");
+  });
+
+  test("大きい形の順位は detailSmall（16px）でタイトル行の先頭（item 69 subtask 1905、D1）", () => {
+    const headerBlock = appSource.slice(
+      appSource.indexOf("export function ItemDetailHeader"),
+      appSource.indexOf("export function QueueDetail"),
+    );
+    expect(headerBlock).toContain('size="detailSmall"');
+    expect(headerBlock).not.toContain('size="detail"');
+    // 顔アイコンと担当名をメタ1行目に小さくまとめる。
+    expect(headerBlock).toContain("<PersonAvatar");
+    expect(headerBlock).toContain("canonicalPeopleLabel(item.people)");
   });
 
   test("縮小判定には境界の往復を止めるヒステリシスがある（subtask 1835）", () => {

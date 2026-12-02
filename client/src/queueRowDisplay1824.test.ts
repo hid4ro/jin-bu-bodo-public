@@ -121,8 +121,12 @@ describe("ライフサイクル文と「次」の詳細集約（subtask 2013）"
   });
 
   test("ライフサイクルと「次」は詳細（QueueDetail）に残る", () => {
-    expect(queueDetailBlock).toContain("<WaitingLifecycleDisplay");
+    // 【item 69 subtask 1905、D1】詳細側のライフサイクル1行表示
+    // は確認結果ブロックへ統合した。行（ItemCard）の compact
+    // 表示は対象外で残る（下のテスト）。
+    expect(queueDetailBlock).toContain("<WaitingResultBlock");
     expect(queueDetailBlock).toContain("text={detailNextText}");
+    expect(queueDetailBlock).not.toContain("<WaitingLifecycleDisplay");
   });
 
   test("ItemCard の compact（対応待ちカード）の A1 表示は対象外で残る", () => {

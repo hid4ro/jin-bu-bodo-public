@@ -113,7 +113,9 @@ export function MuseWorkSteps({
   if (muse.length === 0) return null;
   return (
     <div className="mt-2 border-t border-dashed border-[var(--border)] pt-2">
-      <p className="text-xs font-bold" style={{ color: "var(--dim)" }}>
+      {/* item 69 subtask 1905（D1）：「次」の下の小見出しとして
+          14pxへ（セクション見出し16pxより一段小さく）。 */}
+      <p className="text-sm font-bold" style={{ color: "var(--dim)" }}>
         Muse の作業手順
       </p>
       <div className="mt-1.5">

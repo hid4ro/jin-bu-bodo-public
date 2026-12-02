@@ -207,4 +207,48 @@ describe("解決済み応答の読み返し（latest_waiting_response）", () =>
     });
     expect(detail.latest_waiting_response).toBeNull();
   });
+
+  test("listSummary でも最新の解決済み応答が同梱される（item 69 subtask 1905、D1）", async () => {
+    // 詳細の確認結果ブロックは一覧の listSummary から描くため、
+    // listItems だけでなく listSummary にも latest_waiting_response
+    // が載ることを固定する。
+    const { ctx } = await makeHarness();
+    const { id, requestId } = await makeWaitingItem(ctx);
+    const summaryInput = {
+      now_local: "2026-11-29T12:00:00",
+      now_ms: 1795408800000,
+      today_start_local: "2026-11-29T00:00:00",
+      today_end_local: "2026-11-29T23:59:59",
+      report_seen_ms: 0,
+    };
+    const readSummary = async () => {
+      const summary = await Actions.listSummary.handler(ctx, summaryInput);
+      return summary.items.find((i) => i.id === id)!;
+    };
+
+    // 応答が無ければ null。
+    expect((await readSummary()).latest_waiting_response).toBeNull();
+
+    await Actions.markWaitingDone.handler(ctx, {
+      item_id: id,
+      request_id: requestId,
+      target_version: null,
+      operation_id: "op-latest-summary-done",
+      comment: "一覧からも読めるコメント",
+    });
+    const afterDone = await readSummary();
+    expect(afterDone.latest_waiting_response).not.toBeNull();
+    expect(afterDone.latest_waiting_response!.kind).toBe("done");
+    expect(afterDone.latest_waiting_response!.comment).toBe(
+      "一覧からも読めるコメント",
+    );
+    expect(afterDone.latest_waiting_response!.request_id).toBe(requestId);
+
+    // 取り消すと一覧からも消える。
+    await Actions.revertWaitingResponse.handler(ctx, {
+      item_id: id,
+      operation_id: "op-latest-summary-done",
+    });
+    expect((await readSummary()).latest_waiting_response).toBeNull();
+  });
 });
