@@ -8,9 +8,10 @@
 //    状態色のまま（この subtask の範囲外）。
 // 2. ライブ面タイル：名前は省略（truncate）ではなく2行まで
 //    折り返して全文が読める。鉛筆ボタン用の右端予約（pr-10）は
-//    外れている。編集鉛筆は常時表示ではなく、タイルをタップした
-//    時だけ出る（キーボードではフォーカスで出る）。編集機能
-//    自体は残る。
+//    外れている。タイルのタップは subtask 2044 で全文表示の展開
+//    に割り当て直され、1825 の鉛筆仕様（タップで開いたタイル
+//    だけに鉛筆を出す）は 2044 が上書きする。タイル側の編集UI
+//    は廃止され、編集導線は名簿側の renderMeta「編集」に残る。
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -98,19 +99,26 @@ describe("ライブ面タイルの名前と鉛筆（残差3）", () => {
     expect(renderCardBlock).not.toContain("pr-10");
   });
 
-  test("鉛筆はタップで開いたタイルだけに出る（常時表示ではない）", () => {
+  test("タイルのタップは全文表示の展開に割り当て直す（subtask 2044 が 1825 の鉛筆仕様を上書き）", () => {
+    // 1825 の鉛筆仕様（タップで開いたタイルだけに鉛筆を出す）は
+    // 2044 で上書きされ、タイル側の編集UIは廃止された。タップで
+    // 開いたタイルは横に広げて活動文の全文を表示する。
     expect(peopleStripBlock).toContain("revealedCardKey");
     expect(renderCardBlock).toContain("setRevealedCardKey");
-    // 隠れている間はレンダーしない（透明で残すとタッチ端末で
-    // 到達できないコントロールになる）。
-    expect(renderCardBlock).toContain("!editing && revealed");
-    expect(renderCardBlock).not.toContain("opacity-0");
+    expect(renderCardBlock).toContain("col-span-2");
+    // タイル側に編集UIが無いこと。
+    expect(renderCardBlock).not.toContain("の活動を編集");
+    expect(renderCardBlock).not.toContain("setEditing(target)");
+    expect(renderCardBlock).not.toContain("renderEditForm");
   });
 
-  test("編集機能は残る（鉛筆の aria-label と setEditing）", () => {
-    expect(renderCardBlock).toContain("の活動を編集");
-    expect(renderCardBlock).toContain("setEditing(target)");
-    // 鉛筆のクリックがタイルの開閉トグルへ伝播しない。
-    expect(renderCardBlock).toContain("e.stopPropagation()");
+  test("編集機能は名簿側に残る（renderMeta「編集」）", () => {
+    // タイル側の編集UIは廃止したが、編集導線は名簿側の
+    // renderMeta「編集」に残してある（subtask 2044）。
+    // 公開側あわせ：公開側の renderRosterRow は第3引数の変数名が
+    // entry（非公開側は metaEntry に改名済みの未同期差分）。呼び出し
+    // 自体は同じ renderMeta「編集」導線で、判定の趣旨は変えていない。
+    expect(appSource).toContain("renderMeta(target, shown, entry");
+    expect(appSource).toContain("編集");
   });
 });

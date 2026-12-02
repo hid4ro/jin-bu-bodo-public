@@ -251,7 +251,7 @@ import {
 // クライアント側のこの定数とサーバー側の CLIENT_BUILD_ID を必ず同じ
 // 値に更新すること。片方だけ変えると、開いている旧版が「新しい版が
 // 公開されています」と誤検知／未検知になる。
-const CLIENT_BUILD_ID = "20261203-w4-answer-bar-1882";
+const CLIENT_BUILD_ID = "20261203-tile-tap-expand-2044";
 
 export type Item = ApiResponse<typeof api, "listItems">["items"][number];
 // 保存されるステータスは 対応待ち／結果待ち／完了 の3つだけ。
@@ -1627,10 +1627,13 @@ export function PeopleStrip({
   const [openChildren, setOpenChildren] = useState<ReadonlySet<string>>(
     new Set(),
   );
-  // ライブ面タイルの編集鉛筆の出し分け（subtask 1825、最終検品
-  // sub 1811 の残差3）：鉛筆は常時表示をやめ、タイルをタップした
-  // 時だけ出す。開いているタイルのキー（名前#案件ID）を1つだけ
-  // 保持し、別のタイルをタップすればそちらへ移る。
+  // ライブ面タイルのタップ展開（subtask 2044）：タイルをタップ
+  // すると横に広げて活動文の全文を表示し、再タップで閉じる。
+  // 開いているタイルのキー（名前#案件ID）を1つだけ保持し、
+  // 別のタイルをタップすればそちらへ移る。subtask 1825 の鉛筆
+  // （タップで開いたタイルだけに編集ボタンを出す）は 2044 が
+  // 上書きし、タイル側の編集UIは廃止した。編集導線は名簿側の
+  // renderMeta「編集」に残してある。
   const [revealedCardKey, setRevealedCardKey] = useState<string | null>(null);
   const save = useMutation({
     mutationFn: async (v: {
@@ -1976,10 +1979,13 @@ export function PeopleStrip({
   // 28px／800、進捗バー6px、タイルの余白は横14px・縦18px。
   // 割り当て単位なので、同じ人が複数タスクを進行中
   // ならタスクごとにタイルが並び、活動文も割り当て（案件）ごとに
-  // 用意された文面を出す。編集も割り当て単位：初期値・保存・削除
-  // はすべてこの割り当て自身の保存分（storedByAssignment）だけを
-  // 対象にし、同じ人の他案件の保存文は一切混ざらない
-  // （2026-11-19、指摘2）。作業ログ（「（自動）」・保存時刻の生
+  // 用意された文面を出す。活動文の保存分も割り当て単位：
+  // 初期値・保存・削除はすべてこの割り当て自身の保存分
+  // （storedByAssignment）だけを対象にし、同じ人の他案件の保存文
+  // は一切混ざらない（2026-11-19、指摘2）。編集自体は subtask
+  // 2044 でタイルから廃止し、名簿側の renderMeta「編集」だけに
+  // 残した（2026-12-01 本人指摘「編集画面終わってるUI、編集しないし」）。
+  // 作業ログ（「（自動）」・保存時刻の生
   // 表示）は初期表示に出さず、更新時刻だけを「○分前に更新」の形
   // で状態行に残す。
   // 進捗％は代表サブタスク（liveSubs の先頭）の subtaskProgressPct、
@@ -1989,11 +1995,9 @@ export function PeopleStrip({
   const renderCard = (entry: WorkingAssignment) => {
     const name = entry.name;
     const key = `${name}#${entry.itemId}`;
-    const target = { name, itemId: entry.itemId, inCard: true };
     const assignmentStored = storedByAssignment.get(key);
     const isStored = assignmentStored != null;
     const shown = entry.activity;
-    const editing = isEditing(target);
     const storedAt = assignmentStored
       ? new Date(assignmentStored.updated_at).getTime()
       : Number.NaN;
@@ -2009,52 +2013,27 @@ export function PeopleStrip({
     const needsCheck = entry.liveSubs.some((s) =>
       subtaskNeedsCheck({ ...s, done: false }, now),
     );
-    // 編集鉛筆は、このタイルがタップで開かれている時だけ出す
-    // （subtask 1825）。隠れている間は DOM に置かない：透明＋
-    // pointer-events-none で残すと、タッチ端末では到達できない
-    // コントロールとして残ってしまうため。
+    // subtask 2044：タイルのタップは活動文の全文表示の展開に
+    // 割り当て直した。タップで開いたタイルはグリッドで横に広げ
+    // （col-span-2）、活動文の全文を表示する。再タップで閉じる。
+    // 閉じている間は従来どおり2行まで（line-clamp-2）。タイル側
+    // の編集UI（鉛筆ボタン・編集画面）は廃止した：2026-12-01 の
+    // 本人指摘「編集画面終わってるUI、編集しないし」が発端。
+    // 編集導線は名簿側の renderMeta「編集」に残してある。
     const revealed = revealedCardKey === key;
     return (
       <li
         key={key}
         onClick={() => {
-          if (!editing)
-            setRevealedCardKey((cur) => (cur === key ? null : key));
+          setRevealedCardKey((cur) => (cur === key ? null : key));
         }}
-        className={`vis-live-card relative rounded-[18px] flex flex-col px-[14px] py-[18px]${flashNames.has(name) ? " working-flash" : ""}`}
+        className={`vis-live-card relative rounded-[18px] flex flex-col px-[14px] py-[18px]${flashNames.has(name) ? " working-flash" : ""}${revealed ? " col-span-2" : ""}`}
       >
-        {/* 置き場はモックの作業中カードと同じ右上。subtask 1825 で
-            常時表示をやめ、タイルをタップした時だけ出す形に変えた
-            （隠れている間はレンダーしない）。 */}
-        {!editing && revealed && (
-          <button
-            type="button"
-            aria-label={`${name}の「${entry.title}」の活動を編集`}
-            onClick={(e) => {
-              e.stopPropagation();
-              setEditing(target);
-              setText(shown);
-            }}
-            className="absolute right-2 top-2 flex h-9 w-9 items-center justify-center rounded-full bg-[rgba(0,0,0,0.18)] text-white"
-          >
-            <svg
-              aria-hidden="true"
-              viewBox="0 0 24 24"
-              className="h-4 w-4"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
-            </svg>
-          </button>
-        )}
-        {/* subtask 1825：鉛筆が常時表示でなくなったため、右端の
-            予約スペースは外し、名前は省略（…）ではなく2行まで
-            折り返して全文を読めるようにした（残差3の名前省略
-            対策）。名前の大きさは §10.5 の数値仕様で 11px のまま。 */}
+        {/* subtask 1825 で鉛筆の常時表示をやめ、subtask 2044 で
+            鉛筆自体を廃止したため、右端の予約スペースは無く、
+            名前は省略（…）ではなく2行まで折り返して全文を読める
+            ようにした（残差3の名前省略対策）。名前の大きさは
+            §10.5 の数値仕様で 11px のまま。 */}
         <div className="flex items-center gap-2">
           <PersonAvatar
             name={name}
@@ -2077,67 +2056,62 @@ export function PeopleStrip({
           </div>
         </div>
         {/* 作業名は比較モックの値で 15px・2行まで（subtask
-            1838。旧 §10.5 の 13.5px から更新）。 */}
+            1838。旧 §10.5 の 13.5px から更新）。タップで開いた
+            タイル（subtask 2044）は全文表示にする。 */}
         <div className="mt-2 text-[15px] font-bold leading-snug">
-          {editing ? (
-            renderEditForm(target, isStored, entry.title)
-          ) : (
-            <span className="line-clamp-2 text-[var(--text)]">{shown}{subPeopleNote([...entry.secondaryNames])}</span>
-          )}
+          <span className={revealed ? "text-[var(--text)]" : "line-clamp-2 text-[var(--text)]"}>{shown}{subPeopleNote([...entry.secondaryNames])}</span>
         </div>
         {/* 進捗ブロックはタイル下端に固定する（タブ集約・
             subtask 1978 の下詰めだけを移植：カードを flex column
             にし、進捗ブロックを mt-auto で下端へ寄せる。活動文の
             行数でバーの高さがタイルごとにずれていたのを、横並びの
             タイルで揃える）。 */}
-        {!editing && (
-          <div className="mt-auto pt-2">
-            <div className="flex items-end justify-between gap-2">
-              {pct != null ? (
-                <span className="vis-num text-[28px] font-extrabold leading-none text-[var(--text)]">
-                  {/* 数字はカウントアップ（段7-C-1、7C-2）。
-                      aria 側（下の progressbar）は受信値のまま。 */}
-                  <AnimatedNumber value={pct} />
-                  <span className="ml-0.5 text-[13px] font-bold">%</span>
-                </span>
-              ) : (
-                <span className="text-[11px] font-bold text-[var(--dim)]">
-                  件数未確定
-                </span>
-              )}
-              {needsCheck ? (
-                <span
-                  className="shrink-0 text-[11px] font-bold"
-                  style={{ color: "#fbbf24" }}
-                >
-                  ⚠ 確認が必要
-                </span>
-              ) : (
-                <span
-                  className="shrink-0 text-[11px] font-bold"
-                  style={{ color: "#dff0c2" }}
-                >
-                  作業中{updateLabel ? `・${updateLabel}` : ""}
-                </span>
-              )}
-            </div>
-            {pct != null && (
-              <div
-                className="vis-live-track mt-2 h-1.5 w-full overflow-hidden rounded-full"
-                role="progressbar"
-                aria-valuenow={pct}
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-label={`${name}の「${entry.title}」の進捗 ${pct}%`}
+        <div className="mt-auto pt-2">
+          <div className="flex items-end justify-between gap-2">
+            {pct != null ? (
+              <span className="vis-num text-[28px] font-extrabold leading-none text-[var(--text)]">
+                {/* 数字はカウントアップ（段7-C-1、7C-2）。
+                    aria 側（下の progressbar）は受信値のまま。 */}
+                <AnimatedNumber value={pct} />
+                <span className="ml-0.5 text-[13px] font-bold">%</span>
+              </span>
+            ) : (
+              <span className="text-[11px] font-bold text-[var(--dim)]">
+                件数未確定
+              </span>
+            )}
+            {needsCheck ? (
+              <span
+                className="shrink-0 text-[11px] font-bold"
+                style={{ color: "#fbbf24" }}
               >
-                <div
-                  className="vis-live-fill vis-fill-shine block h-full rounded-full"
-                  style={{ width: `${pct}%` }}
-                />
-              </div>
+                ⚠ 確認が必要
+              </span>
+            ) : (
+              <span
+                className="shrink-0 text-[11px] font-bold"
+                style={{ color: "#dff0c2" }}
+              >
+                作業中{updateLabel ? `・${updateLabel}` : ""}
+              </span>
             )}
           </div>
-        )}
+          {pct != null && (
+            <div
+              className="vis-live-track mt-2 h-1.5 w-full overflow-hidden rounded-full"
+              role="progressbar"
+              aria-valuenow={pct}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-label={`${name}の「${entry.title}」の進捗 ${pct}%`}
+            >
+              <div
+                className="vis-live-fill vis-fill-shine block h-full rounded-full"
+                style={{ width: `${pct}%` }}
+              />
+            </div>
+          )}
+        </div>
       </li>
     );
   };
