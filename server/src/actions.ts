@@ -102,7 +102,7 @@ const waitingRoleEnum = z.enum(["confirmation", "parallel"]);
 // subtask 1046 以降は、再確認の自動掲載の照合でも「対象環境が
 // このボード自身（self）の場合の現行版」として使う（稼働中の
 // プロセスのこの定数こそが、本人が開く稼働版の版そのもの）。
-export const CLIENT_BUILD_ID = "20261201-waiting-procedure-fold-2091";
+export const CLIENT_BUILD_ID = "20261203-d1-detail-reorder-1905";
 
 // alt_routes の保存形（2026-11-19）：他に使えた経路の配列を、重複を
 // 除いて JSON 配列文字列にする。null / undefined は未記録（null）。
@@ -2392,6 +2392,11 @@ const itemShape = z.object({
   // 最新の確認依頼のライフサイクル段階（ステップ2）。依頼
   // レコードが無い案件は null。
   waiting_lifecycle: waitingLifecycleShape.nullable(),
+  // 最新の解決済み応答（item 69 subtask 1905、D1）：詳細の
+  // 確認結果ブロックで本人のコメント全文を出すためのもの。種別
+  // （done／redo）・コメント・解決時刻。解決済み応答が無い案件は
+  // null。listSummary では一括読み取りで同梱する。
+  latest_waiting_response: latestWaitingResponseShape.nullable(),
   // 作業可能性判定（ステップ3）：サブタスクの4分類と案件単位の
   // 集計。構造化フィールドだけからサーバー側で判定する。
   work_availability: workAvailabilityShape,
@@ -2525,6 +2530,10 @@ function toItem(
   workAvailability: WorkAvailability | null = null,
   queueExcluded = false,
   cleanupHold: QueueCleanupHold | null = null,
+  // 最新の解決済み応答（item 69 subtask 1905、D1）。渡さない
+  // 呼び出しでは null（単発経路は getItemWaitingState 等が
+  // 別途トップレベルで返す）。
+  latestWaitingResponse: LatestWaitingResponse | null = null,
 ): z.infer<typeof itemShape> {
   // 呼び出し側が渡さない場合は、その場の現在時刻（日本時間）で
   // 分類する（listItemDetail 等の単発経路向けの既定）。
@@ -2546,6 +2555,7 @@ function toItem(
     waiting_request: openRequest ? toWaitingRequest(openRequest) : null,
     waiting_listed: openRequest ? isWaitingRequestListed(openRequest) : false,
     waiting_lifecycle: waitingDisplay?.lifecycle ?? null,
+    latest_waiting_response: latestWaitingResponse,
     work_availability,
     queue_excluded: queueExcluded,
     queue_cleanup_candidate: computeQueueCleanupCandidate({
@@ -4014,6 +4024,91 @@ async function findWaitingOperation(
   return rows[0];
 }
 
+// 解決済み応答の共通の組み立て（item 69 subtask 1905、D1）：
+// 解決レコード（waiting_requests）と解決操作（waiting_operations）
+// から latestWaitingResponseShape の1件を作る。種別は操作記録を
+// 正とし、無ければレコードの解決種別へ落とす（単発の
+// latestWaitingResponse と listSummary の一括読み取りで共用）。
+function toLatestWaitingResponse(
+  req: Pick<
+    WaitingRequestRow,
+    "requestId" | "resolvedKind" | "resolvedOperationId" | "resolvedAt"
+  >,
+  op: WaitingOperationRow | undefined,
+): LatestWaitingResponse | null {
+  const kind = op?.kind ?? req.resolvedKind;
+  if (kind !== "done" && kind !== "redo") return null;
+  return {
+    request_id: req.requestId,
+    kind,
+    comment: op?.comment ?? null,
+    resolved_at: req.resolvedAt ? req.resolvedAt.toISOString() : null,
+  };
+}
+
+// 解決操作の一括読み取り（item 69 subtask 1905、D1）：
+// listSummary のポーリングで、案件ごとの最新解決応答のコメントを
+// N+1 にせず1回の IN 問い合わせで引くためのもの。空なら問い合わせ
+// なしで空の対応表を返す。
+async function loadWaitingOperationsByIds(
+  ctx: Ctx,
+  ids: string[],
+): Promise<Map<string, WaitingOperationRow>> {
+  const map = new Map<string, WaitingOperationRow>();
+  if (ids.length === 0) return map;
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.waitingOperations)
+    .where(inArray(schema.waitingOperations.operationId, ids));
+  for (const r of rows) map.set(r.operationId, r);
+  return map;
+}
+
+// 案件ごとの最新解決応答の一括読み取り（item 69 subtask 1905、
+// D1）：resolved の依頼レコードだけを集め、案件ごとに（解決時刻・
+// id）の最新を1件に絞ってから操作記録を一括で引く。単発の
+// latestWaitingResponse と同じ「最新の解決済み応答」を返す
+// （最新の依頼が open の案件でも、古い解決済み応答があれば拾う）。
+async function loadLatestWaitingResponses(
+  ctx: Ctx,
+): Promise<Map<number, LatestWaitingResponse>> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.waitingRequests)
+    .where(eq(schema.waitingRequests.state, "resolved"))
+    .orderBy(asc(schema.waitingRequests.id));
+  const latest = new Map<number, WaitingRequestRow>();
+  for (const r of rows) {
+    const cur = latest.get(r.itemId);
+    if (!cur) {
+      latest.set(r.itemId, r);
+      continue;
+    }
+    const curMs = cur.resolvedAt ? cur.resolvedAt.getTime() : 0;
+    const rMs = r.resolvedAt ? r.resolvedAt.getTime() : 0;
+    if (rMs > curMs || (rMs === curMs && r.id > cur.id)) {
+      latest.set(r.itemId, r);
+    }
+  }
+  const opIds = [...latest.values()]
+    .map((r) => r.resolvedOperationId)
+    .filter((x): x is string => x != null);
+  const ops = await loadWaitingOperationsByIds(ctx, opIds);
+  const map = new Map<number, LatestWaitingResponse>();
+  for (const [itemId, req] of latest) {
+    const resp = toLatestWaitingResponse(
+      req,
+      req.resolvedOperationId
+        ? ops.get(req.resolvedOperationId)
+        : undefined,
+    );
+    if (resp) map.set(itemId, resp);
+  }
+  return map;
+}
+
 // 解決済みの最新応答の読み取り（item 139 subtask 1818、
 // 2026-11-29）：waiting_requests の resolved レコード（解決
 // 時刻が最新のもの）を正とし、応答種別とコメントは解決操作
@@ -4049,14 +4144,7 @@ async function latestWaitingResponse(
   const op = req.resolvedOperationId
     ? await findWaitingOperation(ctx, req.resolvedOperationId)
     : undefined;
-  const kind = op?.kind ?? req.resolvedKind;
-  if (kind !== "done" && kind !== "redo") return null;
-  return {
-    request_id: req.requestId,
-    kind,
-    comment: op?.comment ?? null,
-    resolved_at: req.resolvedAt ? req.resolvedAt.toISOString() : null,
-  };
+  return toLatestWaitingResponse(req, op);
 }
 
 // 再送の対象版照合（subtask 1067 で記録時の版へ変更、1071 で記録済み
@@ -7036,6 +7124,9 @@ const summaryItemShape = z.object({
   // 最新の確認依頼のライフサイクル段階
   // （itemShape と同じ、item 178 実装ステップ2）。
   waiting_lifecycle: waitingLifecycleShape.nullable(),
+  // 最新の解決済み応答（itemShape と同じ、item 69 subtask 1905、
+  // D1）。詳細の確認結果ブロックで使うコメント。
+  latest_waiting_response: latestWaitingResponseShape.nullable(),
   // 作業可能性判定（itemShape と同じ、item 178 実装ステップ3）。
   work_availability: workAvailabilityShape,
   // 手動のキュー除外とキュー掃除の候補（itemShape と同じ、
@@ -7858,6 +7949,9 @@ export const Actions = {
       // 最新の依頼レコードと、未処理の引き継ぎ操作を読む。
       const latestRequests = await loadLatestWaitingRequests(ctx);
       const unprocessedOps = await loadUnprocessedWaitingOperationIds(ctx);
+      // 最新の解決済み応答（item 69 subtask 1905、D1）：詳細の
+      // 確認結果ブロックで使うコメントを一括で読む。
+      const latestWaitingResponses = await loadLatestWaitingResponses(ctx);
       // 手動のキュー除外（item 178 ステップ4）。
       const excludedIds = await loadQueueExcludedIds(ctx);
       // 自動掃除の待避（item 178 ステップ5）。
@@ -7880,6 +7974,7 @@ export const Actions = {
             null,
             excludedIds.has(r.id),
             cleanupHolds.get(r.id) ?? null,
+            latestWaitingResponses.get(r.id) ?? null,
           );
         }),
         activities: actRows.map((a) => ({
@@ -7977,6 +8072,9 @@ export const Actions = {
       // ライフサイクル表示（item 178 ステップ2）。
       const latestRequests = await loadLatestWaitingRequests(ctx);
       const unprocessedOps = await loadUnprocessedWaitingOperationIds(ctx);
+      // 最新の解決済み応答（item 69 subtask 1905、D1）：詳細の
+      // 確認結果ブロックで使うコメントを一括で読む。
+      const latestWaitingResponses = await loadLatestWaitingResponses(ctx);
       // 手動のキュー除外（item 178 ステップ4）。
       const excludedIds = await loadQueueExcludedIds(ctx);
       // 自動掃除の待避（item 178 ステップ5）。
@@ -8040,6 +8138,9 @@ export const Actions = {
               ? toWaitingLifecycle(latest, unprocessedOps)
               : null;
           })(),
+          // 最新の解決済み応答（item 69 subtask 1905、D1）。
+          latest_waiting_response:
+            latestWaitingResponses.get(r.id) ?? null,
           work_availability: workAvailability,
           // 手動のキュー除外と掃除候補（item 178 ステップ4）。
           // 候補は表示専用で、順位・ステータスは変えない。
