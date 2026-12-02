@@ -250,7 +250,7 @@ import {
 // クライアント側のこの定数とサーバー側の CLIENT_BUILD_ID を必ず同じ
 // 値に更新すること。片方だけ変えると、開いている旧版が「新しい版が
 // 公開されています」と誤検知／未検知になる。
-const CLIENT_BUILD_ID = "20261201-debate-integration-2045-fix5";
+const CLIENT_BUILD_ID = "20261203-d1-detail-reorder-1905";
 
 export type Item = ApiResponse<typeof api, "listItems">["items"][number];
 // 保存されるステータスは 対応待ち／結果待ち／完了 の3つだけ。
@@ -497,6 +497,7 @@ function itemFromSummary(item: SummaryItem): Item {
     waiting_request: item.waiting_request,
     waiting_listed: item.waiting_listed,
     waiting_lifecycle: item.waiting_lifecycle,
+    latest_waiting_response: item.latest_waiting_response,
     work_availability: item.work_availability,
     queue_excluded: item.queue_excluded,
     queue_cleanup_candidate: item.queue_cleanup_candidate,
@@ -5496,7 +5497,7 @@ export function SubtaskList({
         </div>
       )}
       {!hideAggregateHeader && subs.length === 0 && (
-        <p className="text-xs font-bold text-[var(--dim)]">サブタスク</p>
+        <p className="text-base font-bold text-[var(--dim)]">サブタスク</p>
       )}
       {reorderMode && (
         <p className="mt-1 text-[11px] text-[var(--dim)]">
@@ -8505,8 +8506,13 @@ function NextStepText({
 }) {
   if (variant === "preview") {
     return (
-      <span className={`block ${className}`} style={{ color: "var(--next)" }}>
-        <span className="block font-bold">次</span>
+      <span className={`block ${className}`}>
+        {/* subtask 2123（2026-12-01 本人✅承認）：詳細側の「次」も
+            紫（--next）をやめ、subtask 2113 と同じくラベルは
+            --dim の太字、本文は通常の文字階層で表す。 */}
+        <span className="block font-bold" style={{ color: "var(--dim)" }}>
+          次
+        </span>
         {/* 段4：「次」の本文は初期表示2行までで省略する。全文は
             詳細ペインで読める（人向けの一文と作業ログの分離）。 */}
         <span className="line-clamp-2 block whitespace-pre-wrap break-words">
@@ -8527,8 +8533,15 @@ function NextStepText({
     );
   }
   return (
-    <span className={`block ${className}`} style={{ color: "var(--next)" }}>
-      <span className="block font-bold">次</span>
+    <span className={`block ${className}`}>
+      {/* subtask 2123（2026-12-01 本人✅承認）：詳細側の「次」も
+          紫（--next）をやめ、subtask 2113 と同じくラベルは
+          --dim の太字、本文は通常の文字階層で表す。
+          【item 69 subtask 1905、D1】セクション見出しは16pxへ
+          （統合決定の寸法感：セクション見出し16〜18px）。 */}
+      <span className="block text-base font-bold" style={{ color: "var(--dim)" }}>
+        次
+      </span>
       <NextStepList blocks={user} linkify={linkify} />
     </span>
   );
@@ -8596,7 +8609,16 @@ function waitingLifecycleStepIndex(
    未解決へ戻せるようにする。取り消せるかどうか（台帳が処理中か、
    やり直しが処理済みか等）はサーバーの revertWaitingResponse が
    判定し、断られた場合はその文言をそのまま出す。 */
-function WaitingRevertButton({ item }: { item: SummaryItem }) {
+function WaitingRevertButton({
+  item,
+  variant = "pill",
+}: {
+  item: SummaryItem;
+  /** pill：従来の枠線ピル（対応待ちカード等）。link：item 69
+      subtask 1905（D1）の確認結果ブロック用に、同じブロック内の
+      小さなテキストリンクへ縮小する（枠線なし・下線付き）。 */
+  variant?: "pill" | "link";
+}) {
   const demoMode = useDemoMode();
   const queryClient = useQueryClient();
   const [confirming, setConfirming] = useState(false);
@@ -8635,13 +8657,17 @@ function WaitingRevertButton({ item }: { item: SummaryItem }) {
     }
   };
   return (
-    <div className="mt-1.5">
+    <div className={variant === "link" ? undefined : "mt-1.5"}>
       {!confirming ? (
         <button
           type="button"
           aria-label={`「${item.title}」の確認依頼への応答を取り消す`}
           onClick={() => setConfirming(true)}
-          className="rounded-full border border-[var(--border)] px-3 py-1.5 text-xs font-bold text-[var(--text)]"
+          className={
+            variant === "link"
+              ? "rounded px-1 py-0.5 text-xs font-bold underline text-[var(--dim)]"
+              : "rounded-full border border-[var(--border)] px-3 py-1.5 text-xs font-bold text-[var(--text)]"
+          }
         >
           応答を取り消す
         </button>
@@ -8727,21 +8753,15 @@ function WaitingLifecycleDisplay({
   // 対応待ち練り直し（subtask 2007）：畳んだカードでは短いラベル
   // だけ、展開した詳細では A1 の細い1段（4段階の文字ラベル）を
   // 出す。呼び出し側（ItemCard）が展開状態を渡す。
+  // 【item 69 subtask 1905、D1】この部品は対応待ちカード専用に
+  // なった。キュー詳細の非 compact 表示（「確認依頼：完了（…）」
+  // の行）は確認結果ブロック（WaitingResultBlock）へ統合して廃止
+  // したため、compact でない呼び出しでは何も出さない。
   expanded?: boolean;
 }) {
   const lifecycle = item.waiting_lifecycle;
   if (!lifecycle) return null;
-  const line = lifecycle
-    ? lifecycle.stage === "awaiting_response"
-      ? `確認依頼：応答待ち（${relativeAgo(lifecycle.created_at, now)}に受付）`
-      : lifecycle.stage === "processing"
-        ? `確認依頼：処理中（${lifecycle.resolved_at ? `${relativeAgo(lifecycle.resolved_at, now)}に` : ""}応答を受け付けました）`
-        : lifecycle.resolved_kind === "done"
-          ? `確認依頼：完了（済み${lifecycle.resolved_at ? `・${relativeAgo(lifecycle.resolved_at, now)}` : ""}）`
-          : lifecycle.resolved_kind === "redo"
-            ? `確認依頼：完了（やり直し${lifecycle.resolved_at ? `・${relativeAgo(lifecycle.resolved_at, now)}` : ""}）`
-            : `確認依頼：終了${lifecycle.resolved_at ? `（${relativeAgo(lifecycle.resolved_at, now)}）` : ""}`
-    : null;
+  if (!compact) return null;
   if (lifecycle && compact && !expanded) {
     /* 畳んだカード（subtask 2007）：状態は短い文字ラベル（あな
        たの番 等）＋経過時間の1行だけ。ドットも段階表示も出さな
@@ -8835,13 +8855,103 @@ function WaitingLifecycleDisplay({
       </>
     );
   }
+  // compact でない呼び出しは上の早期 return で null になる
+  // （item 69 subtask 1905、D1：旧「確認依頼：完了（…）」行は
+  // WaitingResultBlock へ統合したため、この部品には残さない）。
+  return null;
+}
+
+/* 確認結果ブロック（item 69 subtask 1905、D1：カードと詳細の情報
+   量整理の統合決定、構成順の3番目）。解決済みの確認依頼の結果
+   だけを1か所にまとめる：チップ「やり直し・44分前」＋本人の
+   コメント全文＋日時（小さく）＋「応答を取り消す」（小さな
+   テキストリンク）。旧「確認依頼：完了（…）」の行はここへ統合
+   して消す（WaitingLifecycleDisplay の非 compact 表示は廃止）。
+   コメントは listSummary 同梱の latest_waiting_response から引
+   く（解決操作の waiting_operations.comment が保存先。同じ
+   request_id の応答のものだけを使う）。応答がまだ無い案件
+   （awaiting_response）や、解決種別が done／redo でないものは
+   出さない（未回答の依頼は下部の確認依頼カードが担う）。
+   【item 69 subtask 2213、D1レビュー指摘2】「処理中」と「完了」は
+   区別して表示する（仕様書「過去の確認結果と現在の作業状態は区別
+   して表示する」）。処理中はチップに「処理中」を付け、緑系
+   （--working-ink）の枠・文字にする。完了した結果は過去の記録
+   なので、オレンジ系（--waiting-chip-bg／--waiting-deep）は使わず
+   無彩色のチップにする（オレンジ＝本人の対応が必要、の色の役割と
+   整合させる）。「確認依頼：終了」表示の欠落は仕様どおり
+   （仕様書§3で「確認依頼：完了（…）」の行はここへ統合して消すと
+   決定済み）のため対応しない。 */
+function WaitingResultBlock({
+  item,
+  now,
+}: {
+  item: SummaryItem;
+  now: Date;
+}) {
+  const lifecycle = item.waiting_lifecycle;
+  if (
+    !lifecycle ||
+    (lifecycle.stage !== "completed" && lifecycle.stage !== "processing") ||
+    (lifecycle.resolved_kind !== "done" && lifecycle.resolved_kind !== "redo")
+  )
+    return null;
+  const isProcessing = lifecycle.stage === "processing";
+  const kindLabel = lifecycle.resolved_kind === "redo" ? "やり直し" : "済み";
+  const ago = lifecycle.resolved_at
+    ? relativeAgo(lifecycle.resolved_at, now)
+    : null;
+  const resp = item.latest_waiting_response;
+  const comment =
+    resp && resp.request_id === lifecycle.request_id
+      ? resp.comment
+      : null;
+  const resolvedDate = lifecycle.resolved_at
+    ? new Date(lifecycle.resolved_at)
+    : null;
   return (
-    <>
-      {lifecycle ? (
-        <span className="mt-1 block text-xs text-[var(--dim)]">{line}</span>
-      ) : null}
-      <WaitingRevertButton item={item} />
-    </>
+    <section
+      aria-label="確認結果"
+      className="mt-2.5 rounded-[var(--radius-md)] border border-[var(--border)] px-3 py-2.5"
+    >
+      <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <span
+          className="shrink-0 rounded-full border px-2 py-px text-[11px] font-bold"
+          style={
+            isProcessing
+              ? {
+                  borderColor: "var(--working-ink)",
+                  color: "var(--working-ink)",
+                }
+              : {
+                  borderColor: "var(--border)",
+                  color: "var(--dim)",
+                }
+          }
+        >
+          {kindLabel}
+          {ago ? `・${ago}` : ""}
+          {isProcessing ? "・処理中" : ""}
+        </span>
+        {resolvedDate && !Number.isNaN(resolvedDate.getTime()) && (
+          <span className="text-xs text-[var(--dim)]">
+            {fmtDateTime(resolvedDate)} に応答
+          </span>
+        )}
+      </p>
+      {isProcessing && (
+        <p className="mt-1 text-xs text-[var(--dim)]">
+          応答を受け付け、処理中です。
+        </p>
+      )}
+      {comment != null && comment.trim() !== "" && (
+        <p className="mt-1.5 whitespace-pre-wrap break-words text-sm leading-relaxed text-[var(--text)]">
+          {comment}
+        </p>
+      )}
+      <div className="mt-1.5">
+        <WaitingRevertButton item={item} variant="link" />
+      </div>
+    </section>
   );
 }
 
@@ -8974,7 +9084,7 @@ function WaitingReportFold({ item }: { item: SummaryItem }) {
         type="button"
         aria-expanded={open}
         onClick={() => setOpen(!open)}
-        className="text-xs font-bold text-[var(--dim)]"
+        className="text-base font-bold text-[var(--dim)]"
       >
         {open ? "▾" : "▸"} 結果報告
       </button>
@@ -10655,8 +10765,44 @@ function ItemFiles({
       await api.removeItemFile({ file_id: fileId }),
     onSuccess: () =>
       void queryClient.invalidateQueries({ queryKey: ["items"] }),
+    // 【item 69 subtask 2213、D1レビュー指摘1】削除の失敗は黙って
+    // 再送せず、すぐ onError へ回してメニュー内に理由を出す
+    // （既定の再試行だと失敗表示まで数秒かかる）。
+    retry: false,
   });
   const [showOlder, setShowOlder] = useState(false);
+  // 【item 69 subtask 1905、D1】ファイルごとの「…」メニュー。
+  // 「削除」はカード内の「…」へ移し、常時露出しない。開くのは
+  // 一度に1ファイルだけ。削除は押してすぐ消さず確認を挟む
+  // （サブタスク行と同じ作法）。
+  const [menuFileId, setMenuFileId] = useState<number | null>(null);
+  const [confirmDeleteFileId, setConfirmDeleteFileId] = useState<
+    number | null
+  >(null);
+  // 【item 69 subtask 2213、D1レビュー指摘1】削除の失敗文面。
+  // 成否が分かるまでメニューは閉じないため、失敗時はこの文面を
+  // メニュー内に残して再試行できるようにする。
+  const [removeError, setRemoveError] = useState<string | null>(null);
+  // 【item 69 subtask 2213、D1レビュー指摘1】メニューを閉じる時は
+  // 削除確認と失敗文面も一緒にリセットする（確認表示のまま閉じて
+  // 開き直すと、いきなり削除確認から始まる事故を防ぐ）。外側タップ
+  // はサブタスク行の「…」と同じ fixed オーバーレイの作法で受ける。
+  const closeFileMenu = () => {
+    setMenuFileId(null);
+    setConfirmDeleteFileId(null);
+    setRemoveError(null);
+  };
+  // 【item 69 subtask 2213、D1レビュー指摘1】Esc でもメニューを閉じる。
+  useEffect(() => {
+    if (menuFileId == null) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") closeFileMenu();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [menuFileId]);
   if (item.files.length === 0) return null;
   const sortedFiles = filesNewestFirst(item.files);
   const olderCount = sortedFiles.length - 1;
@@ -10705,15 +10851,104 @@ function ItemFiles({
                     ダウンロード
                   </a>
                 )}
-                <button
-                  type="button"
-                  disabled={remove.isPending}
-                  onClick={() => remove.mutate(f.id)}
-                  aria-label={`${f.name}の登録を削除`}
-                  className="shrink-0 rounded-md px-1.5 py-1 text-xs text-[var(--dim)] disabled:opacity-50"
-                >
-                  削除
-                </button>
+                {/* 【item 69 subtask 1905、D1】「削除」はカード内の
+                    「…」へ。メニューを開いて「削除」を押すと確認
+                    を挟み、確定で登録を消す（押してすぐ消さない）。 */}
+                <span className="relative shrink-0">
+                  <button
+                    type="button"
+                    disabled={remove.isPending}
+                    aria-expanded={menuFileId === f.id}
+                    aria-label={`${f.name}の操作を開く`}
+                    onClick={() => {
+                      // 【item 69 subtask 2213、D1レビュー指摘1】
+                      // 閉じる時も別ファイルへ移る時も、削除確認と
+                      // 失敗文面をリセットする（残ったままだと次回
+                      // いきなり削除確認画面から始まる）。
+                      if (menuFileId === f.id) {
+                        closeFileMenu();
+                      } else {
+                        setMenuFileId(f.id);
+                        setConfirmDeleteFileId(null);
+                        setRemoveError(null);
+                      }
+                    }}
+                    className="rounded-md px-1.5 py-1 text-xs font-bold text-[var(--dim)] disabled:opacity-50"
+                  >
+                    …
+                  </button>
+                  {menuFileId === f.id && (
+                    <>
+                      <button
+                        type="button"
+                        aria-label="メニューを閉じる"
+                        onClick={closeFileMenu}
+                        className="fixed inset-0 z-10 cursor-default"
+                      />
+                      <span className="absolute right-0 top-full z-10 mt-1 flex min-w-36 flex-col rounded-md border border-[var(--border)] bg-[var(--surface)] p-1 shadow-[var(--sheet-shadow)]">
+                        {removeError != null && (
+                          <span
+                            role="alert"
+                            className="px-2 py-1.5 text-xs font-bold"
+                            style={{ color: "var(--prio-high)" }}
+                          >
+                            {removeError}
+                          </span>
+                        )}
+                        {confirmDeleteFileId === f.id ? (
+                          <>
+                            <span className="px-2 py-1.5 text-xs font-bold text-[var(--text)]">
+                              このファイルを削除しますか？
+                            </span>
+                            <button
+                              type="button"
+                              disabled={remove.isPending}
+                              onClick={() => {
+                                // 【item 69 subtask 2213、D1レビュー
+                                // 指摘1】成否を待ってから閉じる。成功
+                                // したらメニューを閉じ、失敗したら
+                                // メニューを開いたまま理由を出す。
+                                remove.mutate(f.id, {
+                                  onSuccess: () => {
+                                    closeFileMenu();
+                                  },
+                                  onError: () => {
+                                    setRemoveError(
+                                      "削除できませんでした。もう一度お試しください。",
+                                    );
+                                  },
+                                });
+                              }}
+                              aria-label={`${f.name}の登録の削除を確定する`}
+                              className="rounded px-2 py-1.5 text-left text-xs font-bold disabled:opacity-50"
+                              style={{ color: "var(--prio-high)" }}
+                            >
+                              {remove.isPending ? "削除中…" : "削除する"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteFileId(null)}
+                              aria-label={`${f.name}の削除をやめる`}
+                              className="rounded px-2 py-1.5 text-left text-xs font-bold text-[var(--dim)]"
+                            >
+                              やめる
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={remove.isPending}
+                            onClick={() => setConfirmDeleteFileId(f.id)}
+                            aria-label={`${f.name}の登録を削除`}
+                            className="rounded px-2 py-1.5 text-left text-xs font-bold text-[var(--dim)] disabled:opacity-50"
+                          >
+                            削除
+                          </button>
+                        )}
+                      </span>
+                    </>
+                  )}
+                </span>
               </div>
               <p className="mt-1 flex flex-wrap gap-x-2 text-[11px] text-[var(--dim)]">
                 {size && <span>{size}</span>}
@@ -10753,7 +10988,9 @@ function ItemFiles({
     ) : null;
   return (
     <div className={compact ? "mt-5" : "mt-2.5"}>
-      <p className="text-xs font-bold text-[var(--dim)]">
+      {/* item 69 subtask 1905（D1）：セクション見出しは16pxへ
+          （統合決定の寸法感）。 */}
+      <p className="text-base font-bold text-[var(--dim)]">
         成果物ファイル {item.files.length}件
       </p>
       <ul className="mt-1.5 space-y-1.5">
@@ -11693,7 +11930,10 @@ export function ItemDetailHeader({
       onClick={onClose}
       className="shrink-0 rounded px-2 py-1 text-sm text-[var(--dim)]"
     >
-      ✕
+      {/* item 69 subtask 1905（D1）：閉じる印は ▾（畳む）にする。
+          行側の展開表示も ▾／▸ で、詳細を閉じる＝行へ畳むのと
+          同じ操作であることを見た目で揃える。 */}
+      ▾
     </button>
   ) : null;
   return (
@@ -11706,8 +11946,11 @@ export function ItemDetailHeader({
         {shrunk ? (
           /* 縮小形（統合案イ）：高さ56pxの1本バー。数字24px＋
              案件名16px／700を1行省略（絶対に折り返さない）＋
-             状態ドットのみ。カテゴリ・担当・期間・更新は消す。
-             確認依頼がある時だけ暖色の「確認1」も出す。 */
+             状態ラベル。カテゴリ・担当・期間・更新は消す。
+             確認依頼がある時だけ暖色の「確認1」も出す。
+             【item 69 subtask 1905、D1】意味の分からないグレー
+             丸ドットは廃止し、状態はラベル付き表示へ統合する
+             （大きい形と同じ InboxStatusLabel の小さい版）。 */
           <div className="vis-detail-bar flex items-center gap-3">
             <InboxRankNumber
               rank={item.rank}
@@ -11731,21 +11974,30 @@ export function ItemDetailHeader({
                 確認1
               </span>
             )}
-            <InboxStatusDot status={effStatus} />
+            <InboxStatusLabel status={effStatus} small />
             {closeButton}
           </div>
         ) : (
-          /* 大きい形（統合案イ）：順位56pxを上に積み（右端に
-             状態チップ1個だけを下揃え）、12px下に案件名を全幅
-             26px／800で置く。メタは2行に圧縮する。 */
+          /* 大きい形（item 69 subtask 1905、D1：統合案イの56px
+             積み上げ形を改める）：順位はタイトルより小さく
+             （16px）、タイトル行の先頭にインラインで置く。案件名
+             は全幅26px／800で折り返し表示（切らない）。右端に
+             状態チップ1個＋閉じる ▾。顔アイコンと担当名はメタ
+             1行目に小さくまとめる。 */
           <>
-            <div className="flex items-end justify-between gap-3">
+            <div className="flex items-baseline gap-2">
               <InboxRankNumber
                 rank={item.rank}
                 status={effStatus}
-                size="detail"
+                size="detailSmall"
               />
-              <span className="flex shrink-0 items-center gap-2 pb-1.5">
+              <h3
+                className="vis-detail-title min-w-0 flex-1 break-words font-extrabold text-[var(--text)]"
+                style={{ fontSize: 26 }}
+              >
+                {item.title}
+              </h3>
+              <span className="flex shrink-0 items-center gap-2">
                 {hero ? (
                   <InboxHeroStatusChip status={effStatus} />
                 ) : (
@@ -11762,12 +12014,6 @@ export function ItemDetailHeader({
                 {closeButton}
               </span>
             </div>
-            <h3
-              className="vis-detail-title mt-3 break-words font-extrabold text-[var(--text)]"
-              style={{ fontSize: 26 }}
-            >
-              {item.title}
-            </h3>
             <div
               className="mt-2 space-y-0.5 text-[var(--dim)]"
               style={{ fontSize: 13 }}
@@ -11775,7 +12021,17 @@ export function ItemDetailHeader({
               <p className="flex flex-wrap items-center gap-x-2">
                 <span>{item.category}</span>
                 {item.people && (
-                  <span>{canonicalPeopleLabel(item.people)}</span>
+                  <span className="inline-flex items-center gap-1">
+                    {splitPeople(item.people).map((name) => (
+                      <PersonAvatar
+                        key={name}
+                        name={name}
+                        variant="idle"
+                        size={20}
+                      />
+                    ))}
+                    <span>{canonicalPeopleLabel(item.people)}</span>
+                  </span>
                 )}
               </p>
               <p className="flex flex-wrap items-center gap-x-2">
@@ -11885,18 +12141,12 @@ export function QueueDetail({
           <LinkifiedText text={item.status_note} />
         </p>
       )}
-      {/* 確認依頼のライフサイクル・掃除表示・「次」（subtask 1844）：
-          従来は行のヘッダー帯（作業中は緑面 .working-face）の中に
-          描かれていて、行を展開するとタイトル・メタが詳細ヘッダー
-          へ置き換わる一方でこの3つだけが帯に残り、「緑の箱に確認
-          依頼の状態と次の一手が混ざった」意味不明なバナーになって
-          いた（2026-11-29 本人指摘「ダサいし意味不明」）。行側は
-          展開時（detailOpen）に出すのをやめ、詳細の先頭（通常面）
-          へ寄せる。ライフサイクルはヘッダー直下の控えめな1行表示
-          （取り消し導線 WaitingRevertButton も同じ部品が持つ）、
-          「次」はラベル付きで通常面に出す。緑面は作業中行の帯と
-          ライブ面だけに使う現行ルールに揃える。 */}
-      <WaitingLifecycleDisplay item={item} now={now} />
+      {/* 構成順（item 69 subtask 1905、D1：カードと詳細の情報量整理
+          の統合決定）：タイトル全文（ヘッダー）→ 次 → 確認結果
+          ブロック → サブタスク → 成果物 → 結果報告。状態メモと
+          掃除表示はヘッダー直下の控えめな行のまま残す（タイトル
+          直下の状況把握のため）。未回答の確認依頼カードは従来
+          どおり報告の下（ジャンプの行き先）。 */}
       <QueueCleanupDisplay item={item} />
       {detailNextText && (
         <NextStepText
@@ -11917,6 +12167,10 @@ export function QueueDetail({
       {item.waiting_request && (
         <ItemDetailJump itemId={item.id} count={1} />
       )}
+      {/* 確認結果ブロック（item 69 subtask 1905、D1）：解決済み
+          応答のチップ＋コメント全文＋日時＋取り消しを1か所に。
+          旧「確認依頼：完了（…）」の行はここへ統合して消した。 */}
+      <WaitingResultBlock item={item} now={now} />
       {/* 【item 69 subtask 2045、ディベート統合案】サブタスク欄は
           SubtaskList へ委譲する（一のの行のく、タップ展開の操作、
           追加フォーム、完了の畳みを共通化）。サブタスク
@@ -12621,7 +12875,7 @@ function QueueRowView({
               <span className="mt-1 flex min-w-0 items-baseline gap-1 text-xs leading-snug">
                 <span
                   className="shrink-0 font-bold"
-                  style={{ color: "var(--next)" }}
+                  style={{ color: "var(--dim)" }}
                 >
                   次：
                 </span>
