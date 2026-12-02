@@ -314,22 +314,23 @@ describe("仕様書「4. サブタスク」の残要件は実装済み（item 69
     expect(html).not.toContain("を後ろへ移動");
     expect(html).not.toContain("を掴んで並べ替え");
     // ソース側：▲▼とグリップは編集モードの間だけ出す。
-    // 公開側の SubtaskList は D1 基点より後の subtask 2042 の
-    // 並べ替えモード整理で editMode が reorderMode へ改名済み。
-    // 判定の趣旨（編集モードの間だけ出す）は同じ。
+    // W3（sub 1881）で並べ替え専用の reorderMode は廃止され、
+    // 編集モード（editMode）に一本化された。判定の趣旨
+    // （編集モードの間だけ出す）は同じ。
     const listBlock = appSource.slice(
       appSource.indexOf("export function SubtaskList"),
       appSource.indexOf("/* サブタスク並べ替え（guide45）の見切り時間"),
     );
-    expect(listBlock).toContain("{reorderMode && !s.done && editingId !== s.id && (");
+    expect(listBlock).toContain("{editMode && !s.done && editingId !== s.id && (");
     expect(listBlock).toContain("を前へ移動");
   });
 
   test("ドラッグ説明文は常時出ない（編集モード時のみ）", () => {
     const html = renderStatic(makeItem());
     expect(html).not.toContain("掴んでドラッグ");
-    // ソース側：説明文は {reorderMode && (...)} の直下にある。
-    // 公開側の文面は D1 基点より後の整理で
+    // ソース側：説明文は {editMode && (...)} の直下にある。
+    // W3（sub 1881）で reorderMode は廃止され editMode に
+    // 一本化された。公開側の文面は D1 基点より後の整理で
     // 「⠿を掴んでドラッグ、または行の▲▼で順番を入れ替え」へ
     // 変わっている（趣旨：説明文は並べ替えモード時のみ）。
     const listBlock = appSource.slice(
@@ -338,7 +339,7 @@ describe("仕様書「4. サブタスク」の残要件は実装済み（item 69
     );
     const textIdx = listBlock.indexOf("⠿を掴んでドラッグ");
     expect(textIdx).toBeGreaterThan(0);
-    const gateIdx = listBlock.lastIndexOf("{reorderMode && (", textIdx);
+    const gateIdx = listBlock.lastIndexOf("{editMode && (", textIdx);
     expect(gateIdx).toBeGreaterThan(0);
     expect(textIdx - gateIdx).toBeLessThan(200);
   });

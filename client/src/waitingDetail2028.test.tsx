@@ -57,6 +57,17 @@
 // 「(件数 > 1 || モード中) && pendingDoneId == null」へ。
 // ④QueueDetail の描画テストと PersonAvatar の画像分岐の担保
 // を追加。
+// 【item 69 subtask 1881、W3：サブタスク表示の整理】2042 の形を
+// さらに整理した：通常行は状態の印（✓／○）＋タイトル（2行まで）
+// ＋担当アイコンだけ（名前の文字は出さない）、最低44px。見出し右
+// の「編集」を押した間だけチェック操作・グリップ・▲▼・追加欄と
+// 「追加」ボタンを出す（編集モード）。各行のコピー／編集／削除は
+// 44px角の「…」メニューへ移す。進捗は「0/1」と高さ4pxの細いバー
+// 1本（対応待ち詳細の開閉行の下にも付ける）。一覧は初期折りたたみ
+// （対応待ち詳細は showSubs=false が既定で、QueueDetail は作業用の
+// 展開詳細のため折りたたみを付けない判断。記録は
+// sub1881_work_20261202.md）。行タップで開くのは補足の表示だけに
+// し、操作ボタンは展開の中から外した。
 import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createElement } from "react";
@@ -306,36 +317,54 @@ describe("処方②：サブタスク行の展開式（ソース）", () => {
   });
 
   test("タイトルボタンで下段がタップで開く（subtask 2042 で単一開閉へ）", () => {
-    expect(appSource).toContain("サブタスク「${s.title}」の操作を");
+    expect(appSource).toContain("サブタスク「${s.title}」の詳しい情報を");
     expect(appSource).toContain("onClick={() => toggleRowOpen(s.id)}");
     // 開くのは一度に1行だけ（openRowId の単一管理）。
-    expect(appSource).toContain("{openRowId === s.id && !reorderMode && pendingDoneId == null && (");
+    expect(appSource).toContain("{openRowId === s.id && !editMode && pendingDoneId == null && (");
     expect(appSource).toContain(
       "const [openRowId, setOpenRowId] = useState<number | null>(null);",
     );
+    // 【item 69 subtask 1881、W3】下段は補足の表示だけ。操作ボタン
+    // は右端の「…」メニューへ移したため、展開の中には無い。
+    const openIdx = appSource.indexOf(
+      "{openRowId === s.id && !editMode && pendingDoneId == null && (",
+    );
+    const openBlock = appSource.slice(openIdx, openIdx + 600);
+    expect(openBlock).toContain("{subMeta(s)}");
+    expect(openBlock).not.toContain("CopyButton");
+    expect(openBlock).not.toContain("startEditing(s)");
   });
 
-  test("下段のボタンは高さ44以上、削除は右端で赤文字", () => {
+  test("「…」メニューのボタンは高さ44以上、削除は確認を挟む", () => {
     expect(appSource).toContain("min-h-11 min-w-11");
-    expect(appSource).toContain('className="min-h-11"');
+    // メニュー項目は44px以上の行ボタン。
     expect(appSource).toContain(
+      'className="block min-h-11 w-full px-3 py-2.5 text-left text-sm font-bold text-[var(--text)]"',
+    );
+    // 削除はメニューの中で確認を挟む（旧・展開下段の右端ボタンから移設）。
+    expect(appSource).toContain("このサブタスクを削除しますか？");
+    // 旧・展開下段の右端ボタン（ml-auto の削除ボタン）は無い。
+    expect(appSource).not.toContain(
       'className="ml-auto flex min-h-11 items-center rounded-md px-3 text-xs font-bold"',
     );
   });
 
-  test("1件だけの時は並べ替えボタン自体を出さない（subtask 2042）", () => {
-    expect(appSource).toContain(
-      "const movableCount = subs.filter((s) => !s.done).length;",
-    );
-    // 【subtask 2042 差し戻し修正】条件は「(movableCount > 1 ||
-    // reorderMode) && editingId == null && pendingDoneId == null」
-    // へ拡張した（モード中は件数が減っても「完了」を消さない、
-    // 失敗記録パネル表示中は出さない）。描画側の「1件だけなら
-    // 出ない」は下の描画テストで担保する。
-    expect(appSource).toContain(
-      "(movableCount > 1 || reorderMode) &&",
-    );
-    expect(appSource).not.toContain("singleMovable");
+  test("「編集」ボタンは件数に関わらず出る（item 69 subtask 1881、W3）", () => {
+    // 【W3】チェック操作・グリップ・▲▼・追加欄は編集モードの間だけ
+    // 出すため、ボタン自体は未完了の件数に関わらず出す（1件でも
+    // 0件でも、チェックや追加に入る導線として要る）。旧・並べ替え
+    // ボタンは未完了2件以上でしか出なかった（movableCount による
+    // 条件付けは廃止）。
+    expect(appSource).not.toContain("movableCount");
+    expect(appSource).not.toContain("サブタスクの並べ替えを始める");
+    expect(appSource).not.toContain("サブタスクの並べ替えを終える");
+    // 編集ボタンの条件は「編集中でも失敗記録パネル表示中でもない」
+    // だけ（件数条件は無い）。
+    expect(appSource).toContain("const editButton =");
+    expect(appSource).toContain("editingId == null && pendingDoneId == null ? (");
+    expect(appSource).toContain("サブタスクの編集を始める");
+    expect(appSource).toContain("サブタスクの編集を終える");
+    expect(appSource).toContain("{editMode ? \"完了\" : \"編集\"}");
   });
 
   test("入力欄は横いっぱい、「追加」は欄の右内側、「詳細」はその下", () => {
@@ -415,7 +444,7 @@ describe("処方③：タイトル下の副題", () => {
 });
 
 describe("処方③：サブタスクの開閉行", () => {
-  test("対応待ち詳細では「サブタスク 0/1 ›」の1行だけで、特大の数字とバーは出ない", () => {
+  test("対応待ち詳細では「サブタスク 0/1 ›」＋4pxの細いバー（W3）", () => {
     const item = makeItem({ subtask_count: 1, subtask_done_count: 0 });
     const html = renderItemCard(item, {
       compact: true,
@@ -425,6 +454,10 @@ describe("処方③：サブタスクの開閉行", () => {
     });
     expect(html).toContain("サブタスク 0/1");
     expect(html).toContain("サブタスク（0/1）");
+    // 【item 69 subtask 1881、W3】開閉行の下に「0/1」と高さ4pxの
+    // 細いバー1本を残す（統合決定）。特大の数字は出ない。
+    expect(html).toContain('role="progressbar"');
+    expect(html).toContain("サブタスク進捗 0/1");
     expect(html).not.toContain("vis-num");
     expect(html).not.toContain("font-size:40");
     expect(html).not.toContain("▸ サブタスクを表示");
@@ -540,7 +573,7 @@ describe("再レビュー修正：サブタスク 0 件でも追加フォーム�
     expect(html).not.toContain("▸ サブタスクを表示");
   });
 
-  test("サブタスク 0 件の SubtaskList にも追加への導線（＋追加）がある", () => {
+  test("サブタスク 0 件の SubtaskList にも追加への導線（「編集」）がある", () => {
     const emptyItem = {
       id: 78,
       title: "進捗ボード UI改善",
@@ -562,12 +595,13 @@ describe("再レビュー修正：サブタスク 0 件でも追加フォーム�
         }),
       ),
     );
-    // 【subtask 2042、くろにゃんレイアウト処方】追加は一覧末尾の
-    // 「＋追加」から開く形に変わったため、0件でもこのボタンが
-    // あり、フォーム本体は開くまで出ない（到達可能性はボタンで
-    // 担保する）。
-    expect(html).toContain("＋追加");
-    expect(html).toContain("へのサブタスク追加を開く");
+    // 【item 69 subtask 1881、W3】追加欄は編集モードの間だけ出す
+    // ため、0件でも「編集」ボタンがあり、通常時は「＋追加」は出ない
+    // （到達可能性は「編集」ボタンで担保する）。
+    expect(html).toContain("サブタスクの編集を始める");
+    expect(html).toContain("編集");
+    expect(html).not.toContain("＋追加");
+    expect(html).not.toContain("へのサブタスク追加を開く");
     expect(html).not.toContain("サブタスクを追加（例：資料を作る）");
   });
 });
@@ -602,7 +636,7 @@ describe("【subtask 2042】背景の色分岐は全廃し、全タブ共通の�
   });
 });
 
-describe("【subtask 2042】くろにゃんレイアウト処方：サブタスク行", () => {
+describe("【item 69 subtask 1881、W3】サブタスク行（2042 の処方を整理）", () => {
   function makeSub(overrides: object = {}) {
     return {
       id: 11,
@@ -657,57 +691,70 @@ describe("【subtask 2042】くろにゃんレイアウト処方：サブタス�
     );
   }
 
-  test("通常行はチェック欄＋タイトル（2行まで）＋顔と名前だけ（描画）", () => {
+  test("通常行は状態の印＋タイトル（2行まで）＋担当アイコンだけ（描画）", () => {
     const html = renderSubtaskList([
       makeSub(),
       makeSub({ id: 12, title: "もう1件のサブタスク", sort_order: 1 }),
     ]);
-    // 左は44pxのチェック欄、残りは本文。
+    // 左は44pxの状態の印（未完了は○）、残りは本文。
     expect(html).toContain("w-11");
+    expect(html).toContain("○");
+    // 通常時はチェック操作は出ない（チェックボックス自体が無い）。
+    expect(html).not.toContain('type="checkbox"');
     // タイトルは通常2行まで。
     expect(html).toContain("line-clamp-2");
-    // 顔＋名前はタイトル下の1行。名前は折り返さず末尾省略
-    // （幅360px相当で担当名が割れないための形）。
-    expect(html).toContain("truncate");
-    expect(html).toContain("ひろむ");
+    // 担当アイコンはタイトル下の1行（22px）。名前の文字は出さず、
+    // title（ホバー／長押し）で確認できる。
+    expect(html).toContain("width:22px");
+    expect(html).toContain('title="ひろむ"');
+    expect(html).not.toContain("truncate");
     // 通常時はグリップ・▲▼・操作ボタン（コピー／編集／削除）は
-    // 出ない。全操作は行タップの展開と並べ替えモードの中にある。
+    // 出ない。操作は各行の「…」と編集モードの中にある。
     expect(html).not.toContain("を掴んで並べ替え");
     expect(html).not.toContain("を前へ移動");
     expect(html).not.toContain("を後ろへ移動");
     expect(html).not.toContain("の確認用テキストをコピー");
     expect(html).not.toContain("を編集");
     expect(html).not.toContain("を削除");
-    // 追加は「＋追加」。未完了が2件あるので並べ替えボタンは出る。
-    expect(html).toContain("＋追加");
-    expect(html).toContain("サブタスクの並べ替えを始める");
+    // 各行の右端に44px角の「…」がある。
+    expect(html).toContain("の操作を開く");
+    expect(html).toContain("h-11 w-11");
+    // 追加欄は編集モードの間だけ。通常時は「＋追加」も出ない。
+    expect(html).not.toContain("＋追加");
+    // 見出し右の「編集」ボタンは出る（未完了2件）。
+    expect(html).toContain("サブタスクの編集を始める");
   });
 
-  test("未完了が1件だけなら並べ替えボタンは出ない（描画）", () => {
+  test("未完了が1件だけでも「編集」ボタンは出る（描画）", () => {
     const html = renderSubtaskList([makeSub()]);
-    expect(html).not.toContain("サブタスクの並べ替えを始める");
-    expect(html).toContain("＋追加");
+    expect(html).toContain("サブタスクの編集を始める");
+    expect(html).not.toContain("＋追加");
   });
 
-  test("並べ替えモードの構造（ソース）", () => {
-    // 【item 69 subtask 2045、ディベート統合案】並べ替えモードは
-    // SubtaskList に一本化し、QueueDetail は SubtaskList へ委譲
-    // する（SubtaskList と QueueDetail で操作仕様を統一）。
-    // QueueDetail 側の独自モード（subReorderMode）は廃止。
+  test("編集モードの構造（ソース）", () => {
+    // 【item 69 subtask 1881、W3】編集モードは SubtaskList に
+    // 一本化し、QueueDetail は SubtaskList へ委譲する
+    // （SubtaskList と QueueDetail で操作仕様を統一）。
+    // QueueDetail 側の独自モード（subReorderMode）は廃止（2042 のまま）。
     expect(appSource).toContain(
-      "const [reorderMode, setReorderMode] = useState(false);",
+      "const [editMode, setEditMode] = useState(false);",
     );
     expect(appSource).not.toContain("subReorderMode");
+    expect(appSource).not.toContain("reorderMode");
     expect(appSource).toContain("<SubtaskList item={fullItem} now={now} />");
     // ▲▼はモードの間だけ右に出る。
     expect(appSource).toContain(
-      "{reorderMode && !s.done && editingId !== s.id && (",
+      "{editMode && !s.done && editingId !== s.id && (",
     );
     // モードの間は行タップの展開を止める。
-    expect(appSource).toContain("{openRowId === s.id && !reorderMode && pendingDoneId == null && (");
+    expect(appSource).toContain("{openRowId === s.id && !editMode && pendingDoneId == null && (");
+    // チェック操作・グリップ・追加欄もモードの間だけ。追加は
+    // editMode の中で「＋追加」から開く。
+    expect(appSource).toContain("{editMode &&");
+    expect(appSource).toContain("へのサブタスク追加を開く");
   });
 
-  test("削除は右端に離して確認を挟む（ソース）", () => {
+  test("削除は「…」メニューの中で確認を挟む（ソース）", () => {
     expect(appSource).toContain("このサブタスクを削除しますか？");
     expect(appSource).toContain("onClick={() => setConfirmDeleteId(s.id)}");
     expect(appSource).toContain("を削除する");
@@ -716,12 +763,14 @@ describe("【subtask 2042】くろにゃんレイアウト処方：サブタス�
     );
   });
 
-  test("追加は「＋追加」から開き、中に「詳細」が残る（ソース）", () => {
+  test("追加は編集モードの「＋追加」から開き、中に「詳細」が残る（ソース）", () => {
     expect(appSource).toContain(
       "const [addOpen, setAddOpen] = useState(false);",
     );
     expect(appSource).toContain("へのサブタスク追加を開く");
     expect(appSource).toContain("サブタスク追加の詳細欄を");
+    // 【item 69 subtask 1881、W3】追加欄は編集モードの間だけ出す。
+    expect(appSource).toContain("{editMode &&");
   });
 
   test("作業中の強調は緑リング＋「作業中」文字だけ、緑点なし（描画）", () => {
@@ -751,7 +800,7 @@ describe("【subtask 2042】くろにゃんレイアウト処方：サブタス�
     expect(appSource).toContain("if (pendingDoneId != null) return;");
     // 描画条件にも排他が入っている。
     expect(appSource).toContain(
-      "{openRowId === s.id && !reorderMode && pendingDoneId == null && (",
+      "{openRowId === s.id && !editMode && pendingDoneId == null && (",
     );
     // パネルが開いたら開いていた展開は閉じる。
     expect(appSource).toContain(
@@ -832,12 +881,13 @@ describe("【subtask 2042 差し戻し修正】追加の閉じ導線・並べ替
     );
   }
 
-  test("追加フォームは初期状態では閉じていて「＋追加」だけが出る（描画）", () => {
+  test("追加フォームは通常時は出ず、「編集」が導線になる（描画）", () => {
     const html = renderSubtaskList([makeSub()]);
-    // 開くボタンは出る。
-    expect(html).toContain("へのサブタスク追加を開く");
-    expect(html).toContain("＋追加");
-    // フォーム本体（入力欄・詳細・閉じる）は出ない。
+    // 「編集」ボタンは出る。
+    expect(html).toContain("サブタスクの編集を始める");
+    // 通常時は「＋追加」もフォーム本体も出ない（追加欄は編集モードだけ）。
+    expect(html).not.toContain("へのサブタスク追加を開く");
+    expect(html).not.toContain("＋追加");
     expect(html).not.toContain("にサブタスクを追加");
     expect(html).not.toContain("サブタスク追加の詳細欄を");
     expect(html).not.toContain("サブタスク追加フォームを閉じる");
@@ -859,12 +909,15 @@ describe("【subtask 2042 差し戻し修正】追加の閉じ導線・並べ替
     );
   });
 
-  test("並べ替えボタンの条件：モード中は消えず、失敗パネル表示中は出さない（ソース）", () => {
+  test("編集ボタンの条件：件数に関わらず出し、失敗パネル表示中は出さない（ソース）", () => {
     // SubtaskList 側。QueueDetail は SubtaskList へ委譲する
     // （item 69 subtask 2045、ディベート統合案：操作仕様の統一）
     // ため、QueueDetail 側の独自の並べ替えボタン条件は無い。
     // 旧条件（orderedSubs…／subReorderMode）は委譲で廃止。
-    expect(appSource).toContain("(movableCount > 1 || reorderMode) &&");
+    // 【item 69 subtask 1881、W3】件数条件（movableCount）は廃止し、
+    // 「編集」ボタンは件数に関わらず出す。
+    expect(appSource).toContain("const editButton =");
+    expect(appSource).not.toContain("movableCount");
     expect(appSource).not.toContain("subReorderMode");
     expect(appSource).not.toContain(
       "orderedSubs.filter((x) => !x.done).length > 1 ||",
@@ -883,19 +936,21 @@ describe("【subtask 2042 差し戻し修正】追加の閉じ導線・並べ替
     );
   });
 
-  test("顔＋名前の行は行タップの button の内側にある（描画）", () => {
+  test("担当アイコンの行は行タップの button の内側にある（描画）", () => {
     const html = renderSubtaskList([
       makeSub(),
       makeSub({ id: 12, title: "もう1件のサブタスク", sort_order: 1 }),
     ]);
-    const btnStart = html.indexOf("の操作を開く");
+    const btnStart = html.indexOf("の詳しい情報を開く");
     expect(btnStart).toBeGreaterThan(-1);
     const btnHtml = html.slice(btnStart, html.indexOf("</button>", btnStart));
-    // タイトルだけでなく、顔＋名前（末尾省略の名前）も button 内。
+    // タイトルだけでなく、担当アイコン（22px）も button 内。
+    // 名前の文字は出さず、title で確認できる。
     expect(btnHtml).toContain("確認サブタスク");
-    expect(btnHtml).toContain("ひろむ");
-    expect(btnHtml).toContain("truncate");
-    // 顔＋名前行は通常時（button 内）と並べ替え時（button 外）の
+    expect(btnHtml).toContain("width:22px");
+    expect(btnHtml).toContain('title="ひろむ"');
+    expect(btnHtml).not.toContain("truncate");
+    // 担当アイコン行は通常時（button 内）と編集時（button 外）の
     // 両方で同じ部品を使う。
     expect(
       (appSource.match(/<SubtaskPeopleLine s=\{s\} now=\{now\} \/>/g) ?? [])
@@ -925,29 +980,33 @@ describe("【subtask 2042 差し戻し修正】追加の閉じ導線・並べ替
     expect(initialHtml).toContain("box-shadow:0 0 0 2px var(--working)");
   });
 
-  test("QueueDetail でも行はチェック欄＋タイトル＋顔と名前で、並べ替えボタンが出る（描画）", () => {
+  test("QueueDetail でも行は状態の印＋タイトル＋担当アイコンで、「編集」ボタンが出る（描画）", () => {
     const html = renderQueueDetail([
       makeSub(),
       makeSub({ id: 12, title: "もう1件のサブタスク", sort_order: 1 }),
     ]);
     expect(html).toContain("確認サブタスク");
     expect(html).toContain("もう1件のサブタスク");
-    // 左は44pxのチェック欄。
+    // 左は44pxの状態の印（未完了は○）。
     expect(html).toContain("w-11");
-    // 顔＋名前はタイトル下（末尾省略）。
-    expect(html).toContain("truncate");
-    expect(html).toContain("ひろむ");
-    // 未完了が2件あるので並べ替えボタンは出る。通常時は
-    // グリップ・▲▼は出ない。
-    expect(html).toContain("サブタスクの並べ替えを始める");
+    expect(html).toContain("○");
+    // 担当アイコンは22px。名前の文字は出さず title で確認できる。
+    expect(html).toContain("width:22px");
+    expect(html).toContain('title="ひろむ"');
+    // 「編集」ボタンと各行の「…」が出る。通常時はグリップ・▲▼・
+    // 「＋追加」は出ない。
+    expect(html).toContain("サブタスクの編集を始める");
+    expect(html).toContain("の操作を開く");
     expect(html).not.toContain("を掴んで並べ替え");
     expect(html).not.toContain("を前へ移動");
+    expect(html).not.toContain("＋追加");
   });
 
-  test("QueueDetail で未完了が1件だけなら並べ替えボタンは出ない（描画）", () => {
+  test("QueueDetail で未完了が1件だけでも「編集」ボタンは出る（描画）", () => {
     const html = renderQueueDetail([makeSub()]);
-    expect(html).not.toContain("サブタスクの並べ替えを始める");
+    expect(html).toContain("サブタスクの編集を始める");
     expect(html).toContain("確認サブタスク");
+    expect(html).not.toContain("＋追加");
   });
 });
 
@@ -1089,15 +1148,19 @@ describe("再レビュー修正：!compact では案件名がタイトルに出�
 });
 
 describe("再レビュー修正：行コンテナとボタン行の折り返し", () => {
-  test("サブタスク行の親は flex-wrap 付きで、下段のボタン行も折り返す（ソース）", () => {
+  test("サブタスク行の親は flex-wrap 付き（ソース）", () => {
     // 行コンテナ（li）はもともと flex-wrap 付き（basis-full の下段
-    // が次の段へ落ちる）。下段のボタン行は再レビューで付けた。
+    // が次の段へ落ちる）。
     expect(appSource).toContain(
-      'className="flex flex-wrap items-center gap-x-2 gap-y-0 text-sm"',
+      'className="flex flex-wrap items-start gap-x-2 gap-y-0 text-sm"',
     );
-    expect(appSource).toContain(
+    // 【item 69 subtask 1881、W3】旧・展開下段のボタン行
+    // （コピー／編集／削除の横並び）は「…」メニューへ移したため
+    // 無い。メニュー項目は縦に並ぶ（折り返し不要）。
+    expect(appSource).not.toContain(
       'className="mt-1 flex flex-wrap items-center gap-1.5"',
     );
+    expect(appSource).toContain('role="menu"');
   });
 });
 
