@@ -8,7 +8,9 @@ import {
   collectOpenedReportMs,
   formatReportGroupLabel,
   groupReportSheetItems,
+  initialExpandedReportIds,
   maxOpenedReportMs,
+  maxUnreadReportMs,
   reportSheetIsUnread,
   reportSheetTimeLabel,
   visibleReportSheetItems,
@@ -180,6 +182,74 @@ describe("collectOpenedReportMs / maxOpenedReportMs", () => {
   });
 });
 
+describe("maxUnreadReportMs / initialExpandedReportIds（subtask 2071）", () => {
+  // シートを開いたら未読は既読にする。開いた瞬間の既読化は
+  // マウント時の effect で行うため、静的描画ではヘルパーで見る。
+  test("未読のうち最も新しい書いた日時を返す", () => {
+    expect(
+      maxUnreadReportMs(
+        [
+          item({ id: 1, report_updated_at: "2026-11-29T22:05:00+09:00" }),
+          item({ id: 2, report_updated_at: "2026-11-30T06:12:00+09:00" }),
+        ],
+        new Date("2026-11-29T00:00:00+09:00").getTime(),
+      ),
+    ).toBe(new Date("2026-11-30T06:12:00+09:00").getTime());
+  });
+
+  test("既読だけなら null（既読化しない）", () => {
+    expect(
+      maxUnreadReportMs(
+        [item({ id: 1, report_updated_at: "2026-11-29T22:05:00+09:00" })],
+        new Date("2026-11-30T06:00:00+09:00").getTime(),
+      ),
+    ).toBeNull();
+  });
+
+  test("report_updated_at の無い報告は対象外", () => {
+    expect(
+      maxUnreadReportMs(
+        [item({ id: 1, updated_at: "2026-11-30T06:12:00+09:00" })],
+        0,
+      ),
+    ).toBeNull();
+  });
+
+  test("最初から展開するのは未読のIDと initialExpandedId", () => {
+    const ids = initialExpandedReportIds(
+      [
+        item({ id: 1, report_updated_at: "2026-11-30T06:12:00+09:00" }),
+        item({ id: 2, report_updated_at: "2026-11-30T05:00:00+09:00" }),
+        item({ id: 3, report_updated_at: "2026-11-29T22:05:00+09:00" }),
+      ],
+      new Date("2026-11-30T05:30:00+09:00").getTime(),
+      3,
+    );
+    // 06:12 の報告だけが未読で、initialExpandedId の 3 も含まれる。
+    expect([...ids].sort()).toEqual([1, 3]);
+  });
+
+  test("initialExpandedId が無ければ未読だけが展開対象", () => {
+    const ids = initialExpandedReportIds(
+      [
+        item({ id: 1, report_updated_at: "2026-11-30T06:12:00+09:00" }),
+        item({ id: 2, report_updated_at: "2026-11-30T05:00:00+09:00" }),
+      ],
+      new Date("2026-11-30T05:30:00+09:00").getTime(),
+    );
+    expect([...ids]).toEqual([1]);
+  });
+
+  test("未読も initialExpandedId も無ければ空", () => {
+    expect(
+      initialExpandedReportIds(
+        [item({ id: 1, report_updated_at: "2026-11-30T06:12:00+09:00" })],
+        new Date("2026-11-30T07:00:00+09:00").getTime(),
+      ).size,
+    ).toBe(0);
+  });
+});
+
 describe("ReportListSheet", () => {
   test("件数・日付グループ・行が出る", () => {
     const html = renderToStaticMarkup(
@@ -235,9 +305,11 @@ describe("ReportListSheet", () => {
     expect(html).toContain("結果報告はまだありません。");
   });
 
-  // AI Studioレビュー・高①の修正（subtask 1986）：既読化は閲覧中では
-  // なく閉じるときにまとめて行う。説明文もその動きに合わせる。
-  test("説明文が「閉じるときにまとめて既読化」と一致する", () => {
+  // subtask 2071（2026-12-01 本人指示）：シートを開いたら未読は
+  // 既読にする。未読は最初から展開して表示される。説明文もその
+  // 動きに合わせる（旧文「閉じるときに、開いた報告とそれ以前が
+  // 既読になります。」は 1986 の閉じる時ルールの名残で廃止）。
+  test("説明文が「開くと未読が展開されて既読になる」と一致する", () => {
     const html = renderToStaticMarkup(
       <ReportListSheet
         items={[item({ id: 1 })]}
@@ -250,9 +322,11 @@ describe("ReportListSheet", () => {
       />,
     );
     expect(html).toContain(
+      "未読の報告は最初から開いて表示され、既読になります。",
+    );
+    expect(html).not.toContain(
       "閉じるときに、開いた報告とそれ以前が既読になります。",
     );
-    expect(html).not.toContain("本文を開いた報告から既読になります。");
   });
 
   // タブ集約T5指摘3件目・subtask 1981：長い案件名の専用テスト。
@@ -278,7 +352,9 @@ describe("ReportListSheet", () => {
 
   // subtask 2021：ホームの報告行タップから開くときは、対象の報告を
   // 最初から展開して本文を見せる（編集フォームへは飛ばない）。
-  test("initialExpandedId の報告だけが最初から展開される", () => {
+  // subtask 2071：未読も最初から展開されるため、initialExpandedId
+  // だけを分離して見るには両方を既読にしてから渡す。
+  test("initialExpandedId の報告だけが最初から展開される（両方既読の場合）", () => {
     const html = renderToStaticMarkup(
       <ReportListSheet
         items={[
@@ -286,7 +362,7 @@ describe("ReportListSheet", () => {
           item({ id: 2, report_updated_at: "2026-11-30T05:00:00+09:00" }),
         ]}
         now={NOW}
-        lastSeenMs={0}
+        lastSeenMs={new Date("2026-11-30T07:00:00+09:00").getTime()}
         onMarkRead={() => {}}
         onOpenItem={() => {}}
         renderBody={(i) => `本文${i.id}`}
@@ -299,12 +375,36 @@ describe("ReportListSheet", () => {
     expect(html).toContain('aria-expanded="true"');
   });
 
-  test("initialExpandedId が無ければ何も展開されない", () => {
+  // subtask 2071：initialExpandedId が無くても、未読の報告は最初から
+  // 展開される。既読の報告は畳まれたまま。
+  test("initialExpandedId が無くても未読は最初から展開され、既読は畳まれたまま", () => {
+    const html = renderToStaticMarkup(
+      <ReportListSheet
+        items={[
+          item({ id: 1, report_updated_at: "2026-11-30T06:12:00+09:00" }),
+          item({ id: 2, report_updated_at: "2026-11-30T05:00:00+09:00" }),
+        ]}
+        now={NOW}
+        lastSeenMs={new Date("2026-11-30T05:30:00+09:00").getTime()}
+        onMarkRead={() => {}}
+        onOpenItem={() => {}}
+        renderBody={(i) => `本文${i.id}`}
+        onClose={() => {}}
+      />,
+    );
+    // 06:12 の報告だけが未読で展開される。05:00 の報告は既読で畳まれる。
+    expect(html).toContain("本文1");
+    expect(html).not.toContain("本文2");
+    expect(html).toContain('aria-expanded="true"');
+    expect(html).toContain('aria-expanded="false"');
+  });
+
+  test("未読が無ければ何も展開されない", () => {
     const html = renderToStaticMarkup(
       <ReportListSheet
         items={[item({ id: 1, report_updated_at: "2026-11-30T06:12:00+09:00" })]}
         now={NOW}
-        lastSeenMs={0}
+        lastSeenMs={new Date("2026-11-30T07:00:00+09:00").getTime()}
         onMarkRead={() => {}}
         onOpenItem={() => {}}
         renderBody={(i) => `本文${i.id}`}
@@ -375,6 +475,34 @@ describe("ReportListSheet", () => {
         renderBody={(i) => `本文${i.id}`}
         onClose={() => {}}
         initialExpandedId={25}
+      />,
+    );
+    expect(html).toContain("案件25");
+    expect(html).toContain("本文25");
+    expect(html).not.toContain("さらに");
+  });
+
+  // subtask 2071：未読が21件目以降にある場合も、未読は最初から
+  // 展開して表示するため全件表示で開く。
+  test("未読が21件目以降でも全件表示で本文が出る", () => {
+    const items = Array.from({ length: 25 }, (_, i) =>
+      item({
+        id: i + 1,
+        // 25件目だけを未読にする（それ以外は report_updated_at 無し
+        // なので未読判定の対象外）。
+        report_updated_at:
+          i + 1 === 25 ? "2026-11-30T06:12:00+09:00" : null,
+      }),
+    );
+    const html = renderToStaticMarkup(
+      <ReportListSheet
+        items={items}
+        now={NOW}
+        lastSeenMs={0}
+        onMarkRead={() => {}}
+        onOpenItem={() => {}}
+        renderBody={(i) => `本文${i.id}`}
+        onClose={() => {}}
       />,
     );
     expect(html).toContain("案件25");
