@@ -1,12 +1,14 @@
 // 報告の全文一覧シート（タブ集約T2・subtask 1980）。
 // 第4章「報告」の「全文一覧（n件）を見る」から開く。報告タブへの
 // 切り替えではなく、下部のシートで全文一覧を出す。最初20件、新しい
-// 順、日付グループ化。既読は閲覧中には付けない（2026-11-17 の設計
-// どおり、閲覧中は reportLastSeenMs を動かさない）。本文を開いた
-// 報告の書いた日時はシート内でためておき、シートを閉じるときに
-// まとめて「最後に見た時刻」を進める（AI Studioレビュー・高①の
-// 修正、subtask 1986。開いた瞬間に進めるとサマリのクエリキーが
-// 変わってシートごとアンマウントされていた）。
+// 順、日付グループ化。既読ルール（subtask 2071、2026-12-01 本人指示）：
+// シートを開いたら未読は既読にする。未読の報告は最初から展開して
+// 表示するため、見ずに既読になる事故は起きない。開いた瞬間の既読化は
+// サマリのクエリキーを切り替えるが、placeholderData: keepPreviousData
+// でシートはアンマウントされない（subtask 1986 の保険）。開いた報告の
+// 本文は LazyReportText が遅延取得で出すため、既読化でサマリ同梱の
+// 本文が落ちても表示は続く。閉じるときの既読化（subtask 1986）は、
+// 開いたあとに届いた未読への保険として残す。
 // ホームの報告行（第1章の未読報告・第4章の本日の報告）タップから
 // 開くときは initialExpandedId で対象の報告を指定し、最初から
 // その報告を展開して本文を見せる（subtask 2021：以前は報告行が
@@ -19,8 +21,9 @@
 // （主役）の3段。ドットは未読＝青い塗り（--unread-report、従来の
 // 未読ドットの意味を維持）、既読＝中抜きで、文字（未読／既読）も
 // 併記して色だけに頼らない。機能（新しい順・日付グループ・未読
-// 判定・行タップ展開・閉じるときの既読化・件数表示）は従来どおり。
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+// 判定・行タップ展開・開いたときの既読化・件数表示）は従来どおり。
+// 閉じるときの既読化は、開いたあとに届いた未読への保険として残す。
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { isoDateKey, isoTime, localDateKey } from "./todayPlans";
 
 /** シートに渡す報告1件分の形（SummaryItem の必要分だけ）。 */
@@ -122,6 +125,41 @@ export function maxOpenedReportMs(opened: readonly number[]): number | null {
   return Math.max(...opened);
 }
 
+/** シートを開いたときに既読にする未読のうち最も新しい書いた日時
+    （subtask 2071）。未読が無ければ null（その場合は既読化しない）。
+    未読判定は reportSheetIsUnread と同じ規則（report_updated_at が
+    無い報告は対象外）。 */
+export function maxUnreadReportMs(
+  items: readonly ReportSheetItem[],
+  lastSeenMs: number,
+): number | null {
+  let max: number | null = null;
+  for (const item of items) {
+    if (!reportSheetIsUnread(item, lastSeenMs)) continue;
+    if (!item.report_updated_at) continue;
+    const ms = Date.parse(item.report_updated_at);
+    if (Number.isNaN(ms)) continue;
+    if (max === null || ms > max) max = ms;
+  }
+  return max;
+}
+
+/** シートを開いたときに最初から展開しておく報告のID（subtask 2071）。
+    未読の報告はすべて展開し、ホームの報告行タップから開くときの
+    initialExpandedId も含める。 */
+export function initialExpandedReportIds(
+  items: readonly ReportSheetItem[],
+  lastSeenMs: number,
+  initialExpandedId?: number | null,
+): ReadonlySet<number> {
+  const ids = new Set<number>();
+  for (const item of items) {
+    if (reportSheetIsUnread(item, lastSeenMs)) ids.add(item.id);
+  }
+  if (initialExpandedId != null) ids.add(initialExpandedId);
+  return ids;
+}
+
 /** 最初に出す範囲。showAll なら全件。 */
 export function visibleReportSheetItems<T extends ReportSheetItem>(
   items: readonly T[],
@@ -201,13 +239,14 @@ export function ReportListSheet<T extends ReportSheetItem>({
       で開く。指定した報告は「本文を開いた」扱いで、閉じるときの
       既読化候補に最初から含める（行タップで開いた場合と同じ）。 */
   initialExpandedId?: number | null;
-  /** シートを閉じるときに一度だけ呼ぶ。引数は、閉じるまでに本文を
-      開いた報告のうち最も新しい書いた日時（ミリ秒）。呼び出し側で
+  /** シートを開いたときに一度だけ呼ぶ。引数は、開いた時点で未読
+      だった報告のうち最も新しい書いた日時（ミリ秒）。呼び出し側で
       「最後に見た時刻」をその日時まで進める（その報告とそれ以前が
-      既読になる。より新しい報告は未読のまま）。何も開いていなけれ
-      ば呼ばない。閲覧中に呼ぶとサマリのクエリキーが変わってシート
-      ごとアンマウントされるため、閉じるまで呼ばないこと（AI Studio
-      レビュー・高①の修正、subtask 1986）。 */
+      既読になる。より新しい報告は未読のまま）。未読が無ければ呼ば
+      ない。開いた瞬間に呼ぶとサマリのクエリキーが切り替わるが、
+      placeholderData: keepPreviousData でシートはアンマウントされ
+      ない（subtask 1986 の保険）。閉じるときの既読化は、開いたあと
+      に届いた未読への保険として別に残す（subtask 2071）。 */
   onMarkRead: (reportUpdatedAtMs: number) => void;
   onOpenItem: (id: number) => void;
   /** 本文の描画（呼び出し側の LazyReportText を使う。未読はサマリ
@@ -218,18 +257,45 @@ export function ReportListSheet<T extends ReportSheetItem>({
   renderFiles?: (item: T) => ReactNode;
   onClose: () => void;
 }): ReactNode {
-  const [expandedId, setExpandedId] = useState<number | null>(
-    initialExpandedId ?? null,
+  // 未読の報告は最初から展開しておく（subtask 2071）。タップで
+  // 1件ずつ開閉できるよう、展開はIDの集合で持つ（従来は1件だけの
+  // expandedId だった）。initialExpandedId も集合に含める。
+  const [expandedIds, setExpandedIds] = useState<ReadonlySet<number>>(() =>
+    initialExpandedReportIds(items, lastSeenMs, initialExpandedId),
   );
   // 初期展開の対象が最初の20件より後ろにある場合は、展開行が
-  // 見えるよう全件表示で開く。
+  // 見えるよう全件表示で開く。未読が20件より後ろにある場合も同じ
+  // （未読は最初から展開して表示するため、隠れたままにしない）。
   const [showAll, setShowAll] = useState<boolean>(() => {
-    if (initialExpandedId == null) return false;
-    const idx = items.findIndex((i) => i.id === initialExpandedId);
-    return idx >= REPORT_SHEET_INITIAL_COUNT;
+    const beyondInitialCount = (id: number) => {
+      const idx = items.findIndex((i) => i.id === id);
+      return idx >= REPORT_SHEET_INITIAL_COUNT;
+    };
+    if (initialExpandedId != null && beyondInitialCount(initialExpandedId))
+      return true;
+    return items.some(
+      (i) => reportSheetIsUnread(i, lastSeenMs) && beyondInitialCount(i.id),
+    );
   });
-  // 閉じるときの既読化候補（本文を開いた報告の書いた日時）。閲覧中は
-  // ここへためるだけで onMarkRead は呼ばない（2026-11-17 の設計）。
+  // シートを開いたら未読は既読にする（subtask 2071、2026-12-01
+  // 本人指示）。未読は最初から展開して表示されるため、見ずに既読
+  // になる事故は起きない。マウント時に一度だけ呼ぶ（ref で二重
+  // 呼びを防ぐ）。未読が無ければ呼ばない。
+  const openMarkMs = useMemo(
+    () => maxUnreadReportMs(items, lastSeenMs),
+    [items, lastSeenMs],
+  );
+  const markedAtOpenRef = useRef(false);
+  useEffect(() => {
+    if (markedAtOpenRef.current) return;
+    markedAtOpenRef.current = true;
+    if (openMarkMs !== null) onMarkRead(openMarkMs);
+  }, [openMarkMs, onMarkRead]);
+  // 閉じるときの既読化候補（本文を開いた報告の書いた日時）。開いた
+  // あとに届いた未読への保険として、閲覧中はここへためるだけで
+  // onMarkRead は呼ばない（subtask 1986 の流儀は維持）。開いた時点
+  // の未読はマウント時の既読化（上の effect）で済んでいるため、ここ
+  // に残るのは開いたあとに開いた報告だけが実質の対象になる。
   // 初期展開で開いた報告も「開いた」扱いで最初から候補に入れる。
   const [openedMs, setOpenedMs] = useState<readonly number[]>(() => {
     if (initialExpandedId == null) return [];
@@ -259,15 +325,17 @@ export function ReportListSheet<T extends ReportSheetItem>({
   const groups = groupReportSheetItems(visible, now);
   const hiddenCount = items.length - visible.length;
   const toggle = (item: T) => {
-    if (expandedId === item.id) {
-      setExpandedId(null);
-      return;
-    }
-    setExpandedId(item.id);
+    const isOpen = expandedIds.has(item.id);
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      if (isOpen) next.delete(item.id);
+      else next.add(item.id);
+      return next;
+    });
     // 開いた報告の書いた日時をためるだけ。ここで onMarkRead を呼ぶと
     // サマリのクエリキーが変わってシートごと消える（高①のバグ）。
     // report_updated_at の無い報告は対象外（updated_at で代用しない）。
-    setOpenedMs((prev) => collectOpenedReportMs(prev, item));
+    if (!isOpen) setOpenedMs((prev) => collectOpenedReportMs(prev, item));
   };
   return (
     <div
@@ -300,7 +368,7 @@ export function ReportListSheet<T extends ReportSheetItem>({
           </button>
         </div>
         <p className="mt-1 text-xs text-[var(--dim)]">
-          新しい順。閉じるときに、開いた報告とそれ以前が既読になります。
+          新しい順。未読の報告は最初から開いて表示され、既読になります。
         </p>
         {groups.length === 0 ? (
           <p className="py-10 text-center text-sm text-[var(--dim)]">
@@ -322,7 +390,7 @@ export function ReportListSheet<T extends ReportSheetItem>({
                 />
                 {group.items.map((item) => {
                   const unread = reportSheetIsUnread(item, lastSeenMs);
-                  const expanded = expandedId === item.id;
+                  const expanded = expandedIds.has(item.id);
                   const time = reportSheetTimeLabel(item);
                   return (
                     <li key={item.id} className="relative flex gap-3 py-3">
