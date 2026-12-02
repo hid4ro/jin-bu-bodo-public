@@ -218,6 +218,7 @@ import {
   ItemDetailJump,
   ItemDetailProgress,
   itemDetailWaitingAnchorId,
+  SubtaskProgressBar,
 } from "./inbox/ItemDetail";
 import {
   consumeWaitingSwitchDiscard,
@@ -250,7 +251,7 @@ import {
 // クライアント側のこの定数とサーバー側の CLIENT_BUILD_ID を必ず同じ
 // 値に更新すること。片方だけ変えると、開いている旧版が「新しい版が
 // 公開されています」と誤検知／未検知になる。
-const CLIENT_BUILD_ID = "20261203-d1-detail-reorder-1905";
+const CLIENT_BUILD_ID = "20261203-w3-subtask-display-1881";
 
 export type Item = ApiResponse<typeof api, "listItems">["items"][number];
 // 保存されるステータスは 対応待ち／結果待ち／完了 の3つだけ。
@@ -3982,12 +3983,16 @@ const SUBTASK_HANDLE_CLASS =
   "flex min-h-8 w-8 shrink-0 cursor-grab touch-none select-none items-center justify-center self-stretch text-lg text-[var(--dim)] active:cursor-grabbing";
 const SUBTASK_HANDLE_PLACEHOLDER_CLASS = "min-h-8 w-8 shrink-0";
 
-/* サブタスク行の「顔＋名前（＋作業中）」の1行（subtask 2042、
+/* サブタスク行の「担当アイコン（＋作業中）」の1行（subtask 2042、
    くろにゃんレイアウト処方）。タイトルの下に置き、顔は22pxで
-   全行統一、名前は折り返さず末尾省略（幅360px相当で担当名が
-   割れないための形）。作業中の強調は顔の緑リング（lime）と
+   全行統一。作業中の強調は顔の緑リング（lime）と
    「作業中」文字だけ（緑点は付けない、統合案）。担当も作業中
    表示も無い行では何も出さない。
+   【item 69 subtask 1881、W3】行に残すのは担当アイコンだけにし、
+   名前の文字は出さない（統合決定の行仕様）。名前はアイコンの
+   title（ホバー／長押しで見える）と、編集フォームの担当欄で
+   確認できる。行仕様の判断は作業記録 sub1881_work_20261202.md
+   に残す。
    【subtask 2042 差し戻し修正】通常時は行タップの button の
    内側にも置くため、button の子にできる span で組む（flex で
    block 化する）。 */
@@ -3996,18 +4001,16 @@ function SubtaskPeopleLine({ s, now }: { s: Subtask; now: Date }) {
   const working = isSubtaskWorking(s, now);
   if (main == null && !working) return null;
   return (
-    <span className="mt-0.5 flex min-w-0 items-center gap-1.5">
+    <span
+      className="mt-0.5 flex min-w-0 items-center gap-1.5"
+      title={main != null ? canonicalPeopleLabel(s.people) : undefined}
+    >
       {main != null && (
-        <>
-          <PersonAvatar
-            name={main}
-            variant={working ? "lime" : "idle"}
-            size={22}
-          />
-          <span className="min-w-0 truncate text-[11px] font-bold text-[var(--dim)]">
-            {canonicalPeopleLabel(s.people)}
-          </span>
-        </>
+        <PersonAvatar
+          name={main}
+          variant={working ? "lime" : "idle"}
+          size={22}
+        />
       )}
       {working && (
         <span
@@ -4040,11 +4043,12 @@ export function SubtaskList({
   // ここでは見出し＋集計バーを出さず、区切り線の枠も詳細側に任せる。
   hideAggregateHeader?: boolean;
   // 【対応待ち詳細・subtask 2028、くろにゃん処方②／subtask 2042
-  // で改訂】行レイアウト自体は subtask 2042 の処方で全呼び出しに
-  // 統一した（44pxチェック欄＋タイトル＋顔と名前、操作はタップ
-  // 展開、グリップ・▲▼は並べ替えモードだけ）。このフラグは対応
-  // 待ち詳細だけの差分（追加フォームの横いっぱい変種と、完了畳み
-  // トグルの点線なし）に使う。
+  // で改訂／item 69 subtask 1881、W3 で再改訂】行レイアウト自体は
+  // subtask 2042 の処方で全呼び出しに統一し、W3 でさらに整理した
+  // （状態の印＋タイトル＋担当アイコン、操作は各行の「…」、
+  // チェック操作・グリップ・▲▼・追加欄は編集モードだけ）。この
+  // フラグは対応待ち詳細だけの差分（追加フォームの横いっぱい変種
+  // と、完了畳みトグルの点線なし）に使う。
   expandableRows?: boolean;
 }) {
   const queryClient = useQueryClient();
@@ -4067,7 +4071,7 @@ export function SubtaskList({
   // 折りたたみ。タイトル＋追加だけを常時見せて行を軽くする。
   const [draftDetail, setDraftDetail] = useState(false);
   // 完了したサブタスクは件数に関わらず既定で畳む（item 69 subtask
-  // 2045、ディベート統合案）。「＋追加」の下の静かな1行で開閉
+  // 2045、ディベート統合案）。一覧の下の静かな1行で開閉
   // し、開いたときだけ完了分の行を並べる。2026-11-18 の「10件未
   // 満は常に表示」は統合案で置き換える（記録に明記）。
   const [showDone, setShowDone] = useState(false);
@@ -4076,15 +4080,42 @@ export function SubtaskList({
   // いるサブタスク行の id。開くのは一度に1行だけ（subtask 2028 の
   // 処方②の集合管理から変更）。
   const [openRowId, setOpenRowId] = useState<number | null>(null);
-  // 【subtask 2042】並べ替えモード。見出しの「並べ替え」を押した
-  // 間だけグリップと▲▼を出し、行タップの展開は止める。「完了」
-  // で通常表示へ戻す。
-  const [reorderMode, setReorderMode] = useState(false);
+  // 【item 69 subtask 1881、W3】編集モード。見出し右の「編集」
+  // を押した間だけチェック操作・グリップ・▲▼・追加欄を出し、
+  // 行タップの展開は止める。「完了」で通常表示へ戻す。旧名は
+  // 並べ替えモード（subtask 2042）で、W3 で編集モードへ拡張した
+  // （チェックと追加もこの中に閉じ込める）。
+  const [editMode, setEditMode] = useState(false);
   // 【subtask 2042】削除の確認を出している行の id。削除は右端に
   // 離したうえで、押してすぐ消さず確認を挟む。
+  // 【item 69 subtask 1881、W3】確認は各行の「…」メニューの中で出す。
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(
     null,
   );
+  // 【item 69 subtask 1881、W3】行の「…」メニューを開いている
+  // サブタスク行の id。開くのは一度に1行だけ。メニューにコピー／
+  // 編集／削除をまとめる（行タップの展開には置かない）。
+  const [menuRowId, setMenuRowId] = useState<number | null>(null);
+  // メニュー内のコピー結果（「コピーしました」の表示用）。
+  const [menuCopied, setMenuCopied] = useState(false);
+  const menuCopyTimerRef = useRef<number | null>(null);
+  // 【item 69 subtask 2216、W3レビュー指摘#1】コピー後の1.2秒タイマーの
+  // クリア。タイマーが残っていると、コピー押下から1.2秒以内に別行の
+  // 「…」メニューを開いたときに前のタイマーが発火して setMenuRowId(null)
+  // が走り、開いたばかりのメニューが閉じてしまう。メニューを閉じる
+  // 導線はすべてこのクリアを通す（タイマー発火そのものはコピー直後の
+  // 自動クローズなので残す）。
+  function clearMenuCopyTimer() {
+    if (menuCopyTimerRef.current != null) {
+      window.clearTimeout(menuCopyTimerRef.current);
+      menuCopyTimerRef.current = null;
+    }
+  }
+  // アンマウント時にタイマーを止める（発火後の setMenuRowId／
+  // setMenuCopied が残らないようにする）。
+  useEffect(() => {
+    return () => clearMenuCopyTimer();
+  }, []);
   // 【subtask 2042】追加フォームの開閉。追加は一覧末尾の「＋追加」
   // から開く（中に「詳細」も残す）。
   const [addOpen, setAddOpen] = useState(false);
@@ -4441,42 +4472,39 @@ export function SubtaskList({
   // 順）で描く。
   const unfinishedDisplaySubs = displaySubs.filter((s) => !s.done);
   const doneDisplaySubs = displaySubs.filter((s) => s.done);
-  // 【subtask 2042、くろにゃんレイアウト処方】動かせる行（未完了）
-  // の件数。1件だけなら並べ替えボタン自体を出さない。
-  const movableCount = subs.filter((s) => !s.done).length;
-  // 【subtask 2042】グリップと▲▼は見出しの「並べ替え」を押した
-  // 時だけ出す。サブタスク（未完了）が1件だけなら並べ替えボタン
-  // 自体を出さない。編集中も出さない（モードへ入れない）。
-  // 【subtask 2042 差し戻し修正】モード中は、別経路の更新で未完了
-  // が1件以下になっても「完了」ボタンは消さない（消えると通常表示
-  // へ戻れなくなる）。失敗記録パネル表示中はボタン自体を出さない
-  // （排他：パネルを出したままチェック欄がグリップへすり替わるの
-  // を防ぐ）。
+  // 【item 69 subtask 1881、W3】見出し右の「編集」ボタン。
+  // チェック操作・グリップ・▲▼・追加欄は編集モードの間だけ出す
+  // ため、ボタン自体は件数に関わらず出す（未完了1件でも0件でも、
+  // チェックや追加に入る導線として要る。旧・並べ替えボタンは未完了
+  // 2件以上でしか出なかった）。編集中も出さない（モードへ入れない）。
+  // 失敗記録パネル表示中はボタン自体を出さない（排他：パネルを出し
+  // たまま編集モードへ入るのを防ぐ）。
   // 【item 69 subtask 2045、ディベート統合案】見出し行は「小数字
-  // ＋並べ替えボタン、すぐ下に細バー」（ItemDetailProgress の
+  // ＋編集ボタン、すぐ下に細バー」（ItemDetailProgress の
   // actions）に寄せる。見出しを出さない呼び出し
   // （hideAggregateHeader：対応待ち詳細）では、同じボタンを右寄
   // せで単独表示する（見出しへ寄せた際に消えていたのを復帰）。
-  const reorderButton =
-    (movableCount > 1 || reorderMode) &&
-    editingId == null &&
-    pendingDoneId == null ? (
+  const editButton =
+    editingId == null && pendingDoneId == null ? (
       <button
         type="button"
-        aria-expanded={reorderMode}
+        aria-expanded={editMode}
         aria-label={
-          reorderMode
-            ? "サブタスクの並べ替えを終える"
-            : "サブタスクの並べ替えを始める"
+          editMode ? "サブタスクの編集を終える" : "サブタスクの編集を始める"
         }
         onClick={() => {
-          setReorderMode((v) => !v);
+          setEditMode((v) => !v);
           setOpenRowId(null);
+          clearMenuCopyTimer();
+          setMenuRowId(null);
           setConfirmDeleteId(null);
+          // 編集モードを抜けるときは追加フォームも閉じる（追加欄は
+          // 編集モードの中だけのもの。開いたまま残さない）。
+          if (editMode) setAddOpen(false);
         }}
         className="inline-flex min-h-11 items-center rounded-md px-2 py-1.5 text-xs font-bold text-[var(--dim)]"
       >
-        {reorderMode ? "完了" : "並べ替え"}
+        {editMode ? "完了" : "編集"}
       </button>
     ) : null;
 
@@ -4639,11 +4667,15 @@ export function SubtaskList({
   // 切り替える。開くのは一度に1行だけ（別の行を開くと前の行は
   // 閉じる）。行を閉じたら削除の確認も畳む。
   // 【subtask 2042、統合案の排他】失敗記録パネル表示中は開かない
-  // （並べ替えモード中はタイトルがボタンでなくなるため、そもそも
+  // （編集モード中はタイトルがボタンでなくなるため、そもそも
   // 押せない）。
+  // 【item 69 subtask 1881、W3】下段を開くときは「…」メニューを
+  // 閉じる（補足表示とメニューを同時に開かない）。
   function toggleRowOpen(id: number) {
     if (pendingDoneId != null) return;
     setOpenRowId((prev) => (prev === id ? null : id));
+    clearMenuCopyTimer();
+    setMenuRowId(null);
     setConfirmDeleteId(null);
   }
 
@@ -4948,57 +4980,73 @@ export function SubtaskList({
           style={rowStyle(s.id)}
           className="flex flex-wrap items-start gap-x-2 gap-y-0 text-sm"
         >
-          {/* 【subtask 2042、くろにゃんレイアウト処方】左は44pxの
-              欄。通常時はチェック（欄全体が押下範囲で、行の展開
-              とは範囲を分ける）、並べ替えモードの間だけグリップ
-              へ差し替える。残り全部を本文（タイトル＋顔と名前）
-              に使う。 */}
-          <div className="flex w-11 shrink-0 items-start justify-center self-stretch">
-            {reorderMode ? (
-              subtaskHandleVisible({
-                done: s.done,
-                isEditing: editingId === s.id,
-                dragDisabled: dragHandleDisabled,
-              }) ? (
-                <div
-                  role="button"
-                  aria-label={`サブタスク「${s.title}」を掴んで並べ替え`}
-                  title="掴んで並べ替え"
-                  {...handlePropsFor(s)}
-                  className={SUBTASK_HANDLE_CLASS}
-                >
-                  ⠿
-                </div>
-              ) : (
-                <span
-                  aria-hidden="true"
-                  className={SUBTASK_HANDLE_PLACEHOLDER_CLASS}
-                />
-              )
+          {/* 【item 69 subtask 1881、W3】左は44pxの欄。通常時は
+              状態の印だけ（完了は✓、未完了は○。押しても何も起き
+              ない表示）。編集モードの間だけ、その上にグリップ
+              （動かせる行だけ）を出し、下にチェックを出す。編集中
+              の行はグリップもチェックも出さない（従来の並べ替え
+              モードと同じ）。残り全部を本文（タイトル＋担当アイ
+              コン）に使う。 */}
+          <div className="flex w-11 shrink-0 flex-col items-center self-stretch">
+            {editMode ? (
+              <>
+                {subtaskHandleVisible({
+                  done: s.done,
+                  isEditing: editingId === s.id,
+                  dragDisabled: dragHandleDisabled,
+                }) ? (
+                  <div
+                    role="button"
+                    aria-label={`サブタスク「${s.title}」を掴んで並べ替え`}
+                    title="掴んで並べ替え"
+                    {...handlePropsFor(s)}
+                    className={SUBTASK_HANDLE_CLASS}
+                  >
+                    ⠿
+                  </div>
+                ) : (
+                  <span
+                    aria-hidden="true"
+                    className={SUBTASK_HANDLE_PLACEHOLDER_CLASS}
+                  />
+                )}
+                {editingId !== s.id && (
+                  <label className="flex min-h-11 w-11 cursor-pointer items-center justify-center">
+                    <input
+                      type="checkbox"
+                      checked={s.done}
+                      aria-label={`サブタスク「${s.title}」を${s.done ? "未完了に" : "完了に"}する`}
+                      onChange={(e) => {
+                        // 完了にするとき、初回結果が未記録か初回失敗なら
+                        // 失敗記録パネルを先に出す（記録せず完了も選べる）。
+                        // 初回成功が記録済みなら従来どおり即完了。
+                        if (
+                          e.target.checked &&
+                          !s.done &&
+                          (s.first_pass === false || s.first_pass == null)
+                        ) {
+                          openFailurePanel(item.id, s.id);
+                          return;
+                        }
+                        toggle.mutate({ id: s.id, done: e.target.checked });
+                      }}
+                      className="h-4 w-4 shrink-0"
+                      style={{ accentColor: "var(--done)" }}
+                    />
+                  </label>
+                )}
+              </>
             ) : (
-              <label className="flex min-h-11 w-11 cursor-pointer items-center justify-center">
-                <input
-                  type="checkbox"
-                  checked={s.done}
-                  aria-label={`サブタスク「${s.title}」を${s.done ? "未完了に" : "完了に"}する`}
-                  onChange={(e) => {
-                    // 完了にするとき、初回結果が未記録か初回失敗なら
-                    // 失敗記録パネルを先に出す（記録せず完了も選べる）。
-                    // 初回成功が記録済みなら従来どおり即完了。
-                    if (
-                      e.target.checked &&
-                      !s.done &&
-                      (s.first_pass === false || s.first_pass == null)
-                    ) {
-                      openFailurePanel(item.id, s.id);
-                      return;
-                    }
-                    toggle.mutate({ id: s.id, done: e.target.checked });
-                  }}
-                  className="h-4 w-4 shrink-0"
-                  style={{ accentColor: "var(--done)" }}
-                />
-              </label>
+              <span
+                role="img"
+                aria-label={s.done ? "完了" : "未完了"}
+                className="flex min-h-11 w-11 items-center justify-center text-base font-bold"
+                style={{
+                  color: s.done ? "var(--done)" : "var(--dim)",
+                }}
+              >
+                {s.done ? "✓" : "○"}
+              </span>
             )}
           </div>
           {editingId === s.id ? (
@@ -5271,11 +5319,13 @@ export function SubtaskList({
             </form>
           ) : (
             <div className="min-w-0 flex-1">
-              {/* 【subtask 2042、くろにゃんレイアウト処方】通常行
-                  に残すのはチェック・タイトル・顔と名前だけ。
-                  タイトルは通常2行まで、タップで開いたら全文。
-                  並べ替えモードの間はタップ展開を止める。 */}
-              {reorderMode ? (
+              {/* 【item 69 subtask 1881、W3】通常行に残すのは状態の
+                  印・タイトル（2行まで）・担当アイコンだけ。タイトル
+                  は通常2行まで、タップで開いたら全文と補足（優先度・
+                  期間・経路などの表示だけ）。コピー／編集／削除は
+                  行右端の「…」へ移したため、展開の中には置かない。
+                  編集モードの間はタップ展開を止める。 */}
+              {editMode ? (
                 <>
                   <span
                     className="line-clamp-2 block leading-snug"
@@ -5294,7 +5344,7 @@ export function SubtaskList({
                   type="button"
                   onClick={() => toggleRowOpen(s.id)}
                   aria-expanded={openRowId === s.id}
-                  aria-label={`サブタスク「${s.title}」の操作を${openRowId === s.id ? "閉じる" : "開く"}`}
+                  aria-label={`サブタスク「${s.title}」の詳しい情報を${openRowId === s.id ? "閉じる" : "開く"}`}
                   className="block w-full text-left leading-snug"
                 >
                   <span
@@ -5307,85 +5357,159 @@ export function SubtaskList({
                   >
                     {s.title}
                   </span>
-                  {/* 【subtask 2042 差し戻し修正】顔＋名前の行も
+                  {/* 【subtask 2042 差し戻し修正】担当アイコンの行も
                       ボタンの内側に入れる。以前はタイトル文字だけ
                       が当たり判定で、短いタイトルでは高さ約20px
-                      しかなく、行の下半分（顔・名前側）をタップ
+                      しかなく、行の下半分（担当アイコン側）をタップ
                       しても開かなかった。 */}
                   <SubtaskPeopleLine s={s} now={now} />
                 </button>
               )}
-              {/* コピー／編集／削除は行タップで下に開くインライン
-                  展開（「…」もシートも使わない）。開くのは一度に
-                  1行だけ。ボタンは44px以上、削除は右端に離して
-                  確認を挟む。 */}
-              {openRowId === s.id && !reorderMode && pendingDoneId == null && (
+              {/* 行タップで開くのは補足の表示だけ（優先度・期間・
+                  経路・活動文など）。コピー／編集／削除は右端の
+                  「…」メニューへ移した。開くのは一度に1行だけ。 */}
+              {openRowId === s.id && !editMode && pendingDoneId == null && (
                 <div className="min-w-0">
                   <div className="-ml-1.5 flex flex-wrap items-center leading-relaxed">
                     {subMeta(s)}
                   </div>
-                  {confirmDeleteId === s.id ? (
-                    <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                      <span
-                        className="text-xs font-bold"
-                        style={{ color: "var(--prio-high)" }}
-                      >
-                        このサブタスクを削除しますか？
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteId(null)}
-                        className="flex min-h-11 items-center rounded-md px-3 text-xs font-bold text-[var(--dim)]"
-                      >
-                        やめる
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`サブタスク「${s.title}」を削除する`}
-                        onClick={() => {
-                          setConfirmDeleteId(null);
-                          remove.mutate(s.id);
-                        }}
-                        className="ml-auto flex min-h-11 items-center rounded-md px-3 text-xs font-bold"
-                        style={{ color: "var(--prio-high)" }}
-                      >
-                        削除する
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                      <CopyButton
-                        text={() => subtaskCheckText(item, s, now, groups)}
-                        label="コピー"
-                        ariaLabel={`サブタスク「${s.title}」の確認用テキストをコピー`}
-                        className="min-h-11"
-                      />
-                      <button
-                        type="button"
-                        aria-label={`サブタスク「${s.title}」を編集`}
-                        onClick={() => startEditing(s)}
-                        className="flex min-h-11 items-center rounded-md px-3 text-xs font-bold text-[var(--dim)]"
-                      >
-                        編集
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`サブタスク「${s.title}」を削除`}
-                        onClick={() => setConfirmDeleteId(s.id)}
-                        className="ml-auto flex min-h-11 items-center rounded-md px-3 text-xs font-bold"
-                        style={{ color: "var(--prio-high)" }}
-                      >
-                        削除
-                      </button>
-                    </div>
-                  )}
                 </div>
               )}
             </div>
           )}
-          {/* 並べ替えモードの間だけ、右に▲▼を縦に出す
+          {/* 【item 69 subtask 1881、W3】各行のコピー／編集／削除は
+              44px角の「…」へ。メニューはヘッダーの「…」と同じ
+              作法（外側タップで閉じる・コピーは「コピーしました」
+              を出して閉じる・削除は確認を挟む）。編集中の行と失敗
+              記録パネル表示中は出さない。 */}
+          {editingId !== s.id && (
+            <span className="relative shrink-0">
+              <button
+                type="button"
+                disabled={pendingDoneId != null}
+                aria-haspopup="menu"
+                aria-expanded={menuRowId === s.id}
+                aria-label={`サブタスク「${s.title}」の操作を開く`}
+                onClick={() => {
+                  if (menuRowId === s.id) {
+                    clearMenuCopyTimer();
+                    setMenuRowId(null);
+                    setConfirmDeleteId(null);
+                  } else {
+                    clearMenuCopyTimer();
+                    setMenuRowId(s.id);
+                    setConfirmDeleteId(null);
+                    setOpenRowId(null);
+                    setMenuCopied(false);
+                  }
+                }}
+                className="flex h-11 w-11 items-center justify-center rounded-md text-base font-bold text-[var(--dim)] disabled:opacity-40"
+              >
+                …
+              </button>
+              {menuRowId === s.id && (
+                <>
+                  <button
+                    type="button"
+                    aria-label="メニューを閉じる"
+                    onClick={() => {
+                      clearMenuCopyTimer();
+                      setMenuRowId(null);
+                      setConfirmDeleteId(null);
+                    }}
+                    className="fixed inset-0 z-10 cursor-default"
+                  />
+                  <div
+                    role="menu"
+                    className="absolute right-0 z-20 mt-1 w-44 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-[var(--sheet-shadow)]"
+                  >
+                    {confirmDeleteId === s.id ? (
+                      <>
+                        <span className="block px-3 py-2.5 text-left text-sm font-bold text-[var(--text)]">
+                          このサブタスクを削除しますか？
+                        </span>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          aria-label={`サブタスク「${s.title}」を削除する`}
+                          onClick={() => {
+                            setConfirmDeleteId(null);
+                            clearMenuCopyTimer();
+                            setMenuRowId(null);
+                            remove.mutate(s.id);
+                          }}
+                          className="block min-h-11 w-full px-3 py-2.5 text-left text-sm font-bold"
+                          style={{ color: "var(--prio-high)" }}
+                        >
+                          削除する
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="block min-h-11 w-full px-3 py-2.5 text-left text-sm font-bold text-[var(--dim)]"
+                        >
+                          やめる
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          aria-label={`サブタスク「${s.title}」の確認用テキストをコピー`}
+                          onClick={async () => {
+                            const ok = await copyToClipboard(
+                              subtaskCheckText(item, s, now, groups),
+                            );
+                            setMenuCopied(ok);
+                            clearMenuCopyTimer();
+                            menuCopyTimerRef.current = window.setTimeout(
+                              () => {
+                                setMenuRowId(null);
+                                setMenuCopied(false);
+                              },
+                              1200,
+                            );
+                          }}
+                          className="block min-h-11 w-full px-3 py-2.5 text-left text-sm font-bold text-[var(--text)]"
+                        >
+                          {menuCopied ? "コピーしました" : "コピー"}
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          aria-label={`サブタスク「${s.title}」を編集`}
+                          onClick={() => {
+                            clearMenuCopyTimer();
+                            setMenuRowId(null);
+                            setConfirmDeleteId(null);
+                            startEditing(s);
+                          }}
+                          className="block min-h-11 w-full px-3 py-2.5 text-left text-sm font-bold text-[var(--text)]"
+                        >
+                          編集
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          aria-label={`サブタスク「${s.title}」を削除`}
+                          onClick={() => setConfirmDeleteId(s.id)}
+                          className="block min-h-11 w-full px-3 py-2.5 text-left text-sm font-bold"
+                          style={{ color: "var(--prio-high)" }}
+                        >
+                          削除
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </>
+              )}
+            </span>
+          )}
+          {/* 編集モードの間だけ、右に▲▼を縦に出す
               （各44px）。通常時は出さない。 */}
-          {reorderMode && !s.done && editingId !== s.id && (
+          {editMode && !s.done && editingId !== s.id && (
             <span className="flex shrink-0 flex-col">
               <button
                 type="button"
@@ -5479,29 +5603,33 @@ export function SubtaskList({
       }
     >
       {/* 【item 69 subtask 2045、ディベート統合案】見出しは「小数字＋
-          並べ替えボタン、すぐ下に細バー」の ItemDetailProgress に
+          編集ボタン、すぐ下に細バー」の ItemDetailProgress に
           一本化する（40px の特大カウンタは廃止）。サブタスクが0件
-          のときは見出しだけ出す（追加フォームの置き場を示す）。 */}
+          のときは見出しだけ出す（追加フォームの置き場を示す）。
+          【item 69 subtask 1881、W3】細バーは高さ4px。 */}
       {!hideAggregateHeader && subs.length > 0 && (
         <ItemDetailProgress
           done={doneCount}
           total={subs.length}
-          actions={reorderButton ?? undefined}
+          actions={editButton ?? undefined}
         />
       )}
-      {/* 見出しを出さない呼び出しでは、並べ替えボタンを右寄せで
-          単独表示する（上記 reorderButton と同じもの）。 */}
-      {hideAggregateHeader && reorderButton != null && (
+      {/* 見出しを出さない呼び出しでは、編集ボタンを右寄せで
+          単独表示する（上記 editButton と同じもの）。 */}
+      {hideAggregateHeader && editButton != null && (
         <div className="mt-1.5 flex items-center justify-end">
-          {reorderButton}
+          {editButton}
         </div>
       )}
       {!hideAggregateHeader && subs.length === 0 && (
-        <p className="text-base font-bold text-[var(--dim)]">サブタスク</p>
+        <div className="flex items-center justify-between">
+          <p className="text-base font-bold text-[var(--dim)]">サブタスク</p>
+          {editButton}
+        </div>
       )}
-      {reorderMode && (
+      {editMode && (
         <p className="mt-1 text-[11px] text-[var(--dim)]">
-          ⠿を掴んでドラッグ、または行の▲▼で順番を入れ替え（「次」の表示と着手順もこの順番になります）。「完了」で通常の表示に戻ります
+          編集中：左のチェックで完了を切り替え、⠿を掴んでドラッグ、または行の▲▼で順番を入れ替え（「次」の表示と着手順もこの順番になります）。「＋追加」からサブタスクを追加できます。「完了」で通常の表示に戻ります
         </p>
       )}
       {reorderPending && (
@@ -5543,8 +5671,11 @@ export function SubtaskList({
           側に従来どおりある）。
           【subtask 2042 差し戻し修正】フォームには「閉じる」を
           置き、追加が成功した時も閉じる（開きっぱなしにしない）。
-          閉じても下書きは保持する（誤タップで入力が消えない）。 */}
-      {!addOpen ? (
+          閉じても下書きは保持する（誤タップで入力が消えない）。
+          【item 69 subtask 1881、W3】追加欄と「追加」ボタンは編集
+          モードの間だけ出す。通常時は「＋追加」も出さない。 */}
+      {editMode &&
+        (!addOpen ? (
         <button
           type="button"
           aria-expanded={addOpen}
@@ -5741,9 +5872,9 @@ export function SubtaskList({
           </button>
         </div>
       </form>
-      )}
-      {/* 【item 69 subtask 2045、ディベート統合案】完了分は「＋追加」
-          の下の静かな1行に畳む。件数に関わらず既定で畳み、タップ
+        ))}
+      {/* 【item 69 subtask 2045、ディベート統合案】完了分は一覧の
+          下の静かな1行に畳む。件数に関わらず既定で畳み、タップ
           で開いたときだけ完了分の行を同じ行仕様で並べる。 */}
       {doneSubs.length > 0 && (
         <>
@@ -9483,6 +9614,16 @@ export function ItemCard({
                 {item.subtask_count}
                 <span aria-hidden="true">{showSubs ? "▾" : "›"}</span>
               </button>
+              {/* 【item 69 subtask 1881、W3】開閉行の下に「0/1」と
+                  高さ4pxの細いバーを残す（統合決定）。0件のときは
+                  空のバーを出さない（subtask 2028 の処方③で消した
+                  「特大の 0/1 と空っぽのバー」へ戻さない）。 */}
+              {item.subtask_count > 0 && (
+                <SubtaskProgressBar
+                  done={item.subtask_done_count}
+                  total={item.subtask_count}
+                />
+              )}
               {showSubs && (
                 <SubtaskList
                   item={fullItem}

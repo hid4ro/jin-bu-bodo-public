@@ -75,6 +75,39 @@ export function ItemDetailJump({
    40px の特大カウンタは置かない（統合案のサブタスク節）。
    並べ替えボタンは呼び出し側が actions に渡し、数字と同じ行の
    右端に出す（渡さない呼び出しでは数字だけの行になる）。 */
+/* サブタスクの進捗バーだけ（「0/1」の下の細バー）。高さは4px
+   （item 69 subtask 1881、W3：統合決定の「0/1」と高さ4pxの
+   細いバー1本）。見出し付きの ItemDetailProgress と、見出しを
+   持たない開閉行（対応待ち詳細の「サブタスク 0/1 ›」）で共用する。 */
+export function SubtaskProgressBar({
+  done,
+  total,
+}: {
+  done: number;
+  total: number;
+}) {
+  const pct = total > 0 ? (done / total) * 100 : 0;
+  return (
+    <div
+      className="mt-1.5 h-1 overflow-hidden rounded-full"
+      style={{ background: "var(--track)" }}
+      role="progressbar"
+      aria-valuenow={done}
+      aria-valuemax={total}
+      aria-label={`サブタスク進捗 ${done}/${total}`}
+    >
+      <div
+        className="h-full rounded-full [transition:width_.5s_ease]"
+        style={{
+          width: `${pct}%`,
+          background:
+            "linear-gradient(90deg, var(--working), var(--working-2))",
+        }}
+      />
+    </div>
+  );
+}
+
 export function ItemDetailProgress({
   done,
   total,
@@ -86,7 +119,6 @@ export function ItemDetailProgress({
   actions?: ReactNode;
 }) {
   if (total <= 0) return null;
-  const pct = (done / total) * 100;
   return (
     <div className="mt-1.5">
       <div className="flex items-center gap-2">
@@ -100,23 +132,7 @@ export function ItemDetailProgress({
         </p>
         {actions != null && <span className="ml-auto flex items-center">{actions}</span>}
       </div>
-      <div
-        className="mt-1.5 h-1.5 overflow-hidden rounded-full"
-        style={{ background: "var(--track)" }}
-        role="progressbar"
-        aria-valuenow={done}
-        aria-valuemax={total}
-        aria-label={`サブタスク進捗 ${done}/${total}`}
-      >
-        <div
-          className="h-full rounded-full [transition:width_.5s_ease]"
-          style={{
-            width: `${pct}%`,
-            background:
-              "linear-gradient(90deg, var(--working), var(--working-2))",
-          }}
-        />
-      </div>
+      <SubtaskProgressBar done={done} total={total} />
     </div>
   );
 }
