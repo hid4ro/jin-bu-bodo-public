@@ -193,7 +193,7 @@ import {
   isReportToday,
   LatestReportBlock,
 } from "./inbox/reportRows";
-import { ReportListSheet } from "./inbox/reportSheet";
+import { ReportListSheet, newestUnreadReportId } from "./inbox/reportSheet";
 import {
   PendingWaitingBannerDisplay,
   PendingWaitingSyncContext,
@@ -251,7 +251,7 @@ import {
 // クライアント側のこの定数とサーバー側の CLIENT_BUILD_ID を必ず同じ
 // 値に更新すること。片方だけ変えると、開いている旧版が「新しい版が
 // 公開されています」と誤検知／未検知になる。
-const CLIENT_BUILD_ID = "20261203-band-number-size-2229";
+const CLIENT_BUILD_ID = "20261203-report-sheet-expand-2223";
 
 export type Item = ApiResponse<typeof api, "listItems">["items"][number];
 // 保存されるステータスは 対応待ち／結果待ち／完了 の3つだけ。
@@ -20454,8 +20454,9 @@ export function App() {
   // tab とは独立した開閉状態で持つ。
   const [reportSheetOpen, setReportSheetOpen] = useState(false);
   // ホームの報告行タップから開くときの初期展開対象（subtask 2021）。
-  // 「全文一覧」から開くときは null（何も展開しない）。シートを
-  // 閉じたら null へ戻す。
+  // 要約帯の数字タップ／第4章「全文一覧」から開くときは、最新の
+  // 未読1件を入れる（subtask 2223、item 293）。未読が無ければ
+  // null（何も展開しない）。シートを閉じたら null へ戻す。
   const [reportSheetFocusId, setReportSheetFocusId] = useState<
     number | null
   >(null);
@@ -21960,6 +21961,21 @@ export function App() {
     [reportItems, reportLastSeenMs],
   );
 
+  // 要約帯の数字タップ／第4章「全文一覧」から報告シートを開く
+  // とき（subtask 2223、item 293）：最新の未読1件を初期展開の
+  // 対象（initialExpandedId）として渡す。未読が無ければ null
+  // （何も展開しない従来どおり）。reportItems は新しい順なの
+  // で、先頭の未読が最新の未読になる（newestUnreadReportId は
+  // 書いた日時で選ぶため、並びが崩れていても同じ結果になる）。
+  // 閉じるときの既読化は現行ルール（本文を開いた報告とそれ以前
+  // が既読）のまま変えない。
+  const openReportsSheet = useCallback(() => {
+    setReportSheetFocusId(
+      newestUnreadReportId(reportItems, reportLastSeenMs),
+    );
+    setReportSheetOpen(true);
+  }, [reportItems, reportLastSeenMs]);
+
   // タブ集約T1（subtask 1975）の第1章「いま」・第3章「今日」・
   // 第4章「報告」の材料。本日の報告は report_updated_at が
   // 今日のものだけ、今日の予定は記録済み日付だけから抽出する
@@ -22215,10 +22231,11 @@ export function App() {
             unreadReportCount={unreadReportCount}
             longestWaiting={longestWaiting}
             onOpenWaiting={() => setTab("確認")}
-            // 第4章「報告」の全文一覧はシートで開く（タブ集約T2・
-            // subtask 1980）。報告タブへの切り替えではない。
-            // 第1章の「ほか n件を見る」（未読報告）からも同じシート。
-            onOpenReports={() => setReportSheetOpen(true)}
+            // 要約帯の数字タップ／第4章「全文一覧」から報告シート
+            // を開く（タブ集約T2・subtask 1980）。報告タブへの切り
+            // 替えではない。開くときは最新の未読1件を初期展開の
+            // 対象として渡す（subtask 2223、item 293）。
+            onOpenReports={openReportsSheet}
             // 第4章のもう1つの入口：報告ビュー（未読・既読の管理）。
             // 下部タブバーの廃止（重複整理 subtask 2011、E案2）で
             // タブから移設した。
