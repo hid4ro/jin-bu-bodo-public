@@ -251,7 +251,7 @@ import {
 // クライアント側のこの定数とサーバー側の CLIENT_BUILD_ID を必ず同じ
 // 値に更新すること。片方だけ変えると、開いている旧版が「新しい版が
 // 公開されています」と誤検知／未検知になる。
-const CLIENT_BUILD_ID = "20261203-report-unread-all-2246";
+const CLIENT_BUILD_ID = "20261204-w3-ship-2257";
 
 export type Item = ApiResponse<typeof api, "listItems">["items"][number];
 // 保存されるステータスは 対応待ち／結果待ち／完了 の3つだけ。
@@ -3950,11 +3950,15 @@ function useSubtaskReorder({
 /* サブタスクのドラッグハンドル（⠿）の見た目（SubtaskList と
    QueueDetail で共用、subtask 861）。案件行のハンドル（w-9）に
    近づけ、幅32px・グリフも大きめにして、PC（マウス）でも
-   見つけて掴めるようにする。当たり判定は幅×行の高さ
-   （self-stretch）で、最低でも 32px 四方を確保する。操作を
-   止める間のプレースホルダも同じ幅にして列の位置をずらさない。 */
+   見つけて掴めるようにする。編集モードの左欄（44px幅）は縦積み
+   （上にグリップ、下にチェック）で、グリップは 32px 四方の
+   当たり判定を確保する。左欄は flex-col items-center なので
+   self-stretch を付けると幅確定（w-8）のグリップが左寄せに
+   なってしまうため付けない（sub 2255、ふーたん指摘 #1）。
+   操作を止める間のプレースホルダも同じ 32px にして、チェック
+   ボックスの位置をずらさない。 */
 const SUBTASK_HANDLE_CLASS =
-  "flex min-h-8 w-8 shrink-0 cursor-grab touch-none select-none items-center justify-center self-stretch text-lg text-[var(--dim)] active:cursor-grabbing";
+  "flex min-h-8 w-8 shrink-0 cursor-grab touch-none select-none items-center justify-center text-lg text-[var(--dim)] active:cursor-grabbing";
 const SUBTASK_HANDLE_PLACEHOLDER_CLASS = "min-h-8 w-8 shrink-0";
 
 /* サブタスク行の「担当アイコン（＋作業中）」の1行（subtask 2042、
@@ -5319,7 +5323,12 @@ export function SubtaskList({
                   onClick={() => toggleRowOpen(s.id)}
                   aria-expanded={openRowId === s.id}
                   aria-label={`サブタスク「${s.title}」の詳しい情報を${openRowId === s.id ? "閉じる" : "開く"}`}
-                  className="block w-full text-left leading-snug"
+                  /* 【item 69 sub 2255、ふーたん指摘 #2】タイトル自体に
+                     min-h-11 を付け、1行タイトル・担当アイコン無しの
+                     行でも行の高さ（44px）分の当たり判定を確保する。
+                     flex-col justify-center で1行のときも状態の印と
+                     高さの中心を合わせる。 */
+                  className="flex min-h-11 w-full flex-col justify-center text-left leading-snug"
                 >
                   <span
                     className={`block${openRowId === s.id ? "" : " line-clamp-2"}`}
