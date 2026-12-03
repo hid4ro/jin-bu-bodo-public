@@ -34,20 +34,37 @@ import {
   type ChapterRailId,
 } from "./chapterRail";
 
-/* 要約帯の数字の大きさ（段3fix2、中6）：3セル一律は保ったまま、
-   件数の最大桁数に応じて clamp を切り替える。320px 幅ではセル
-   の幅が約55px しかなく、数字は1桁あたり約0.616em（レビュー実測。
-   Inter の等幅数字で、読み込み失敗時の等幅フォールバックでも
-   同程度）を占めるため、従来の clamp（320px で36.8px）では3桁が
-   約68px、4桁では約91px になって隣のセルへ重なっていた。桁数
-   連動にすると、320px でも3桁≈52px／4桁≈52px でセル幅に収まる。
+/* 要約帯の数字の大きさ（段3fix2、中6）：当初は3セル一律で、
+   件数の最大桁数に応じて clamp を切り替えていた。320px 幅では
+   数字は1桁あたり約0.616em（レビュー実測。Inter の等幅数字で、
+   読み込み失敗時の等幅フォールバックでも同程度）を占めるため、
+   桁数連動にしないと3桁・4桁がセル幅に収まらない。
    【段7-B-1、仕様 §10.14 の 7B-1、差分 H-1】2桁以下の段だけ
    モックのスケール（68px 級）へ上げた：上限は例外トークン
    --hero-band-num（68px）と同値、vw はモックの設計幅（360px）
    で上限近辺に届く 19 にした。3セル化（subtask 1789）後の
    セル幅は 320px でも約82px あるため、320px で 60.8px の
    2桁（占有幅 約75px）でも収まる。3桁以上の段は、狭幅で
-   セル幅に収めるための縮小段として従来どおり据え置く。 */
+   セル幅に収めるための縮小段として据え置く。
+   【subtask 2160、2026-11-29 本人決定の訂正】「桁数連動で
+   3つとも同じサイズ」は廃止し、並び順（件数の大きい順）の
+   順位で大きさを変える：左ほど大きい（BAND_RANK_SIZES）。
+   ただしそのセルの数字がセル幅に収まることが前提のため、
+   順位の段と桁数フィットの段（BAND_NUMBER_SIZES）のうち
+   小さい方を採る（bandCellSpec）。件数は開いた時点では左ほど
+   大きい順に並ぶため桁数も左ほど多く、通常は順位の段がそのまま
+   効く。3桁以上のセルが複数並ぶ場合だけ、フィット優先で隣と
+   同じ大きさになりうる（現実の件数では稀な割り切り）。
+   【subtask 2229、2026-12-03 本人訂正】2160の「左ほど大きく」
+   は同数同サイズを満たさないため廃止し、段は並び位置ではなく
+   件数の「値」で決める（bandValueRank）：異なる値の大きい順
+   に段を振り、同値は必ず同じ段・同じ大きさにする（例：
+   10・1・1 なら 1同士は同サイズ）。
+   【subtask 2232、2026-12-03 くろにゃん指摘＋本人決定】
+   フィット優先の縮小が効くと実効サイズが値の大小と逆転する
+   （108件が38px級まで縮み、3件が50px級のまま残る）ため、
+   実効段はより大きい値の実効段を超えないよう抑える
+   （bandEffectiveSpec）。 */
 export const BAND_DIGIT_EM = 0.616;
 const BAND_NUMBER_SIZES = [
   { minPx: 30, vw: 19, maxPx: 68 }, // 2桁以下（段7-B-1 でモック級へ）
@@ -86,6 +103,135 @@ export function bandNumberFontSize(counts: readonly number[]): string {
   return `clamp(${s.minPx}px, ${vw}vw, ${s.maxPx}px)`;
 }
 
+/* 1件分の数字の桁数。 */
+export function bandDigitCount(count: number): number {
+  return String(Math.max(0, Math.floor(count))).length;
+}
+
+/* 要約帯の値の順位別の大きさ（subtask 2160→2229）：段は
+   並び位置ではなく件数の「値」で決める。0番目は従来の2桁
+   以下段（モック級 68px）と同じで、異なる値が小さくなる
+   ごとに一段ずつ落とす。同値は必ず同じ段になる。 */
+const BAND_RANK_SIZES = [
+  { minPx: 30, vw: 19, maxPx: 68 }, // 最大の値
+  { minPx: 25, vw: 14.5, maxPx: 50 }, // 2番目に大きい値
+  { minPx: 20, vw: 11, maxPx: 38 }, // 3番目に大きい値
+] as const;
+
+function bandRankSpec(rank: number): {
+  minPx: number;
+  vw: number;
+  maxPx: number;
+} {
+  const r = Math.min(Math.max(0, Math.floor(rank)), BAND_RANK_SIZES.length - 1);
+  return BAND_RANK_SIZES[r]!;
+}
+
+/* 件数の「値の順位」（subtask 2229）：帯に並ぶ件数のうち
+   異なる値の大きい順の順位。0 = 最大の値。同値は必ず同じ
+   順位になる（例：10・1・1 なら 10 が 0番、1 が 1番）。
+   段の数は BAND_RANK_SIZES の段数で頭打ちにする。 */
+export function bandValueRank(
+  count: number,
+  counts: readonly number[],
+): number {
+  const n = Math.max(0, Math.floor(count));
+  const distinct = [...new Set(counts.map((c) => Math.max(0, Math.floor(c))))].sort(
+    (a, b) => b - a,
+  );
+  const i = distinct.indexOf(n);
+  if (i < 0) return 0;
+  return Math.min(i, BAND_RANK_SIZES.length - 1);
+}
+
+/* セルごとの基礎段：値の順位の段と、その数字自身の桁数フィットの
+   段（bandSizeSpec）のうち上限が小さい方。フィット側が小さい
+   ときは狭幅でセル幅に収めることを優先する。実際に使う実効段は
+   bandEffectiveSpec で逆転を抑えたもの。 */
+function bandCellSpec(count: number, counts: readonly number[]): {
+  minPx: number;
+  vw: number;
+  maxPx: number;
+} {
+  const fit = bandSizeSpec(bandDigitCount(count));
+  const byRank = bandRankSpec(bandValueRank(count, counts));
+  return fit.maxPx <= byRank.maxPx ? fit : byRank;
+}
+
+/* セルごとの実効段（subtask 2232）：基礎段（bandCellSpec）を
+   そのまま使うと、大きい値が桁数フィットで小さな段に落ちた
+   とき（例：108件は3桁フィットで38px級）、それより小さい値が
+   値の段のまま残って（例：3件は50px級）実効サイズが値の大小と
+   逆転する。値の大きい順に、自分の基礎段と「それより大きい値
+   の実効段」との要素ごと（minPx・vw・maxPx）の最小を採る
+   ことで、どの画面幅でも小さい値の実効サイズが大きい値の
+   実効サイズを超えないことを保証する。同値は同じ基礎段・同じ
+   天井から同じ実効段になる。段の決め方自体（bandValueRank の
+   同値同順位と bandCellSpec のフィット優先）は変えない。 */
+function bandEffectiveSpec(
+  count: number,
+  counts: readonly number[],
+): { minPx: number; vw: number; maxPx: number } {
+  const target = Math.max(0, Math.floor(count));
+  const values = [
+    ...new Set([...counts, target].map((c) => Math.max(0, Math.floor(c)))),
+  ].sort((a, b) => b - a);
+  let ceiling: { minPx: number; vw: number; maxPx: number } | null = null;
+  let result: { minPx: number; vw: number; maxPx: number } | null = null;
+  for (const v of values) {
+    const base = bandCellSpec(v, counts);
+    const eff: { minPx: number; vw: number; maxPx: number } =
+      ceiling === null
+        ? base
+        : {
+            minPx: Math.min(base.minPx, ceiling.minPx),
+            vw: Math.min(base.vw, ceiling.vw),
+            maxPx: Math.min(base.maxPx, ceiling.maxPx),
+          };
+    if (v === target) result = eff;
+    ceiling = eff;
+  }
+  // values は target を含むため result は必ず決まる。
+  return result!;
+}
+
+/* セルごとの数字のフォントサイズ（subtask 2160→2229→2232）：
+   帯に並ぶ件数の値で決まる（同値は同サイズ、実効サイズは値の
+   大小と逆転しない）。帯への適用はこの関数を使う。counts は
+   帯に並ぶ全セルの件数。 */
+export function bandNumberFontSizeAt(
+  count: number,
+  counts: readonly number[],
+): string {
+  const s = bandEffectiveSpec(count, counts);
+  const vw = Math.round(s.vw * 100) / 100;
+  return `clamp(${s.minPx}px, ${vw}vw, ${s.maxPx}px)`;
+}
+
+/* 指定したビューポート幅で実際に使われる数字のフォントサイズ
+   （px、セルごと）。検算・テスト用。 */
+export function bandNumberFontPxAt(
+  count: number,
+  counts: readonly number[],
+  viewportWidth: number,
+): number {
+  const s = bandEffectiveSpec(count, counts);
+  return Math.min(s.maxPx, Math.max(s.minPx, (s.vw * viewportWidth) / 100));
+}
+
+/* 数字の占有幅の見積もり（px、セルごと）。 */
+export function bandNumberWidthPxAt(
+  count: number,
+  counts: readonly number[],
+  viewportWidth: number,
+): number {
+  return (
+    bandNumberFontPxAt(count, counts, viewportWidth) *
+    BAND_DIGIT_EM *
+    bandDigitCount(count)
+  );
+}
+
 /* 指定したビューポート幅で実際に使われる数字のフォントサイズ
    （px）。検算・テスト用。 */
 export function bandNumberFontPx(
@@ -109,8 +255,8 @@ export function bandNumberWidthPx(
 }
 
 /* 要約帯の1セル（見た目ラウンド第2段・段3、仕様 §6.1／R3-1.1）：
-   数字は3セル共通で最大68px 級／800・等幅（tabular-nums。
-   段7-B-1 でモックのスケールへ上げた）。色は意味で
+   数字は最大68px 級／800・等幅（tabular-nums。段7-B-1 で
+   モックのスケールへ上げた）。色は意味で
    付ける（確認依頼＝暖色／作業中＝緑／報告（未読）
    ＝未読の水色）。0件は数字・バーを淡色（--zero）にする。
    確認依頼のセルは件数が1以上のときだけ暖色の面を持つ。
@@ -121,10 +267,15 @@ export function bandNumberWidthPx(
    意味色の扱いとして残す。
    【段3fix1、中6】狭幅（320px 級）では大きな数字がセル幅を超えて
    隣の面に被るため、数字とラベルの大きさは vw 連動の clamp で
-   3セル一律に縮める（R3-1.1 の「3つとも同じ大きさ」は保つ）。
+   縮める（当初は R3-1.1 の「3つとも同じ大きさ」を保っていた）。
    【段3fix2、中6】3〜4桁では vw 連動だけではなお収まらないため、
-   数字の clamp は最大桁数に応じて切り替える（bandNumberFontSize。
-   3セル一律は維持する）。
+   数字の clamp は最大桁数に応じて切り替えていた。
+   【subtask 2160】「3つとも同じ大きさ」は本人の決定で廃止。
+   大きさはセルごとに、並びの順位（左ほど大きい）とその数字の
+   桁数フィットで決める（bandNumberFontSizeAt）。
+   【subtask 2229、2026-12-03 本人訂正】2160の「左ほど大きく」
+   は廃止し、大きさは件数の値で決める。同値は必ず同じ大きさに
+   する（bandValueRank）。
    全件0（small）のときは数字とラベルを横並びにして帯自体を
    低くする（仕様 §6.1.1「帯自体を低くし」）。 */
 function SummaryCell({
@@ -149,7 +300,8 @@ function SummaryCell({
   surface?: boolean;
   small?: boolean;
   disabled?: boolean;
-  // 数字のフォントサイズ（3セル一律、桁数連動。段3fix2、中6）。
+  // 数字のフォントサイズ（セルごと、件数の値と桁数フィットで決まる。
+  // subtask 2160→2229。未指定時は最大段のフォールバック）。
   numberFontSize?: string;
   children?: ReactNode;
 }) {
@@ -632,11 +784,16 @@ export function InboxHome({
   );
   const bandAllZero =
     waitingCount + unreadReportCount + workingCount === 0;
-  // 数字の大きさは現在の件数の最大桁数で決める（段3fix2、中6）。
-  // 並び（bandOrder）は開いた瞬間で固定するが、大きさは件数の
+  // 数字の大きさはセルごとに決める（subtask 2160→2229→2232）：
+  // 件数の値（同値は同サイズ）と、そのセルの数字の桁数フィット。
+  // 実効サイズは値の大小と逆転しない（bandEffectiveSpec）。並び
+  // （bandOrder）は開いた瞬間で固定するが、大きさは件数の
   // 変化に追従させる（桁が増えた瞬間にはみ出さないように）。
-  const bandFontSize = bandNumberFontSize(Object.values(bandCounts));
   const renderBandCell = (key: BandKey) => {
+    const cellFontSize = bandNumberFontSizeAt(
+      bandCounts[key],
+      bandOrder.map((k) => bandCounts[k]),
+    );
     switch (key) {
       case "waiting":
         // 要約帯の数字タップはレールと同じジャンプ先に統一する
@@ -656,7 +813,7 @@ export function InboxHome({
             ariaLabel={`確認依頼 ${waitingCount}件の章へ移動`}
             surface={waitingCount > 0}
             small={bandAllZero}
-            numberFontSize={bandFontSize}
+            numberFontSize={cellFontSize}
           />
         );
       case "reports":
@@ -681,7 +838,7 @@ export function InboxHome({
             onClick={onOpenReports}
             ariaLabel={`報告の一覧を開く（未読 ${unreadReportCount}件）`}
             small={bandAllZero}
-            numberFontSize={bandFontSize}
+            numberFontSize={cellFontSize}
           />
         );
       case "working":
@@ -694,13 +851,27 @@ export function InboxHome({
             onClick={() => scrollToSection(progressRef)}
             ariaLabel={`作業中の案件 ${workingCount}件の章へ移動`}
             small={bandAllZero}
-            numberFontSize={bandFontSize}
+            numberFontSize={cellFontSize}
             marker={
-              <span
-                className="live-dot inline-block h-2 w-2 shrink-0 rounded-full"
-                style={{ background: "var(--working)" }}
-                aria-hidden="true"
-              />
+              // 【subtask 2069】点滅（.live-dot の live-pulse）は
+              // 作業中が実在するときだけ付ける。従来は件数に
+              // かかわらず常時 live-dot で、0件・誰も作業して
+              // いないときも緑ドットが点滅していた。0件では
+              // 数字・バーと同じ淡色（--zero）の静止ドットにし、
+              // レイアウト（ドットの占有幅）は変えない。
+              workingCount > 0 ? (
+                <span
+                  className="live-dot inline-block h-2 w-2 shrink-0 rounded-full"
+                  style={{ background: "var(--working)" }}
+                  aria-hidden="true"
+                />
+              ) : (
+                <span
+                  className="inline-block h-2 w-2 shrink-0 rounded-full"
+                  style={{ background: "var(--zero)" }}
+                  aria-hidden="true"
+                />
+              )
             }
           />
         );
@@ -719,8 +890,13 @@ export function InboxHome({
           数字は3つ——確認依頼／報告（未読）／作業中の
           案件。並びは件数の大きい順（同数は固定順）で、開いた
           瞬間に決めて表示中は動かさない。数字は最大68px 級／800・
-          等幅を基準に3つとも同じ大きさ（狭幅では clamp で一律に
-          縮小、段3fix1・中6。68px 級は段7-B-1 でモックへ寄せた）。
+          等幅を基準に、当初は3つとも同じ大きさだった（狭幅では
+          clamp で一律に縮小、段3fix1・中6。68px 級は段7-B-1 で
+          モックへ寄せた）。
+          【subtask 2160、2026-11-29 本人決定の訂正】同じ大きさは
+          廃止し、左ほど大きくする（順位別の段＋桁数フィット、
+          bandNumberFontSizeAt）。作業中セルの緑ドットの点滅は
+          作業中が実在するときだけ（subtask 2069）。
           確認依頼は暖色の面を持ち、帯の直下の
           カードと合わせて「本人の番」を作る。【段7-A-5、仕様
           §10.8】セル内にあった依頼名＋最長待ち時間は確認依頼
@@ -779,9 +955,11 @@ export function InboxHome({
           className="vis-rise mb-6"
           style={{ animationDelay: "0.065s", scrollMarginTop: 12 }}
         >
-          <h2 className="mb-2 text-xl font-extrabold tracking-tight text-[var(--text)]">
-            いま
-          </h2>
+          {/* 章の見出し「いま」は subtask 2068 で撤去した
+              （2026-11-30 決定の見出しなし方針。第2章「進行中」
+              の見出しは見出し整理 subtask 2005／2007 で撤去済みで、
+              第1章だけ残っていたのを本人指摘 2026-12-01 で揃えた）。
+              章の名前は aria-label と章 id が引き続き担う。 */}
           {(waitingCount > 0 || waitingHasDisplay) && (
             <div className="mb-4">
               {/* 【段7-A-5、仕様 §10.8、subtask 1806】最長待ち時間は

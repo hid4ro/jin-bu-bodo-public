@@ -1,15 +1,21 @@
-// 要約帯の数字サイズ（桁数連動）の回帰テスト（段3fix2、中6）。
+// 要約帯の数字サイズの回帰テスト（段3fix2、中6＋subtask 2160）。
 // 受け入れ条件：
-// - 数字の clamp は件数の最大桁数で決まり、3セル一律に使う。
-// - 幅320px でも、3桁・4桁の数字がセル幅（約55px）に収まる。
-//   数字1桁の占有幅はレビュー実測の 0.616em で見積もる。
+// - 桁数フィットの基礎段（bandNumberFontSize 系）は件数の最大桁数
+//   で決まる。幅320px でも、3桁・4桁の数字がセル幅（約55px）に
+//   収まる。数字1桁の占有幅はレビュー実測の 0.616em で見積もる。
+// - 帯への適用（subtask 2160）はセルごとで、並びの順位は左ほど
+//   大きく、桁数フィットが小さいときはそちらを優先する。
 import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
   bandMaxDigits,
   bandNumberFontPx,
+  bandNumberFontPxAt,
   bandNumberFontSize,
+  bandNumberFontSizeAt,
   bandNumberWidthPx,
+  bandNumberWidthPxAt,
+  bandValueRank,
   InboxHome,
 } from "./Home";
 
@@ -156,6 +162,450 @@ describe("要約帯のフォントサイズ適用（段3fix3、中6：検出力�
   test("2桁以下の件数ではモック級の clamp が数字に適用される", () => {
     const html = renderHome({ waiting: 5, working: 3, unread: 0 });
     expect(html).toContain("clamp(30px, 19vw, 68px)");
+  });
+});
+
+// 【subtask 2160、2026-11-29 本人決定の訂正】要約帯の数字は
+// 「桁数連動で3つとも同じサイズ」を廃止し、左から大きい順に
+// 並べて文字も左ほど大きくする。受け入れ条件：
+// - 値の段は最大の値=68px級、2番目に大きい値=50px級、
+//   3番目に大きい値=38px級。
+// - そのセルの数字が桁数フィットで小さい段になるときは、
+//   フィット側を優先する（3桁なら値の順位にかかわらず38px級）。
+// - 描画では左のセルほど大きい clamp が付く（並びは開いた
+//   時点の件数の大きい順で固定されるため、開いた時点では
+//   左ほど大きい値になる）。
+// 【subtask 2229、2026-12-03 本人訂正】2160の「左ほど大きく」
+// は同数同サイズを満たさないため廃止し、段は並び位置ではなく
+// 件数の値で決める。同値は必ず同じ大きさにする。
+describe("要約帯の数字は値の順位で大きさが決まる（subtask 2160→2229）", () => {
+  test("値の段：最大の値・2番目・3番目で一段ずつ小さくなる", () => {
+    const counts = [12, 9, 4];
+    expect(bandNumberFontSizeAt(12, counts)).toBe(
+      "clamp(30px, 19vw, 68px)",
+    );
+    expect(bandNumberFontSizeAt(9, counts)).toBe(
+      "clamp(25px, 14.5vw, 50px)",
+    );
+    expect(bandNumberFontSizeAt(4, counts)).toBe(
+      "clamp(20px, 11vw, 38px)",
+    );
+    expect(bandNumberFontPxAt(12, counts, 1280)).toBe(68);
+    expect(bandNumberFontPxAt(9, counts, 1280)).toBe(50);
+    expect(bandNumberFontPxAt(4, counts, 1280)).toBe(38);
+    // 狭幅でも順序は保たれる。
+    expect(bandNumberFontPxAt(12, counts, 320)).toBeGreaterThan(
+      bandNumberFontPxAt(9, counts, 320),
+    );
+    expect(bandNumberFontPxAt(9, counts, 320)).toBeGreaterThan(
+      bandNumberFontPxAt(4, counts, 320),
+    );
+  });
+
+  test("桁数フィットが小さいときは値の順位よりフィットを優先する", () => {
+    // 3桁は最大の値でもフィット段（38px級）まで下がる。
+    const counts = [108, 3, 0];
+    expect(bandNumberFontSizeAt(108, counts)).toBe(
+      "clamp(24px, 8.75vw, 38px)",
+    );
+    expect(bandNumberFontSizeAt(108, [108, 3])).toBe(
+      "clamp(24px, 8.75vw, 38px)",
+    );
+    expect(bandNumberWidthPxAt(108, counts, 320)).toBeLessThanOrEqual(55);
+    // 2桁以下なら値の段がそのまま効く。
+    expect(bandNumberFontSizeAt(12, [12, 9, 4])).toBe(
+      "clamp(30px, 19vw, 68px)",
+    );
+  });
+
+  function renderBand(counts: {
+    waitingCount: number;
+    workingCount: number;
+    unreadReportCount: number;
+  }): string {
+    const noop = () => {};
+    return renderToStaticMarkup(
+      <InboxHome
+        waitingCount={counts.waitingCount}
+        workingCount={counts.workingCount}
+        unreadReportCount={counts.unreadReportCount}
+        longestWaiting={null}
+        onOpenWaiting={noop}
+        onOpenReports={noop}
+        onOpenReportsTab={noop}
+        waitingHasDisplay={false}
+        onOpenList={noop}
+        onOpenValidation={noop}
+        onOpenPlans={noop}
+        onOpenFiles={noop}
+        totalReportCount={0}
+        overlayOpen={false}
+        waitingSlot={null}
+        liveSlot={null}
+        queueSlot={null}
+        sectionsSlot={null}
+        poolHeadSlot={null}
+        queueCount={0}
+        todayPlansSlot={null}
+        poolSlot={null}
+        todayReportsSlot={null}
+      />,
+    );
+  }
+
+  test("描画では左のセルほど大きい clamp が付く", () => {
+    // 並びは件数の大きい順：確認依頼5 → 作業中3 → 報告（未読）1。
+    const html = renderBand({
+      waitingCount: 5,
+      workingCount: 3,
+      unreadReportCount: 1,
+    });
+    const big = html.indexOf("clamp(30px, 19vw, 68px)");
+    const mid = html.indexOf("clamp(25px, 14.5vw, 50px)");
+    const small = html.indexOf("clamp(20px, 11vw, 38px)");
+    expect(big).toBeGreaterThan(-1);
+    expect(mid).toBeGreaterThan(big);
+    expect(small).toBeGreaterThan(mid);
+  });
+});
+
+// 【subtask 2229、2026-12-03 本人訂正】要約帯の数字の大きさは
+// 並び位置ではなく件数の値で決める。同値は必ず同じ大きさにする
+// （例：10・1・1 なら 1同士は同サイズ）。受け入れ条件：
+// - bandValueRank は異なる値の大きい順の順位を返し、同値は
+//   同じ順位になる。
+// - 同値のセルは同じ clamp になり、異なる値の段差は値ベースで
+//   統一される（最大の値=68px級、2番目=50px級、3番目=38px級）。
+// - 描画では同値のセルに同じ clamp が付き、異なる値の数だけ
+//   段が使われる（10・1・1 なら 38px級は出ない）。
+// - 【subtask 2231、あいすたん指摘】異なる値が4種類以上あっても
+//   段は3段で頭打ちになる（4番目以降の値は3番目の段）。
+describe("同数なら必ず同じ大きさ（subtask 2229）", () => {
+  test("bandValueRank は異なる値の大きい順の順位を返す", () => {
+    expect(bandValueRank(10, [10, 1, 1])).toBe(0);
+    expect(bandValueRank(1, [10, 1, 1])).toBe(1);
+    expect(bandValueRank(12, [12, 9, 4])).toBe(0);
+    expect(bandValueRank(9, [12, 9, 4])).toBe(1);
+    expect(bandValueRank(4, [12, 9, 4])).toBe(2);
+    // 全て同値なら全て 0番。
+    expect(bandValueRank(5, [5, 5, 5])).toBe(0);
+    // 最大の値が2つあるときも同順位。
+    expect(bandValueRank(10, [10, 10, 1])).toBe(0);
+    expect(bandValueRank(1, [10, 10, 1])).toBe(1);
+  });
+
+  test("異なる値が4種類以上あっても段は3段で頭打ちになる", () => {
+    // 4種類の値：10・8・5・1 は 0・1・2・2番（最小の 1 は 3番目の段で頭打ち）。
+    expect(bandValueRank(10, [10, 8, 5, 1])).toBe(0);
+    expect(bandValueRank(8, [10, 8, 5, 1])).toBe(1);
+    expect(bandValueRank(5, [10, 8, 5, 1])).toBe(2);
+    expect(bandValueRank(1, [10, 8, 5, 1])).toBe(2);
+    // 5種類の値でも 3番目以降の値は 2番の段で頭打ち。
+    expect(bandValueRank(20, [20, 15, 12, 9, 3])).toBe(0);
+    expect(bandValueRank(15, [20, 15, 12, 9, 3])).toBe(1);
+    expect(bandValueRank(12, [20, 15, 12, 9, 3])).toBe(2);
+    expect(bandValueRank(9, [20, 15, 12, 9, 3])).toBe(2);
+    expect(bandValueRank(3, [20, 15, 12, 9, 3])).toBe(2);
+  });
+
+  test("同値のセルは同じ clamp になる", () => {
+    // 10・1・1：10 は最大の値（68px級）、1 は 2番目の値（50px級）。
+    expect(bandNumberFontSizeAt(10, [10, 1, 1])).toBe(
+      "clamp(30px, 19vw, 68px)",
+    );
+    expect(bandNumberFontSizeAt(1, [10, 1, 1])).toBe(
+      "clamp(25px, 14.5vw, 50px)",
+    );
+    expect(bandNumberFontPxAt(10, [10, 1, 1], 1280)).toBe(68);
+    expect(bandNumberFontPxAt(1, [10, 1, 1], 1280)).toBe(50);
+    // 全て同値なら全て最大の段。
+    expect(bandNumberFontSizeAt(5, [5, 5, 5])).toBe(
+      "clamp(30px, 19vw, 68px)",
+    );
+    // 最大の値が2つあるときは両方とも最大の段。
+    expect(bandNumberFontSizeAt(10, [10, 10, 1])).toBe(
+      "clamp(30px, 19vw, 68px)",
+    );
+    expect(bandNumberFontSizeAt(1, [10, 10, 1])).toBe(
+      "clamp(25px, 14.5vw, 50px)",
+    );
+  });
+
+  function renderBand(counts: {
+    waitingCount: number;
+    workingCount: number;
+    unreadReportCount: number;
+  }): string {
+    const noop = () => {};
+    return renderToStaticMarkup(
+      <InboxHome
+        waitingCount={counts.waitingCount}
+        workingCount={counts.workingCount}
+        unreadReportCount={counts.unreadReportCount}
+        longestWaiting={null}
+        onOpenWaiting={noop}
+        onOpenReports={noop}
+        onOpenReportsTab={noop}
+        waitingHasDisplay={false}
+        onOpenList={noop}
+        onOpenValidation={noop}
+        onOpenPlans={noop}
+        onOpenFiles={noop}
+        totalReportCount={0}
+        overlayOpen={false}
+        waitingSlot={null}
+        liveSlot={null}
+        queueSlot={null}
+        sectionsSlot={null}
+        poolHeadSlot={null}
+        queueCount={0}
+        todayPlansSlot={null}
+        poolSlot={null}
+        todayReportsSlot={null}
+      />,
+    );
+  }
+
+  function countOccurrences(html: string, needle: string): number {
+    return html.split(needle).length - 1;
+  }
+
+  test("描画では同値のセルに同じ clamp が付く（10・1・1）", () => {
+    const html = renderBand({
+      waitingCount: 10,
+      workingCount: 1,
+      unreadReportCount: 1,
+    });
+    // 最大の値 10 は 68px級が1回、1 は 50px級が2回。
+    expect(countOccurrences(html, "clamp(30px, 19vw, 68px)")).toBe(1);
+    expect(countOccurrences(html, "clamp(25px, 14.5vw, 50px)")).toBe(2);
+    // 異なる値は2つだけなので、最小の段（38px級）は出ない。
+    expect(countOccurrences(html, "clamp(20px, 11vw, 38px)")).toBe(0);
+  });
+});
+
+// 【subtask 2232、2026-12-03 くろにゃん指摘＋本人決定】実効
+// サイズの逆転解消。フィット優先の縮小が効くと、基礎段のまま
+// では大きい値が小さく・小さい値が大きく表示される逆転が
+// 起きる（例：[108, 3, 0] では 108 が38px級、3 が50px級）。
+// 受け入れ条件：
+// - 小さい値の実効サイズが、それより大きい値の実効サイズを
+//   どの画面幅でも超えない（同値同サイズは 2229 のまま維持）。
+// - 全件0でも bandValueRank は全部0番を返し、描画（小型表示）
+//   が破綻しない。
+describe("実効サイズは値の大小と逆転しない（subtask 2232）", () => {
+  test("[108, 3, 0] で小さい値が大きい値より大きくならない", () => {
+    const counts = [108, 3, 0];
+    // 108 は従来どおり3桁フィットの38px級。
+    expect(bandNumberFontSizeAt(108, counts)).toBe(
+      "clamp(24px, 8.75vw, 38px)",
+    );
+    // 3 は値の段では50px級だが、108 の実効段以下に抑えられる。
+    expect(bandNumberFontSizeAt(3, counts)).toBe(
+      "clamp(24px, 8.75vw, 38px)",
+    );
+    expect(bandNumberFontPxAt(3, counts, 1280)).toBe(
+      bandNumberFontPxAt(108, counts, 1280),
+    );
+    // どの画面幅でも単調（小さい値ほど大きくならない）。
+    for (const w of [320, 360, 480, 768, 1280]) {
+      expect(bandNumberFontPxAt(108, counts, w)).toBeGreaterThanOrEqual(
+        bandNumberFontPxAt(3, counts, w),
+      );
+      expect(bandNumberFontPxAt(3, counts, w)).toBeGreaterThanOrEqual(
+        bandNumberFontPxAt(0, counts, w),
+      );
+    }
+  });
+
+  test("いろいろな件数の組で実効サイズが単調になる", () => {
+    const sets: number[][] = [
+      [108, 3, 0],
+      [100, 99, 0],
+      [999, 100, 5],
+      [200, 199, 3],
+      [12, 9, 4],
+      [10, 1, 1],
+    ];
+    for (const counts of sets) {
+      const desc = [...counts].sort((a, b) => b - a);
+      for (const w of [320, 480, 768, 1280]) {
+        for (let i = 1; i < desc.length; i++) {
+          expect(
+            bandNumberFontPxAt(desc[i - 1]!, counts, w),
+          ).toBeGreaterThanOrEqual(bandNumberFontPxAt(desc[i]!, counts, w));
+        }
+      }
+    }
+  });
+
+  function renderBand(counts: {
+    waitingCount: number;
+    workingCount: number;
+    unreadReportCount: number;
+  }): string {
+    const noop = () => {};
+    return renderToStaticMarkup(
+      <InboxHome
+        waitingCount={counts.waitingCount}
+        workingCount={counts.workingCount}
+        unreadReportCount={counts.unreadReportCount}
+        longestWaiting={null}
+        onOpenWaiting={noop}
+        onOpenReports={noop}
+        onOpenReportsTab={noop}
+        waitingHasDisplay={false}
+        onOpenList={noop}
+        onOpenValidation={noop}
+        onOpenPlans={noop}
+        onOpenFiles={noop}
+        totalReportCount={0}
+        overlayOpen={false}
+        waitingSlot={null}
+        liveSlot={null}
+        queueSlot={null}
+        sectionsSlot={null}
+        poolHeadSlot={null}
+        queueCount={0}
+        todayPlansSlot={null}
+        poolSlot={null}
+        todayReportsSlot={null}
+      />,
+    );
+  }
+
+  function countOccurrences(html: string, needle: string): number {
+    return html.split(needle).length - 1;
+  }
+
+  test("全件0では bandValueRank が全部0番で、描画も破綻しない", () => {
+    // 全て同値（0）なので全部0番＝最大の段。
+    expect(bandValueRank(0, [0, 0, 0])).toBe(0);
+    expect(bandNumberFontSizeAt(0, [0, 0, 0])).toBe(
+      "clamp(30px, 19vw, 68px)",
+    );
+    expect(bandNumberFontPxAt(0, [0, 0, 0], 1280)).toBe(68);
+    // 描画は全件0の小型表示（固定の clamp）で3セル並ぶ。
+    const html = renderBand({
+      waitingCount: 0,
+      workingCount: 0,
+      unreadReportCount: 0,
+    });
+    expect(countOccurrences(html, "clamp(22px, 7vw, 28px)")).toBe(3);
+  });
+});
+
+// 【subtask 2069】要約帯の「作業中」が0件・誰も作業していない
+// ときにも点滅する問題。点滅の発生条件は、作業中セルの緑ドット
+// （marker）へ .live-dot（theme.css の live-pulse アニメーション）
+// を件数無条件で付けていたこと。受け入れ条件：
+// - 作業中が1件以上あるときだけドットが点滅する（live-dot）。
+// - 0件では点滅しない（小型表示＝全件0件のときも同じ）。
+describe("作業中0件では帯のドットは点滅しない（subtask 2069）", () => {
+  function renderBand(counts: {
+    waitingCount: number;
+    workingCount: number;
+    unreadReportCount: number;
+  }): string {
+    const noop = () => {};
+    return renderToStaticMarkup(
+      <InboxHome
+        waitingCount={counts.waitingCount}
+        workingCount={counts.workingCount}
+        unreadReportCount={counts.unreadReportCount}
+        longestWaiting={null}
+        onOpenWaiting={noop}
+        onOpenReports={noop}
+        onOpenReportsTab={noop}
+        waitingHasDisplay={false}
+        onOpenList={noop}
+        onOpenValidation={noop}
+        onOpenPlans={noop}
+        onOpenFiles={noop}
+        totalReportCount={0}
+        overlayOpen={false}
+        waitingSlot={null}
+        liveSlot={null}
+        queueSlot={null}
+        sectionsSlot={null}
+        poolHeadSlot={null}
+        queueCount={0}
+        todayPlansSlot={null}
+        poolSlot={null}
+        todayReportsSlot={null}
+      />,
+    );
+  }
+
+  test("作業中があるときはドットが点滅する（live-dot）", () => {
+    const html = renderBand({
+      waitingCount: 0,
+      workingCount: 2,
+      unreadReportCount: 0,
+    });
+    expect(html).toContain("live-dot");
+  });
+
+  test("作業中0件ではドットは点滅しない", () => {
+    const html = renderBand({
+      waitingCount: 1,
+      workingCount: 0,
+      unreadReportCount: 0,
+    });
+    expect(html).not.toContain("live-dot");
+    // ドット自体は淡色の静止ドットとして残る（レイアウト維持）。
+    expect(html).toContain("作業中の案件");
+  });
+
+  test("全件0件（小型表示）でもドットは点滅しない", () => {
+    const html = renderBand({
+      waitingCount: 0,
+      workingCount: 0,
+      unreadReportCount: 0,
+    });
+    expect(html).not.toContain("live-dot");
+  });
+});
+
+// 【subtask 2068】ホーム第1章の「いま」見出しを撤去する
+// （2026-11-30 決定の見出しなし方針、本人指摘 2026-12-01）。
+// 章自体（chapter-now）と aria-label の名前は残る。
+describe("第1章に「いま」見出しが無い（subtask 2068）", () => {
+  test("確認依頼があるときも見出し文字は出ない", () => {
+    const noop = () => {};
+    const html = renderToStaticMarkup(
+      <InboxHome
+        waitingCount={1}
+        workingCount={0}
+        unreadReportCount={0}
+        longestWaiting={null}
+        onOpenWaiting={noop}
+        onOpenReports={noop}
+        onOpenReportsTab={noop}
+        waitingHasDisplay={false}
+        onOpenList={noop}
+        onOpenValidation={noop}
+        onOpenPlans={noop}
+        onOpenFiles={noop}
+        totalReportCount={0}
+        overlayOpen={false}
+        waitingSlot={<span>確認スロット</span>}
+        liveSlot={null}
+        queueSlot={null}
+        sectionsSlot={null}
+        poolHeadSlot={null}
+        queueCount={1}
+        todayPlansSlot={null}
+        poolSlot={null}
+        todayReportsSlot={null}
+      />,
+    );
+    // 章は残り、名前は aria-label が担う。
+    expect(html).toContain('id="chapter-now"');
+    expect(html).toContain('aria-label="いま"');
+    expect(html).toContain("確認スロット");
+    // 見出し要素としての「いま」は出ない。
+    expect(html).not.toContain(">いま<");
   });
 });
 
