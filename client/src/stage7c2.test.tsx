@@ -303,20 +303,26 @@ describe("要約帯のショートカット化（配線・ソース検査）", (
 
   test("確認依頼の全件は確認タブへ、報告の全文一覧はシートで開く", () => {
     expect(appSource).toContain('onOpenWaiting={() => setTab("確認")}');
-    // 【subtask 2223 で更新】報告の全文一覧シートを開く配線は
-    // openReportsSheet に集約し、開くときに最新の未読1件を
-    // initialExpandedId へ渡す（item 293）。
+    // 【subtask 2246 で更新】報告の全文一覧シートを開く配線は
+    // openReportsSheet に集約し、開くときに未読すべてを
+    // initialExpandedIds へ渡す（item 293 のやり直し。subtask 2223
+    // では最新の未読1件だけだった）。
     expect(appSource).toContain("onOpenReports={openReportsSheet}");
     expect(appSource).toContain(
-      "newestUnreadReportId(reportItems, reportLastSeenMs)",
+      "unreadReportIds(reportItems, reportLastSeenMs)",
     );
     // 【subtask 2225 で追加】App が reportSheetFocusId を
-    // ReportListSheet の initialExpandedId へ渡す配線も固定する。
-    // 全 App の実行時描画はこのハーネスでは行わないため、実行時
-    // の展開は reportSheetRuntime2225.test.tsx で ReportListSheet
-    // 側から検証する。
+    // ReportListSheet の initialExpandedId へ渡す配線も固定する
+    // （ホームの報告行タップ経路。subtask 2246 で要約帯経路の
+    // initialExpandedIds が追加されたが、行タップ経路の配線は
+    // 変わらない）。全 App の実行時描画はこのハーネスでは行わない
+    // ため、実行時の展開は reportSheetRuntime2225.test.tsx で
+    // ReportListSheet 側から検証する。
     expect(appSource).toContain(
       "initialExpandedId={reportSheetFocusId}",
+    );
+    expect(appSource).toContain(
+      "initialExpandedIds={reportSheetInitialExpandedIds}",
     );
   });
 
