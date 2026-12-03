@@ -4,8 +4,9 @@
 // 対象：
 // - d1：要約帯の数字タップ／第4章「全文一覧」が本当に onOpenReports を
 //   呼ぶか（InboxHome の実行時描画）。App の openReportsSheet が渡す
-//   initialExpandedId で開いたときに最新未読が実際に展開されるか
-//   （ReportListSheet の実行時描画。App 側の式と同じ値を渡す）。
+//   initialExpandedIds で開いたときに未読すべてが実際に展開されるか
+//   （ReportListSheet の実行時描画。App 側の式と同じ値を渡す。
+//   subtask 2246、item 293 のやり直しで最新未読1件から全未読へ広げた）。
 // - d2：数字タップ経路相当の初期状態から閉じたときに現行ルール通り
 //   既読化されるか（未読なし時は何も起きないか）。
 // - b：再オープン時に initialExpandedId が再適用されるか（開くたびに
@@ -34,7 +35,8 @@ setupHappyDomGlobals();
 const { act, createElement } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { InboxHome } = await import("./Home");
-const { ReportListSheet, newestUnreadReportId } = await import("./reportSheet");
+const { ReportListSheet, unreadReportIds } =
+  await import("./reportSheet");
 
 // グローバルの用意と後始末は testHappyDomSetup に任せる。
 afterAll(() => teardownHappyDomGlobals());
@@ -153,8 +155,8 @@ describe("要約帯の数字タップ／第4章「全文一覧」が onOpenRepor
   });
 });
 
-describe("数字タップ経路で開いたシートは未読が展開される（d1）", () => {
-  // App の openReportsSheet と同じ式で initialExpandedId を決める。
+describe("数字タップ経路で開いたシートは未読すべてが展開される（d1、subtask 2246）", () => {
+  // App の openReportsSheet と同じ式で initialExpandedIds を決める。
   const items = [
     item({ id: 1, report_updated_at: "2026-11-30T06:12:00+09:00" }),
     item({ id: 2, report_updated_at: "2026-11-30T05:45:00+09:00" }),
@@ -163,7 +165,7 @@ describe("数字タップ経路で開いたシートは未読が展開される�
   const lastSeenMs = new Date("2026-11-30T05:30:00+09:00").getTime();
   const newestMs = new Date("2026-11-30T06:12:00+09:00").getTime();
 
-  function renderSheet(initialExpandedId: number | null, marks: number[]): HTMLDivElement {
+  function renderSheet(initialExpandedIds: readonly number[], marks: number[]): HTMLDivElement {
     return renderElement(
       createElement(ReportListSheet, {
         items,
@@ -175,19 +177,19 @@ describe("数字タップ経路で開いたシートは未読が展開される�
         onOpenItem: () => {},
         renderBody: (i: ReportSheetItem) => `本文${i.id}`,
         onClose: () => {},
-        initialExpandedId,
+        initialExpandedIds,
       }),
     );
   }
 
-  test("未読ありで数字タップ相当の初期状態から開くと最新未読が展開される", () => {
+  test("未読ありで数字タップ相当の初期状態から開くと未読すべてが展開される", () => {
     const marks: number[] = [];
-    // App の openReportsSheet が渡す値と同じ（最新未読1件）。
-    const focusId = newestUnreadReportId(items, lastSeenMs);
-    expect(focusId).toBe(1);
-    const host = renderSheet(focusId, marks);
-    // 最新の未読（本文1）と、もう1件の未読（本文2）が展開される。
-    // 既読（本文3）は畳まれたまま。
+    // App の openReportsSheet が渡す値と同じ（未読すべて）。
+    const focusIds = unreadReportIds(items, lastSeenMs);
+    expect(focusIds).toEqual([1, 2]);
+    const host = renderSheet(focusIds, marks);
+    // 未読（本文1・本文2）は両方とも展開される。既読（本文3）は
+    // 畳まれたまま。
     expect(host.textContent).toContain("本文1");
     expect(host.textContent).toContain("本文2");
     expect(host.textContent).not.toContain("本文3");
@@ -211,7 +213,8 @@ describe("閉じるときの既読化（d2）", () => {
   const CLOSE_BUTTON = 'button[aria-label="結果報告の一覧を閉じる"]';
 
   function renderSheet(opts: {
-    initialExpandedId: number | null;
+    initialExpandedId?: number | null;
+    initialExpandedIds?: readonly number[] | null;
     lastSeen: number;
     marks: number[];
     onClose: () => void;
@@ -227,7 +230,8 @@ describe("閉じるときの既読化（d2）", () => {
         onOpenItem: () => {},
         renderBody: (i: ReportSheetItem) => `本文${i.id}`,
         onClose: opts.onClose,
-        initialExpandedId: opts.initialExpandedId,
+        initialExpandedId: opts.initialExpandedId ?? null,
+        initialExpandedIds: opts.initialExpandedIds ?? null,
       }),
     );
   }
@@ -236,8 +240,8 @@ describe("閉じるときの既読化（d2）", () => {
     const marks: number[] = [];
     let closes = 0;
     const host = renderSheet({
-      // App の openReportsSheet が渡す値と同じ（最新未読1件）。
-      initialExpandedId: newestUnreadReportId(items, lastSeenMs),
+      // App の openReportsSheet が渡す値と同じ（未読すべて）。
+      initialExpandedIds: unreadReportIds(items, lastSeenMs),
       lastSeen: lastSeenMs,
       marks,
       onClose: () => {

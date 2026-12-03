@@ -193,7 +193,7 @@ import {
   isReportToday,
   LatestReportBlock,
 } from "./inbox/reportRows";
-import { ReportListSheet, newestUnreadReportId } from "./inbox/reportSheet";
+import { ReportListSheet, unreadReportIds } from "./inbox/reportSheet";
 import {
   PendingWaitingBannerDisplay,
   PendingWaitingSyncContext,
@@ -251,7 +251,7 @@ import {
 // クライアント側のこの定数とサーバー側の CLIENT_BUILD_ID を必ず同じ
 // 値に更新すること。片方だけ変えると、開いている旧版が「新しい版が
 // 公開されています」と誤検知／未検知になる。
-const CLIENT_BUILD_ID = "20261203-report-sheet-expand-2223";
+const CLIENT_BUILD_ID = "20261203-report-unread-all-2246";
 
 export type Item = ApiResponse<typeof api, "listItems">["items"][number];
 // 保存されるステータスは 対応待ち／結果待ち／完了 の3つだけ。
@@ -20454,12 +20454,20 @@ export function App() {
   // tab とは独立した開閉状態で持つ。
   const [reportSheetOpen, setReportSheetOpen] = useState(false);
   // ホームの報告行タップから開くときの初期展開対象（subtask 2021）。
-  // 要約帯の数字タップ／第4章「全文一覧」から開くときは、最新の
-  // 未読1件を入れる（subtask 2223、item 293）。未読が無ければ
-  // null（何も展開しない）。シートを閉じたら null へ戻す。
+  // 要約帯の数字タップ／第4章「全文一覧」から開くときは使わず、
+  // 未読すべてのIDを reportSheetInitialExpandedIds へ入れる
+  // （subtask 2246、item 293 のやり直し）。未読が無ければ null
+  // （何も展開しない）。シートを閉じたら null へ戻す。
   const [reportSheetFocusId, setReportSheetFocusId] = useState<
     number | null
   >(null);
+  // 要約帯の数字タップ／第4章「全文一覧」から開くときの初期展開
+  // 対象（subtask 2246、item 293 のやり直し）：未読の報告すべて。
+  // 未読が無ければ null（何も展開しない）。シートを閉じたら null
+  // へ戻す。ホームの報告行タップから開くときは使わない
+  // （reportSheetFocusId だけを使う）。
+  const [reportSheetInitialExpandedIds, setReportSheetInitialExpandedIds] =
+    useState<readonly number[] | null>(null);
   // ホームの報告行（第1章の未読報告・第4章の本日の報告）のタップ
   // 先（subtask 2021）：報告シートをその報告の展開状態で開き、
   // 本文を見せる。以前は openSummaryItem（案件の編集フォーム）へ
@@ -20468,6 +20476,7 @@ export function App() {
   // 「案件の詳細を開く」ボタンから移る。
   const openReportInSheet = useCallback((id: number) => {
     setReportSheetFocusId(id);
+    setReportSheetInitialExpandedIds(null);
     setReportSheetOpen(true);
   }, []);
 
@@ -21962,17 +21971,17 @@ export function App() {
   );
 
   // 要約帯の数字タップ／第4章「全文一覧」から報告シートを開く
-  // とき（subtask 2223、item 293）：最新の未読1件を初期展開の
-  // 対象（initialExpandedId）として渡す。未読が無ければ null
-  // （何も展開しない従来どおり）。reportItems は新しい順なの
-  // で、先頭の未読が最新の未読になる（newestUnreadReportId は
-  // 書いた日時で選ぶため、並びが崩れていても同じ結果になる）。
-  // 閉じるときの既読化は現行ルール（本文を開いた報告とそれ以前
-  // が既読）のまま変えない。
+  // とき（subtask 2246、item 293 のやり直し）：未読の報告すべてを
+  // 初期展開の対象（initialExpandedIds）として渡す。subtask 2223
+  // では最新の未読1件だけだったが、本人が実機で「１件目しか展開
+  // されてない」とやり直しを出したため全未読へ広げた。未読が無け
+  // れば null（何も展開しない従来どおり）。閉じるときの既読化は
+  // 現行ルール（本文を開いた報告とそれ以前が既読）のまま変えない。
+  // 初期展開の未読はすべて「開いた」扱いで既読化候補に入る。
   const openReportsSheet = useCallback(() => {
-    setReportSheetFocusId(
-      newestUnreadReportId(reportItems, reportLastSeenMs),
-    );
+    const ids = unreadReportIds(reportItems, reportLastSeenMs);
+    setReportSheetFocusId(null);
+    setReportSheetInitialExpandedIds(ids.length > 0 ? ids : null);
     setReportSheetOpen(true);
   }, [reportItems, reportLastSeenMs]);
 
@@ -22818,10 +22827,12 @@ export function App() {
           now={now}
           lastSeenMs={reportLastSeenMs}
           initialExpandedId={reportSheetFocusId}
+          initialExpandedIds={reportSheetInitialExpandedIds}
           onMarkRead={handleReportSheetMarkRead}
           onOpenItem={(id) => {
             setReportSheetOpen(false);
             setReportSheetFocusId(null);
+            setReportSheetInitialExpandedIds(null);
             openSummaryItem(id);
           }}
           renderBody={(sheetItem) => {
@@ -22839,6 +22850,7 @@ export function App() {
           onClose={() => {
             setReportSheetOpen(false);
             setReportSheetFocusId(null);
+            setReportSheetInitialExpandedIds(null);
           }}
         />
       )}

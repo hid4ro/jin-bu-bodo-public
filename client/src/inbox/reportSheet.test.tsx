@@ -14,6 +14,7 @@ import {
   newestUnreadReportId,
   reportSheetIsUnread,
   reportSheetTimeLabel,
+  unreadReportIds,
   visibleReportSheetItems,
   type ReportSheetItem,
 } from "./reportSheet";
@@ -248,6 +249,47 @@ describe("maxUnreadReportMs / initialExpandedReportIds（subtask 2071）", () =>
         new Date("2026-11-30T07:00:00+09:00").getTime(),
       ).size,
     ).toBe(0);
+  });
+});
+
+describe("unreadReportIds（subtask 2246、item 293 のやり直し）", () => {
+  // 要約帯の数字タップ／第4章「全文一覧」から開くときに
+  // initialExpandedIds へ渡す対象。未読すべてを新しい順のまま返す。
+  const lastSeen = new Date("2026-11-30T05:30:00+09:00").getTime();
+
+  test("未読が複数ある場合はすべて返す（新しい順のまま）", () => {
+    expect(
+      unreadReportIds(
+        [
+          item({ id: 1, report_updated_at: "2026-11-30T06:12:00+09:00" }),
+          item({ id: 2, report_updated_at: "2026-11-30T05:45:00+09:00" }),
+          item({ id: 3, report_updated_at: "2026-11-30T05:00:00+09:00" }),
+        ],
+        lastSeen,
+      ),
+    ).toEqual([1, 2]);
+  });
+
+  test("未読が無ければ空配列", () => {
+    expect(
+      unreadReportIds(
+        [item({ id: 1, report_updated_at: "2026-11-30T05:00:00+09:00" })],
+        lastSeen,
+      ),
+    ).toEqual([]);
+  });
+
+  test("report_updated_at の無い報告は未読にしない", () => {
+    expect(
+      unreadReportIds(
+        [item({ id: 1, updated_at: "2026-11-30T06:12:00+09:00" })],
+        0,
+      ),
+    ).toEqual([]);
+  });
+
+  test("空配列なら空配列", () => {
+    expect(unreadReportIds([], lastSeen)).toEqual([]);
   });
 });
 
@@ -488,22 +530,22 @@ describe("ReportListSheet", () => {
     expect(html).toContain('aria-expanded="false"');
   });
 
-  // subtask 2223（item 293）：要約帯の数字タップから開くときは、
-  // 最新の未読1件を initialExpandedId として渡す（App 側の
-  // openReportsSheet が newestUnreadReportId で決める）。数字タップ
-  // 経路でも最新の未読が展開された状態で開き、他の未読も 2071
-  // の規則で展開され、既読は畳まれたままになる。閉じるときの
+  // subtask 2246（item 293 のやり直し）：要約帯の数字タップから
+  // 開くときは、未読すべてを initialExpandedIds として渡す（App 側
+  // の openReportsSheet が unreadReportIds で決める）。subtask 2223
+  // では最新の未読1件だけだったが、本人が実機で「１件目しか展開
+  // されてない」とやり直しを出したため全未読へ広げた。閉じるときの
   // 既読化は現行ルール（本文を開いた報告とそれ以前が既読）のため、
   // ここでは展開の見た目だけを見る。
-  test("数字タップ経路：最新の未読を initialExpandedId に渡すと未読が展開されて開く", () => {
+  test("数字タップ経路：未読すべてを initialExpandedIds に渡すと全部が展開されて開く", () => {
     const items = [
       item({ id: 1, report_updated_at: "2026-11-30T06:12:00+09:00" }),
       item({ id: 2, report_updated_at: "2026-11-30T05:45:00+09:00" }),
       item({ id: 3, report_updated_at: "2026-11-30T05:00:00+09:00" }),
     ];
     const lastSeenMs = new Date("2026-11-30T05:30:00+09:00").getTime();
-    // 数字タップ経路が渡す値は newestUnreadReportId の結果（最新未読1件）。
-    expect(newestUnreadReportId(items, lastSeenMs)).toBe(1);
+    // 数字タップ経路が渡す値は unreadReportIds の結果（未読すべて）。
+    expect(unreadReportIds(items, lastSeenMs)).toEqual([1, 2]);
     const html = renderToStaticMarkup(
       <ReportListSheet
         items={items}
@@ -513,11 +555,11 @@ describe("ReportListSheet", () => {
         onOpenItem={() => {}}
         renderBody={(i) => `本文${i.id}`}
         onClose={() => {}}
-        initialExpandedId={newestUnreadReportId(items, lastSeenMs)}
+        initialExpandedIds={unreadReportIds(items, lastSeenMs)}
       />,
     );
-    // 最新の未読（本文1）と、もう1件の未読（本文2）が展開される。
-    // 既読（本文3）は畳まれたまま。
+    // 未読（本文1・本文2）は両方とも展開される。既読（本文3）は
+    // 畳まれたまま。
     expect(html).toContain("本文1");
     expect(html).toContain("本文2");
     expect(html).not.toContain("本文3");
@@ -525,16 +567,17 @@ describe("ReportListSheet", () => {
     expect(html).toContain('aria-expanded="false"');
   });
 
-  test("未読が無ければ何も展開されない", () => {
+  test("initialExpandedIds が無ければ何も展開されない（行タップ経路と共通）", () => {
     const html = renderToStaticMarkup(
       <ReportListSheet
         items={[item({ id: 1, report_updated_at: "2026-11-30T06:12:00+09:00" })]}
         now={NOW}
-        lastSeenMs={new Date("2026-11-30T07:00:00+09:00").getTime()}
+        lastSeenMs={0}
         onMarkRead={() => {}}
         onOpenItem={() => {}}
         renderBody={(i) => `本文${i.id}`}
         onClose={() => {}}
+        initialExpandedIds={[]}
       />,
     );
     expect(html).not.toContain("本文1");
@@ -632,6 +675,29 @@ describe("ReportListSheet", () => {
       />,
     );
     expect(html).toContain("案件25");
+    expect(html).toContain("本文25");
+    expect(html).not.toContain("さらに");
+  });
+
+  // subtask 2246：未読が21件目以降にあっても、未読すべてが展開
+  // された状態で開く（初期展開の対象が1件でも20件より後ろにあれば
+  // 全件表示で開く）。
+  test("initialExpandedIds に21件目以降の未読が含まれても全件表示で全部展開される", () => {
+    const items = Array.from({ length: 25 }, (_, i) => item({ id: i + 1 }));
+    const html = renderToStaticMarkup(
+      <ReportListSheet
+        items={items}
+        now={NOW}
+        lastSeenMs={0}
+        onMarkRead={() => {}}
+        onOpenItem={() => {}}
+        renderBody={(i) => `本文${i.id}`}
+        onClose={() => {}}
+        initialExpandedIds={[1, 25]}
+      />,
+    );
+    expect(html).toContain("案件25");
+    expect(html).toContain("本文1");
     expect(html).toContain("本文25");
     expect(html).not.toContain("さらに");
   });

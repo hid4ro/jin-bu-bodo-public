@@ -14,9 +14,10 @@
 // その報告を展開して本文を見せる（subtask 2021：以前は報告行が
 // 案件の編集フォームへ直結していて、報告を開いたつもりが編集
 // 画面になっていた）。要約帯の数字タップ／第4章「全文一覧」から
-// 開くときも、最新の未読1件を initialExpandedId へ渡す（subtask
-// 2223、item 293：数字タップ経路だけ全件畳んだ状態で開く問題の
-// 修正。未読が複数ある場合の初期展開の錨は最新の未読1件）。
+// 開くときは、未読の報告すべてを initialExpandedIds へ渡す
+// （subtask 2246、item 293 のやり直し：subtask 2223 では最新の
+// 未読1件だけだったが、本人が実機で「１件目しか展開されてない」
+// とやり直しを出したため全未読へ広げた。既読は畳んだまま）。
 // 見た目（subtask 2037、本人の直接指示「最近の動きのところみたい
 // にして」）：行は角丸カードの箱を廃止し、「最近の動き」と同じ
 // タイムライン形式にした。左44pxの列に時刻（HH:MM）、列の右端に
@@ -192,6 +193,22 @@ export function newestUnreadReportId(
   return bestId;
 }
 
+/** 未読の報告すべてのID（subtask 2246、item 293 のやり直し）。
+    要約帯の数字タップ／第4章「全文一覧」からシートを開くときに
+    initialExpandedIds へ渡す対象。入力の並び（新しい順）を保って
+    返す。report_updated_at の無い報告は未読にしない（未読判定の
+    reportSheetIsUnread と同じ規則）。未読が無ければ空配列。 */
+export function unreadReportIds(
+  items: readonly ReportSheetItem[],
+  lastSeenMs: number,
+): number[] {
+  const ids: number[] = [];
+  for (const item of items) {
+    if (reportSheetIsUnread(item, lastSeenMs)) ids.push(item.id);
+  }
+  return ids;
+}
+
 /** 最初に出す範囲。showAll なら全件。 */
 export function visibleReportSheetItems<T extends ReportSheetItem>(
   items: readonly T[],
@@ -262,6 +279,7 @@ export function ReportListSheet<T extends ReportSheetItem>({
   renderFiles,
   onClose,
   initialExpandedId,
+  initialExpandedIds,
 }: {
   items: readonly T[];
   now: Date;
@@ -269,8 +287,17 @@ export function ReportListSheet<T extends ReportSheetItem>({
   /** 最初から展開しておく報告のID（ホームの報告行タップから開く
       ときに渡す）。対象が最初の20件より後ろにある場合は全件表示
       で開く。指定した報告は「本文を開いた」扱いで、閉じるときの
-      既読化候補に最初から含める（行タップで開いた場合と同じ）。 */
+      既読化候補に最初から含める（行タップで開いた場合と同じ）。
+      initialExpandedIds と両方渡された場合はそちらが優先。 */
   initialExpandedId?: number | null;
+  /** 最初から展開しておく報告のID一覧（subtask 2246、item 293：
+      要約帯の数字タップ／第4章「全文一覧」から開くときに未読
+      すべてを渡す）。渡すと複数展開モードになり、行タップはその
+      行だけ開閉する（他の展開はそのまま）。一覧に含まれる報告は
+      すべて「本文を開いた」扱いで、閉じるときの既読化候補に最初
+      から含める。対象が最初の20件より後ろにある場合は全件表示
+      で開く。 */
+  initialExpandedIds?: readonly number[] | null;
   /** シートを開いたときに一度だけ呼ぶ。引数は、開いた時点で未読
       だった報告のうち最も新しい書いた日時（ミリ秒）。呼び出し側で
       「最後に見た時刻」をその日時まで進める（その報告とそれ以前が
@@ -289,26 +316,29 @@ export function ReportListSheet<T extends ReportSheetItem>({
   renderFiles?: (item: T) => ReactNode;
   onClose: () => void;
 }): ReactNode {
-  // 未読の報告は最初から展開しておく（subtask 2071）。タップで
-  // 1件ずつ開閉できるよう、展開はIDの集合で持つ（従来は1件だけの
-  // expandedId だった）。initialExpandedId も集合に含める。
-  const [expandedIds, setExpandedIds] = useState<ReadonlySet<number>>(() =>
-    initialExpandedReportIds(items, lastSeenMs, initialExpandedId),
+  // 最初から展開しておく報告のID一覧。initialExpandedIds が渡され
+  // た場合（要約帯の数字タップ／第4章「全文一覧」経路）はそれを、
+  // 渡されなければ未読すべて＋initialExpandedId（subtask 2071 の
+  // 規則）を使う。initialExpandedId だけを分離して見るには両方を
+  // 既読にしてから渡す。
+  const initialIds: readonly number[] =
+    initialExpandedIds ??
+    [...initialExpandedReportIds(items, lastSeenMs, initialExpandedId)];
+  // 複数展開モードかどうか（initialExpandedIds が渡された場合）。
+  // 行タップ経路（2071 経路）では従来どおり1件ずつ開閉する。
+  const multiExpand = initialExpandedIds != null;
+  const [expandedIds, setExpandedIds] = useState<ReadonlySet<number>>(
+    () => new Set(initialIds),
   );
   // 初期展開の対象が最初の20件より後ろにある場合は、展開行が
-  // 見えるよう全件表示で開く。未読が20件より後ろにある場合も同じ
-  // （未読は最初から展開して表示するため、隠れたままにしない）。
-  const [showAll, setShowAll] = useState<boolean>(() => {
-    const beyondInitialCount = (id: number) => {
-      const idx = items.findIndex((i) => i.id === id);
-      return idx >= REPORT_SHEET_INITIAL_COUNT;
-    };
-    if (initialExpandedId != null && beyondInitialCount(initialExpandedId))
-      return true;
-    return items.some(
-      (i) => reportSheetIsUnread(i, lastSeenMs) && beyondInitialCount(i.id),
-    );
-  });
+  // 見えるよう全件表示で開く（未読が20件より後ろにある場合も、
+  // 未読すべてが展開された状態で開く）。
+  const [showAll, setShowAll] = useState<boolean>(() =>
+    initialIds.some(
+      (id) =>
+        items.findIndex((i) => i.id === id) >= REPORT_SHEET_INITIAL_COUNT,
+    ),
+  );
   // シートを開いたら未読は既読にする（subtask 2071、2026-12-01
   // 本人指示）。未読は最初から展開して表示されるため、見ずに既読
   // になる事故は起きない。マウント時に一度だけ呼ぶ（ref で二重
@@ -323,16 +353,16 @@ export function ReportListSheet<T extends ReportSheetItem>({
     markedAtOpenRef.current = true;
     if (openMarkMs !== null) onMarkRead(openMarkMs);
   }, [openMarkMs, onMarkRead]);
-  // 閉じるときの既読化候補（本文を開いた報告の書いた日時）。開いた
-  // あとに届いた未読への保険として、閲覧中はここへためるだけで
-  // onMarkRead は呼ばない（subtask 1986 の流儀は維持）。開いた時点
-  // の未読はマウント時の既読化（上の effect）で済んでいるため、ここ
-  // に残るのは開いたあとに開いた報告だけが実質の対象になる。
+  // 閉じるときの既読化候補（本文を開いた報告の書いた日時）。閲覧中は
+  // ここへためるだけで onMarkRead は呼ばない（2026-11-17 の設計）。
   // 初期展開で開いた報告も「開いた」扱いで最初から候補に入れる。
   const [openedMs, setOpenedMs] = useState<readonly number[]>(() => {
-    if (initialExpandedId == null) return [];
-    const item = items.find((i) => i.id === initialExpandedId);
-    return item ? collectOpenedReportMs([], item) : [];
+    let acc: readonly number[] = [];
+    for (const id of initialIds) {
+      const item = items.find((i) => i.id === id);
+      if (item) acc = collectOpenedReportMs(acc, item);
+    }
+    return acc;
   });
   // ためた候補を既読化する（閉じる時の共通処理）。何も開いていなけ
   // れば何もしない。
@@ -357,17 +387,34 @@ export function ReportListSheet<T extends ReportSheetItem>({
   const groups = groupReportSheetItems(visible, now);
   const hiddenCount = items.length - visible.length;
   const toggle = (item: T) => {
-    const isOpen = expandedIds.has(item.id);
-    setExpandedIds((prev) => {
-      const next = new Set(prev);
-      if (isOpen) next.delete(item.id);
-      else next.add(item.id);
-      return next;
-    });
+    if (multiExpand) {
+      // 複数展開モード（subtask 2246）：その行だけ開閉し、他の展開
+      // はそのままにする。畳むときは既読化候補へためない（開くとき
+      // だけためる）。
+      if (expandedIds.has(item.id)) {
+        setExpandedIds((prev) => {
+          const next = new Set(prev);
+          next.delete(item.id);
+          return next;
+        });
+        return;
+      }
+      setExpandedIds((prev) => new Set(prev).add(item.id));
+    } else {
+      // 2071 経路（従来どおり）：1件ずつ開閉し、他の展開はそのまま。
+      const isOpen = expandedIds.has(item.id);
+      setExpandedIds((prev) => {
+        const next = new Set(prev);
+        if (isOpen) next.delete(item.id);
+        else next.add(item.id);
+        return next;
+      });
+      if (isOpen) return;
+    }
     // 開いた報告の書いた日時をためるだけ。ここで onMarkRead を呼ぶと
     // サマリのクエリキーが変わってシートごと消える（高①のバグ）。
     // report_updated_at の無い報告は対象外（updated_at で代用しない）。
-    if (!isOpen) setOpenedMs((prev) => collectOpenedReportMs(prev, item));
+    setOpenedMs((prev) => collectOpenedReportMs(prev, item));
   };
   return (
     <div
