@@ -13,7 +13,10 @@
 // 開くときは initialExpandedId で対象の報告を指定し、最初から
 // その報告を展開して本文を見せる（subtask 2021：以前は報告行が
 // 案件の編集フォームへ直結していて、報告を開いたつもりが編集
-// 画面になっていた）。
+// 画面になっていた）。要約帯の数字タップ／第4章「全文一覧」から
+// 開くときも、最新の未読1件を initialExpandedId へ渡す（subtask
+// 2223、item 293：数字タップ経路だけ全件畳んだ状態で開く問題の
+// 修正。未読が複数ある場合の初期展開の錨は最新の未読1件）。
 // 見た目（subtask 2037、本人の直接指示「最近の動きのところみたい
 // にして」）：行は角丸カードの箱を廃止し、「最近の動き」と同じ
 // タイムライン形式にした。左44pxの列に時刻（HH:MM）、列の右端に
@@ -158,6 +161,35 @@ export function initialExpandedReportIds(
   }
   if (initialExpandedId != null) ids.add(initialExpandedId);
   return ids;
+}
+
+/** 未読の報告のうち最も新しい1件のID（subtask 2223、item 293）。
+    要約帯の数字タップ／第4章「全文一覧」からシートを開くときに
+    initialExpandedId へ渡す対象。仕様の意図：書いた日時が最新の
+    未読を返し、同日時は配列の先頭を優先する。未読が無ければ null。
+    2071 の「未読はすべて最初から展開」も残るため、他の未読も展開
+    されたまま開く。返したIDは初期展開の対象で、閉じるときの既読
+    化候補にも最初から含まれる。
+    並びは新しい順（reportItems と同じ）を前提にするが、並びが崩れ
+    ていても書いた日時が最も新しい未読を選ぶ（並び順だけでは決め
+    ない）。 */
+export function newestUnreadReportId(
+  items: readonly ReportSheetItem[],
+  lastSeenMs: number,
+): number | null {
+  let bestId: number | null = null;
+  let bestMs = -Infinity;
+  for (const item of items) {
+    if (!reportSheetIsUnread(item, lastSeenMs)) continue;
+    if (!item.report_updated_at) continue;
+    const ms = Date.parse(item.report_updated_at);
+    if (Number.isNaN(ms)) continue;
+    if (ms > bestMs) {
+      bestMs = ms;
+      bestId = item.id;
+    }
+  }
+  return bestId;
 }
 
 /** 最初に出す範囲。showAll なら全件。 */
