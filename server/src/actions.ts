@@ -102,7 +102,7 @@ const waitingRoleEnum = z.enum(["confirmation", "parallel"]);
 // subtask 1046 以降は、再確認の自動掲載の照合でも「対象環境が
 // このボード自身（self）の場合の現行版」として使う（稼働中の
 // プロセスのこの定数こそが、本人が開く稼働版の版そのもの）。
-export const CLIENT_BUILD_ID = "20261204-kuroko-tile-2281";
+export const CLIENT_BUILD_ID = "20261205-dot-presence-2293";
 
 // alt_routes の保存形（2026-11-19）：他に使えた経路の配列を、重複を
 // 除いて JSON 配列文字列にする。null / undefined は未記録（null）。
@@ -238,7 +238,11 @@ const activityShape = z.object({
 const autoWorkingShape = z.object({
   name: z.string(),
   item_id: z.number(),
-  source: z.enum(["browser", "subagent", "main"]),
+  // source の external は、自前のコンピューターで動く外部AI
+  // （ぴーたんdot 等、item 139 subtask 2293）。ブラウザ委託でも
+  // サブエージェントでもメインの直接作業でもないため、既存の
+  // 3値では表せず新設した。
+  source: z.enum(["browser", "subagent", "main", "external"]),
   label: z.string().nullable(),
   // プレゼンスの開始時刻（ISO文字列）。タイルの経過表示には
   // 使わない（進捗バーは開始記録のサブタスクだけが持つ）。
@@ -10251,7 +10255,9 @@ export const Actions = {
       external_ref: z.string().min(1).max(200),
       person_name: z.string().min(1).max(100),
       item_id: z.number().nullable().optional(),
-      source: z.enum(["browser", "subagent", "main"]),
+      // external は自前のコンピューターで動く外部AI（ぴーたんdot
+      // 等、item 139 subtask 2293）。dot-board-watch が書き手。
+      source: z.enum(["browser", "subagent", "main", "external"]),
       label: z.string().max(500).nullable().optional(),
     }),
     response: z.object({

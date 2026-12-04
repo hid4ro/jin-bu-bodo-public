@@ -251,7 +251,7 @@ import {
 // クライアント側のこの定数とサーバー側の CLIENT_BUILD_ID を必ず同じ
 // 値に更新すること。片方だけ変えると、開いている旧版が「新しい版が
 // 公開されています」と誤検知／未検知になる。
-const CLIENT_BUILD_ID = "20261204-kuroko-tile-2281";
+const CLIENT_BUILD_ID = "20261205-dot-presence-2293";
 
 export type Item = ApiResponse<typeof api, "listItems">["items"][number];
 // 保存されるステータスは 対応待ち／結果待ち／完了 の3つだけ。
@@ -1305,12 +1305,14 @@ export type WorkingAssignment = {
 
 // 自動作業中プレゼンスの1件（listSummary の auto_working、
 // subtask 2056、2026-12-01）：開始記録を作らずに実働している人
-// （ブラウザ経由の外部AI、サブエージェント、みゅーちゃん自身）
-// の所在。サーバー側で TTL 済みのものだけが届く。
+// （ブラウザ経由の外部AI、サブエージェント、みゅーちゃん自身、
+// 自前のコンピューターで動く外部AI＝source "external" の
+// ぴーたんdot 等、item 139 subtask 2293）の所在。サーバー側で
+// TTL 済みのものだけが届く。
 export type AutoWorkingEntry = {
   name: string;
   item_id: number;
-  source: "browser" | "subagent" | "main";
+  source: "browser" | "subagent" | "main" | "external";
   label: string | null;
   started_at: string;
 };
@@ -1328,6 +1330,10 @@ export type AutoWorkingEntry = {
 //   活動文は表示専用のまま（点灯の根拠にはしない）。
 // - 経路はブラウザ／サブエージェントだけを載せ、main（直接作業）
 //   は無印にする（personKindLabels の判定に合わせる）。
+//   external（ぴーたんdot 等、item 139 subtask 2293）も無印に
+//   する：この版の構造には channel の別表示が無く、稼働版で
+//   external に付く「外部で作業中」の表示はここでは出ない。
+//   タイル自体はプレゼンスから足されて点く。
 export function mergeAutoWorkingAssignments(
   assignments: WorkingAssignment[],
   autoWorking: readonly AutoWorkingEntry[],

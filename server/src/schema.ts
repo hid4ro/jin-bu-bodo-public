@@ -1296,8 +1296,13 @@ export const workPresence = sqliteTable("work_presence", {
   // listSummary に載せない。将来の拡張用に保持だけする）。
   itemId: integer("item_id"),
   // 実働の経路：browser＝ブラウザ経由の外部AI、subagent＝サブ
-  // エージェント、main＝みゅーちゃん自身の直接作業。
-  source: text("source", { enum: ["browser", "subagent", "main"] }).notNull(),
+  // エージェント、main＝みゅーちゃん自身の直接作業、
+  // external＝自前のコンピューターで動く外部AI（ぴーたんdot 等、
+  // item 139 subtask 2293）。SQLite の text 列で TS レベルの
+  // enum だけのため、値の追加にマイグレーションは要らない。
+  source: text("source", {
+    enum: ["browser", "subagent", "main", "external"],
+  }).notNull(),
   // 書き手側の一意キー（spawn ID やブラウザタスクID等）。同じ
   // 実働への再報告はこのキーで upsert される。
   externalRef: text("external_ref").notNull(),
