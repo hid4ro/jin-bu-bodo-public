@@ -4,6 +4,10 @@
 // - 開始記録がある「案件×担当」は開始記録が正（二重表示しない）
 // - 本人・完了案件・表示対象外の案件は出さない
 // - 作業名は label → 活動文 → 既定文の順、経路は source から決まる
+//
+// subtask 2293（2026-12-05、item 139）の追加分：
+// - source=external（自前のコンピューターで動く外部AI＝ぴーたん
+//   dot 等）もプレゼンスから足される（この版では無印）
 import { describe, expect, test } from "bun:test";
 import {
   mergeAutoWorkingAssignments,
@@ -144,6 +148,29 @@ describe("mergeAutoWorkingAssignments", () => {
       noStored,
     );
     expect(sub[0]!.routes).toEqual(["サブエージェント"]);
+  });
+
+  test("source=external（ぴーたんdot）もプレゼンスから足される", () => {
+    const merged = mergeAutoWorkingAssignments(
+      [],
+      [
+        entry("ぴーたん", 10, {
+          source: "external",
+          label: "共同レビュー中",
+        }),
+      ],
+      items,
+      noStored,
+    );
+    expect(merged.length).toBe(1);
+    expect(merged[0]!.name).toBe("ぴーたん");
+    expect(merged[0]!.activity).toBe("共同レビュー中");
+    // この版の構造には channel の別表示が無く、external は
+    // main と同じく無印（routes [null]）になる。タイル自体は
+    // プレゼンスから足されて点く（稼働版では「外部で作業中」と
+    // 出る）。
+    expect(merged[0]!.routes).toEqual([null]);
+    expect(merged[0]!.liveSubs).toEqual([]);
   });
 
   test("空文字・空白だけの label は次の候補へ流れる", () => {

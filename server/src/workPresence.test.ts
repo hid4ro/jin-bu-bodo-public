@@ -6,6 +6,10 @@
 //   TTL（15分）以内・案件に紐づく行だけが載る
 // - endWorkPresence で即時に消え、二重終了は ended: false
 // - 本人（ひろむ）の報告は保存されない
+//
+// subtask 2293（2026-12-05、item 139）の追加分：
+// - source=external（自前のコンピューターで動く外部AI＝ぴーたん
+//   dot 等）も報告でき、auto_working に載る
 import { describe, expect, test } from "bun:test";
 import { createClient } from "@libsql/client";
 import { drizzle } from "drizzle-orm/libsql";
@@ -80,6 +84,31 @@ describe("自動作業中プレゼンス", () => {
         item_id: itemId,
         source: "browser",
         label: "差分をレビュー中",
+        started_at: new Date(reported.started_at_ms!).toISOString(),
+      },
+    ]);
+  });
+
+  test("source=external（ぴーたんdot）のプレゼンスが auto_working に載る", async () => {
+    const { ctx } = await makeHarness();
+    const itemId = await createPlainItem(ctx, "dot が見る案件");
+    const reported = await Actions.reportWorkPresence.handler(ctx, {
+      external_ref: "dot:piitan",
+      person_name: "ぴーたん",
+      item_id: itemId,
+      source: "external",
+      label: "共同レビュー中",
+    });
+    expect(reported.ok).toBe(true);
+    expect(reported.id).not.toBeNull();
+
+    const s = await summary(ctx);
+    expect(s.auto_working).toEqual([
+      {
+        name: "ぴーたん",
+        item_id: itemId,
+        source: "external",
+        label: "共同レビュー中",
         started_at: new Date(reported.started_at_ms!).toISOString(),
       },
     ]);
