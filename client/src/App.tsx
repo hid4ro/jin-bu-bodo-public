@@ -251,7 +251,7 @@ import {
 // クライアント側のこの定数とサーバー側の CLIENT_BUILD_ID を必ず同じ
 // 値に更新すること。片方だけ変えると、開いている旧版が「新しい版が
 // 公開されています」と誤検知／未検知になる。
-const CLIENT_BUILD_ID = "20261205-dot-presence-2293";
+const CLIENT_BUILD_ID = "20261205-kuroko-presence-2294";
 
 export type Item = ApiResponse<typeof api, "listItems">["items"][number];
 // 保存されるステータスは 対応待ち／結果待ち／完了 の3つだけ。
@@ -1409,7 +1409,15 @@ const PEOPLE_STRIP_EXCLUDED = "ひろむ";
 // フラットな1人として表示する。既存メンバーの表示・並びは変え
 // ず、名簿の末尾に追加する。登録名は本人の呼び名「あいすたん」
 // を正とし、旧名は PERSON_ALIASES で寄せる（subtask 2032）。
-const REGULAR_ROSTER = ["みゅーちゃん", "ぴーたん", "ふーたん", "Codex先生", "くろにゃん", "あいすたん"] as const;
+// くろこ先生（Claude Code）も通常メンバーの一人として名簿に
+// 含める（2026-12-05、item 139 subtask 2294）。ポートフォリオの
+// 総合ディレクターとして加わった外部AIで、他の外部AIと同じ並び
+// に置く。肖像は subtask 2281 で peoplePortraits.ts へ登録済み。
+// プレゼンス（source=external、kuroko-thread-watch が書き手）
+// が無くても待機中に出続け、作業中はタイルが点く。孫エージェント
+// ではないので親子構造の対象にはせず、フラットな1人として表示
+// する。既存メンバーの表示・並びは変えず、名簿の末尾に追加する。
+const REGULAR_ROSTER = ["みゅーちゃん", "ぴーたん", "ふーたん", "Codex先生", "くろにゃん", "あいすたん", "くろこ先生"] as const;
 
 // サブエージェントの固定ロスター（2026-11-18 本人仕様）：子12人＋
 // 孫48人＝60人。孫は親子構造で登録する（guide44、2026-11-20）：
