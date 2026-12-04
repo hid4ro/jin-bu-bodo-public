@@ -20,6 +20,9 @@
 //   新デザイン aisutan_design_v1（ふーたん寄りの黒毛・先生風
 //   デザイン）の顔クロップ board_people_aisutan_face.png に
 //   差し替え）
+// 採用済み（2026-12-04 本人判定✅、subtask 2281）：
+// - くろこ先生（ぴーたんchat作 v4、瞳の白いハイライトだけを消した版の
+//   顔クロップ board_people/kuroko_face_piitan_v4.png を 256px 化）
 // 未採用（載せない）：いーちゃん（狸方向は凍結・作り直し待ち）、
 // あるちゃん・さんちゃん・りゅうちゃん・しーちゃん（作り直し待ち）。
 // ひろむ・孫世代にはタイル肖像が存在しないため、同じく頭文字サークルになる。
@@ -33,6 +36,7 @@ import codex from "../assets/people/codex.png";
 import fuutan from "../assets/people/fuutan.png";
 import hana from "../assets/people/hana.png";
 import ju from "../assets/people/ju.png";
+import kuroko from "../assets/people/kuroko.png";
 import kuronyan from "../assets/people/kuronyan.png";
 import myu from "../assets/people/myu.png";
 import pa from "../assets/people/pa.png";
@@ -52,6 +56,7 @@ const ADOPTED_PORTRAITS: Readonly<Record<string, string>> = {
   るぅちゃん: ruu,
   せっちゃん: se,
   くろにゃん: kuronyan,
+  くろこ先生: kuroko,
   すーちゃん: su,
   うーちゃん: uu,
   ちーちゃん: chi,
