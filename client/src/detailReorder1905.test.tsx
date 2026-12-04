@@ -7,21 +7,50 @@
 //   全文＋日時（小さく）＋「応答を取り消す」（小さなテキスト
 //   リンク）。旧「確認依頼：完了（…）」の行は出ない。
 // - 成果物：「削除」は常時出さず、カード内の「…」に移す
-//   （メニューの開閉は useState のため、描画では初期状態だけ、
-//   中身はソース文面で固定する）。
+//   （メニューの中身は happy-dom＋act のクリック遷移で固定する。
+//   旧：ソース文字列の toContain で固定していたが、別箇所の同じ
+//   書き方で無関係に落ちる脆いテストだったため、sub 2252 で
+//   描画・振る舞いベースへ書き換えた）。
+// - 取り消し導線：対応待ちカード（compact）側は枠線ピルの
+//   WaitingRevertButton、詳細の確認結果ブロック側は小さな
+//   テキストリンク（variant="link"）。非 compact の
+//   WaitingLifecycleDisplay は廃止され、詳細では出ない。
+//   両方の導線は sub 2252 の通し確認テストで固定する。
 // - ヘッダーの順位サイズ（16pxインライン）は stage7a4.test.tsx
 //   で固定する。ここでは構成順とブロック・ファイル行の描画を
 //   固定する。
-import { describe, expect, test } from "bun:test";
-import { renderToStaticMarkup } from "react-dom/server";
-import { createElement } from "react";
+import {
+  setupHappyDomGlobals,
+  teardownHappyDomGlobals,
+} from "./testHappyDomSetup";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  test,
+} from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { QueryClientProvider } from "@tanstack/react-query";
-import { spaceQueryClient } from "@hatch/space-sdk/client";
-import { QueueDetail, type SummaryItem } from "./App";
+import type { Root } from "react-dom/client";
+import type { SummaryItem } from "./App";
+
+setupHappyDomGlobals();
+
+const { act, createElement } = await import("react");
+const { createRoot } = await import("react-dom/client");
+const { renderToStaticMarkup } = await import("react-dom/server");
+const { QueryClientProvider } = await import("@tanstack/react-query");
+const { spaceQueryClient } = await import("@hatch/space-sdk/client");
+const { QueueDetail, ItemCard } = await import("./App");
 
 const appSource = readFileSync(join(import.meta.dir, "App.tsx"), "utf8");
+
+afterAll(() => teardownHappyDomGlobals());
+beforeAll(() => {
+  setupHappyDomGlobals();
+});
 
 // 2026-11-28 01:00（ローカル時刻・オフセット無し）。解決時刻
 // 00:16 は「44分前」になる。naive な時刻文字列は VM のローカル
@@ -145,6 +174,81 @@ function renderDetail(item: SummaryItem): string {
   );
 }
 
+// クリック遷移用の DOM 描画（d1ReviewFix2213.test.tsx と同じ形）。
+// 静的描画では useState の初期状態しか出ないため、「…」メニューや
+// 取り消しの確認ステップのような開閉・遷移はここで固定する。
+let domRoot: Root | null = null;
+let domContainer: HTMLDivElement | null = null;
+
+function renderDetailDom(item: SummaryItem): HTMLDivElement {
+  if (domRoot == null || domContainer == null) {
+    domContainer = document.createElement("div");
+    document.body.appendChild(domContainer);
+    domRoot = createRoot(domContainer);
+  }
+  act(() => {
+    domRoot!.render(
+      createElement(
+        QueryClientProvider,
+        { client: spaceQueryClient },
+        createElement(QueueDetail, {
+          item,
+          now: NOW,
+          onEdit: () => {},
+        }),
+      ),
+    );
+  });
+  return domContainer;
+}
+
+afterEach(() => {
+  if (domRoot != null) {
+    act(() => {
+      domRoot!.unmount();
+    });
+    domRoot = null;
+  }
+  if (domContainer != null) {
+    domContainer.remove();
+    domContainer = null;
+  }
+});
+
+function domText(): string {
+  return domContainer?.textContent ?? "";
+}
+
+function clickByLabel(label: string) {
+  const button = domContainer?.querySelector(
+    `button[aria-label="${label}"]`,
+  ) as HTMLButtonElement | null;
+  expect(button).not.toBeNull();
+  act(() => {
+    button!.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+  });
+}
+
+function hasButton(label: string): boolean {
+  return domContainer?.querySelector(`button[aria-label="${label}"]`) != null;
+}
+
+function renderItemCard(item: SummaryItem, extra: object = {}) {
+  return renderToStaticMarkup(
+    createElement(
+      QueryClientProvider,
+      { client: spaceQueryClient },
+      createElement(ItemCard, {
+        item,
+        now: NOW,
+        onEdit: () => {},
+        activityMap: new Map(),
+        ...extra,
+      }),
+    ),
+  );
+}
+
 describe("詳細の構成順（item 69 subtask 1905、D1）", () => {
   test("タイトル → 次 → 確認結果 → サブタスク → 成果物 → 結果報告の順に並ぶ", () => {
     const html = renderDetail(makeItem());
@@ -254,13 +358,24 @@ describe("成果物ファイル行（item 69 subtask 1905、D1）", () => {
     expect(html).not.toContain("削除");
   });
 
-  test("「…」メニューには削除＋確認がある（ソース）", () => {
-    expect(appSource).toContain("の操作を開く");
-    expect(appSource).toContain("このファイルを削除しますか？");
-    expect(appSource).toContain("の登録の削除を確定する");
-    // 旧：行に常時出ていた即削除ボタンは無い（押してすぐ消す
-    // onClick={() => remove.mutate(f.id)} の形が残っていない）。
-    expect(appSource).not.toContain("onClick={() => remove.mutate(f.id)}");
+  test("「…」メニュー：削除は確認を挟み、押してすぐ消さない（描画・クリック）", () => {
+    // 【item 69 subtask 2252、ふーたん指摘#6】旧テストはソース文字列
+    // （expect(appSource).not.toContain("onClick={() => remove.mutate(f.id)}")）
+    // で固定していたが、別箇所の同じ書き方で無関係に落ちる脆い
+    // テストだった。描画＋クリック遷移で固定し直す（ソース文字列
+    // チェックはこのテストには残さない）。
+    renderDetailDom(makeItem());
+    // 行に常時「削除」ボタンは無い（「…」の内側にだけある）。
+    expect(hasButton("相談メモ.pdfの登録を削除")).toBe(false);
+    // 「…」を開くと「削除」が出る。
+    clickByLabel("相談メモ.pdfの操作を開く");
+    expect(hasButton("相談メモ.pdfの登録を削除")).toBe(true);
+    expect(domText()).toContain("削除");
+    // 「削除」を押してもすぐ消えず、確認が出る。メニューも開いたまま。
+    clickByLabel("相談メモ.pdfの登録を削除");
+    expect(domText()).toContain("このファイルを削除しますか？");
+    expect(hasButton("相談メモ.pdfの登録の削除を確定する")).toBe(true);
+    expect(hasButton("相談メモ.pdfの操作を開く")).toBe(true);
   });
 
   test("ファイル行は境界のはっきりしたカード（CSS）", () => {
@@ -349,5 +464,72 @@ describe("確認結果ブロックの処理中／完了の区別（item 69 subta
     // 空白だけのコメントではコメント段落（whitespace-pre-wrap の
     // <p>）はブロック内に出ない。
     expect(resultSection(emptyComment)).not.toContain("whitespace-pre-wrap");
+  });
+});
+
+describe("取り消し導線の通し確認（item 69 subtask 2252、ふーたん指摘#7）", () => {
+  // WaitingLifecycleDisplay の非 compact 廃止（if (!compact) return null）
+  // と WaitingRevertButton の variant="link" 化で、他画面・コンパクト
+  // 表示側の取り消し導線が崩れていないかを通しで固定する。
+  // 呼び出し元の実測：WaitingLifecycleDisplay を呼ぶのは ItemCard の
+  // compact 分岐（App.tsx 10768行目付近）だけで、非 compact の
+  // 呼び出しは無い。WaitingRevertButton は compact 側が既定の pill、
+  // 確認結果ブロック側だけが variant="link"。
+  function revertButtonTag(html: string): string {
+    const btnText = html.indexOf(">応答を取り消す<");
+    expect(btnText).toBeGreaterThan(0);
+    return html.slice(html.lastIndexOf("<button", btnText), btnText);
+  }
+
+  test("畳んだ対応待ちカード（compact）では枠線ピルの取り消しが出る", () => {
+    const html = renderItemCard(makeItem(), { compact: true });
+    expect(html).toContain("応答を取り消す");
+    const btnTag = revertButtonTag(html);
+    expect(btnTag).toContain("rounded-full");
+    expect(btnTag).not.toContain("underline");
+  });
+
+  test("展開した対応待ちカード（compact）でも枠線ピルの取り消しが出る", () => {
+    const item = makeItem();
+    const html = renderItemCard(item, {
+      compact: true,
+      expandedOverride: true,
+      onExpandedChange: () => {},
+      waitingResponse: { latestItem: item, onEditingChange: () => {} },
+    });
+    expect(html).toContain("応答を取り消す");
+    const btnTag = revertButtonTag(html);
+    expect(btnTag).toContain("rounded-full");
+    expect(btnTag).not.toContain("underline");
+  });
+
+  test("詳細（非 compact）では WaitingLifecycleDisplay は出ない", () => {
+    // 旧「確認依頼：完了（…）」の行は確認結果ブロックへ統合済みで、
+    // 詳細側に vis-lifecycle の出力は残らない。
+    const html = renderDetail(makeItem());
+    expect(html).not.toContain("vis-lifecycle");
+    expect(html).toContain('aria-label="確認結果"');
+  });
+
+  test("詳細の取り消しは確認を挟む（押してすぐ取り消さない）", () => {
+    renderDetailDom(makeItem());
+    // 確認結果ブロックの取り消しは小さなテキストリンク。
+    expect(domText()).toContain("応答を取り消す");
+    clickByLabel("「学習系まとめの詳細」の確認依頼への応答を取り消す");
+    // 押すと確認ステップが出る（即取り消しではない）。
+    expect(domText()).toContain(
+      "応答を取り消して、確認依頼を未解決に戻しますか？",
+    );
+    expect(
+      hasButton("「学習系まとめの詳細」の応答の取り消しを確定する"),
+    ).toBe(true);
+    // 「やめる」で元の表示に戻る。
+    clickByLabel("応答の取り消しをやめる");
+    expect(domText()).not.toContain(
+      "応答を取り消して、確認依頼を未解決に戻しますか？",
+    );
+    expect(
+      hasButton("「学習系まとめの詳細」の確認依頼への応答を取り消す"),
+    ).toBe(true);
   });
 });
