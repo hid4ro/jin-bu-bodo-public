@@ -31,7 +31,7 @@ describe("bandNumberFontSize（段3fix2、中6）", () => {
     expect(bandMaxDigits([7, 1234])).toBe(4);
   });
 
-  test("2桁以下はモック級の clamp（段7-B-1 で 48px→68px 級へ）", () => {
+  test("2桁以下はモック級の clamp（段7-B-1 で 48px→81px 級へ）", () => {
     expect(bandNumberFontSize([5, 3, 0, 12])).toBe(
       "clamp(34px, 20.5vw, 81px)",
     );
@@ -41,8 +41,10 @@ describe("bandNumberFontSize（段3fix2、中6）", () => {
 
   test("2桁でも 320px で3セルのセル幅に収まる（段7-B-1）", () => {
     // 3セル化（subtask 1789）後のセル幅：320px − ページ余白
-    // 20px×2 − 帯の px-1 4px×2 − gap 12px×2 を3等分して約82px。
-    const CELL_WIDTH_3COL_AT_320 = 82;
+    // 20px×2 − gap 12px×2 を3等分して約85px。
+    // 【subtask 2322、案A】帯コンテナの px-1 を無くしたため、
+    // 320px 幅のセル幅は (320 − 40 − 24) / 3 ≒ 85.3。
+    const CELL_WIDTH_3COL_AT_320 = (320 - 40 - 12 * 2) / 3;
     expect(bandNumberWidthPx([12, 3, 0], 320)).toBeLessThanOrEqual(
       CELL_WIDTH_3COL_AT_320,
     );
