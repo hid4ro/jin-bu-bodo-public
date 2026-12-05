@@ -1295,6 +1295,14 @@ export const workPresence = sqliteTable("work_presence", {
   // 対象の案件。案件に紐づかない作業は NULL（第一段では
   // listSummary に載せない。将来の拡張用に保持だけする）。
   itemId: integer("item_id"),
+  // 担当サブタスク（item 291 subtask 2107、migration 0077）：
+  // 書き手が「どのサブタスクの作業か」を特定できた場合にだけ
+  // 入る。listSummary は、この値がその案件の live なサブタスク
+  // （開始済み・未完了・中断中でない）を指す行だけを開始記録へ
+  // の参加として扱い、タイルとキュー行が同じ参加者集合を見る
+  // ための紐付けに使う。特定できない行は NULL（案件単位の
+  // 所在のまま）。
+  subtaskId: integer("subtask_id"),
   // 実働の経路：browser＝ブラウザ経由の外部AI、subagent＝サブ
   // エージェント、main＝みゅーちゃん自身の直接作業、
   // external＝自前のコンピューターで動く外部AI（ぴーたんdot 等、
