@@ -7,7 +7,10 @@
 //
 // subtask 2293（2026-12-05、item 139）の追加分：
 // - source=external（自前のコンピューターで動く外部AI＝ぴーたん
-//   dot 等）もプレゼンスから足される（この版では無印）
+//   dot 等）もプレゼンスから足される（channel は external）
+// subtask 2122（2026-12-02、第2ゲーム最終仕様の項目8）の追加分：
+// - 経路は channels にだけ載せ、役割バッジの材料（routes）には
+//   混ぜない。プレゼンスだけの割り当ては routes が空になる
 import { describe, expect, test } from "bun:test";
 import {
   mergeAutoWorkingAssignments,
@@ -26,8 +29,13 @@ function assignment(
     title: `案件${itemId}`,
     activity: `「案件${itemId}」作業中`,
     routes: [null],
+    channels: [],
     secondaryNames: new Set<string>(),
     liveSubs: [],
+    presenceStale: false,
+    presenceHeartbeatAt: null,
+    locating: false,
+    activityStale: false,
     ...overrides,
   };
 }
@@ -37,12 +45,18 @@ function entry(
   itemId: number,
   overrides: Partial<AutoWorkingEntry> = {},
 ): AutoWorkingEntry {
+  const source = overrides.source ?? "browser";
   return {
     name,
     item_id: itemId,
-    source: "browser",
+    source,
     label: null,
     started_at: "2026-12-01T03:00:00.000Z",
+    // channel は source と同じ材料（main は direct）。
+    channel: source === "main" ? "direct" : source,
+    subtask_id: null,
+    heartbeat_at: "2026-12-01T03:05:00.000Z",
+    stale: false,
     ...overrides,
   };
 }
@@ -67,7 +81,11 @@ describe("mergeAutoWorkingAssignments", () => {
     expect(merged[0]!.itemId).toBe(10);
     expect(merged[0]!.title).toBe("レビューの案件");
     expect(merged[0]!.activity).toBe("差分をレビュー中");
-    expect(merged[0]!.routes).toEqual(["ブラウザ"]);
+    // プレゼンスだけの割り当ては routes を持たず、経路は
+    // channels にだけ載る（subtask 2122、第2ゲーム最終仕様の
+    // 項目8）。役割バッジの材料（routes）には混ぜない。
+    expect(merged[0]!.routes).toEqual([]);
+    expect(merged[0]!.channels).toEqual(["browser"]);
     expect(merged[0]!.liveSubs).toEqual([]);
   });
 
@@ -133,21 +151,23 @@ describe("mergeAutoWorkingAssignments", () => {
     expect(withDefault[0]!.activity).toBe("「レビューの案件」作業中");
   });
 
-  test("経路は source から決まる（main は無印、subagent は明示）", () => {
+  test("経路は channels にだけ載る（main は direct、subagent は明示）", () => {
     const main = mergeAutoWorkingAssignments(
       [],
       [entry("みゅーちゃん", 10, { source: "main" })],
       items,
       noStored,
     );
-    expect(main[0]!.routes).toEqual([null]);
+    expect(main[0]!.routes).toEqual([]);
+    expect(main[0]!.channels).toEqual(["direct"]);
     const sub = mergeAutoWorkingAssignments(
       [],
       [entry("はなちゃん", 10, { source: "subagent" })],
       items,
       noStored,
     );
-    expect(sub[0]!.routes).toEqual(["サブエージェント"]);
+    expect(sub[0]!.routes).toEqual([]);
+    expect(sub[0]!.channels).toEqual(["subagent"]);
   });
 
   test("source=external（ぴーたんdot）もプレゼンスから足される", () => {
@@ -165,11 +185,12 @@ describe("mergeAutoWorkingAssignments", () => {
     expect(merged.length).toBe(1);
     expect(merged[0]!.name).toBe("ぴーたん");
     expect(merged[0]!.activity).toBe("共同レビュー中");
-    // この版の構造には channel の別表示が無く、external は
-    // main と同じく無印（routes [null]）になる。タイル自体は
-    // プレゼンスから足されて点く（稼働版では「外部で作業中」と
-    // 出る）。
-    expect(merged[0]!.routes).toEqual([null]);
+    // external は routes には載らず、channels に external と
+    // して載る（subtask 2122）。タイルでは「外部で作業中」の
+    // 小さな別表示になる。タイル自体はプレゼンスから足されて
+    // 点く。
+    expect(merged[0]!.routes).toEqual([]);
+    expect(merged[0]!.channels).toEqual(["external"]);
     expect(merged[0]!.liveSubs).toEqual([]);
   });
 
