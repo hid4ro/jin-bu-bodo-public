@@ -3,9 +3,9 @@
 //
 // 受け入れ条件：
 // 1. 進捗バーの凡例キャプション「濃い帯＝進捗（実績）・薄い帯＝
-//    経過の目安」は、キュー行の常時表示から外れ、キューの見出しの
-//    ⓘ（「キューの見方」シート）へ移っている。詳細側など他の
-//    置き場の SubtaskProgress では従来どおり出る。
+//    経過の目安」は、詳細側などの SubtaskProgress に残る。
+//    キューの見出しの ⓘ（「キューの見方」シート）では、キュー行に
+//    出る実績と目安を説明する。
 // 2. 【subtask 2013 で置き換え】確認依頼のライフサイクル文は、
 //    当初はヒーロー案件の行でのみ出さない出し分け（1824）だった
 //    が、重複整理（三者一致2・6＋本人決定 C案1）でキュー行からは
@@ -73,9 +73,11 @@ describe("凡例キャプションの移設（残差1）", () => {
     expect(workingFacesBlock).not.toContain(LEGEND);
   });
 
-  test("凡例はキューの見出しの ⓘ（キューの見方）に移っている", () => {
+  test("キューの見方では進捗の目安を説明する", () => {
     expect(nowNextBlock).toContain("キューの見方");
-    expect(nowNextBlock).toContain(LEGEND);
+    // キューは単色バーになり、未記録時は同じバーで目安を表示する。
+    expect(nowNextBlock).toMatch(/進捗[^\n]*目安/);
+    expect(nowNextBlock).not.toContain(LEGEND);
   });
 
   test("詳細側の SubtaskProgress では凡例は従来どおり出る", () => {
@@ -152,7 +154,7 @@ describe("キャプション二重表示の解消（残差4）", () => {
   });
 });
 
-describe("キュー行の進捗バー（C1：作業中サブタスクの進捗だけ）", () => {
+describe("キュー行の進捗バー（代表サブタスク自身の進捗）", () => {
   const progressBarBlock = blockOf(
     appSource,
     "function QueueRowProgressBar(",
@@ -160,11 +162,8 @@ describe("キュー行の進捗バー（C1：作業中サブタスクの進捗�
   );
 
   test("行は畳んだキューカードのときだけ QueueRowProgressBar を出す", () => {
-    expect(progressBarBlock).toContain(
-      "queueRowWorkingProgress(workingSubs)",
-    );
-    expect(queueRowBlock).toContain("<QueueRowProgressBar");
-    expect(queueRowBlock).toContain("workingSubs={workingSubs}");
+    expect(progressBarBlock).toContain("queueRowProgress(item, now)");
+    expect(queueRowBlock).toContain("<QueueRowProgressBar item={item} now={now}");
     expect(queueRowBlock).toContain("{!detailOpen && shownRank != null && (");
   });
 
@@ -179,15 +178,10 @@ describe("キュー行の進捗バー（C1：作業中サブタスクの進捗�
     expect(progressBarBlock).not.toContain("item.subtask_done_count");
     expect(progressBarBlock).not.toContain("件完了");
     expect(progressBarBlock).toContain("aria-valuemax={100}");
-    expect(progressBarBlock).toContain("作業中のサブタスクの進捗");
-    // 作業中サブタスク無し・進捗未記録の時はバー自体を出さない。
-    expect(progressBarBlock).toContain("if (pct == null) return null");
+    expect(progressBarBlock).toContain("aria-label=");
   });
 
   test("作業中分の淡い延長は出さない", () => {
-    expect(progressBarBlock).not.toContain(
-      "subtaskProgressPct({ ...s, done: false })",
-    );
     expect(progressBarBlock).not.toContain(
       "color-mix(in srgb, var(--working) 35%, transparent)",
     );
