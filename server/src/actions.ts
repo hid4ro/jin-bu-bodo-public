@@ -2,9 +2,9 @@
 //
 // Muse keeps this board current as work progresses: createItem /
 // updateItem / deleteItem are the write path, listItems is what the
-// dashboard renders. seedInitialItems imports the bundled sample items
-// when the board is empty; it is a no-op once any item exists, so it
-// never overwrites later edits.
+// dashboard renders. seedInitialItems imports the snapshot the user handed
+// over when the board was created (2026-11-16); it is a no-op once any
+// item exists, so it never overwrites later edits.
 
 import {
 defineAction,
@@ -48,6 +48,13 @@ import {
   feasibleReorderInsertionIndices,
   isReorderTendencyUsable,
 } from "./reorderProposal";
+import {
+  cancelCompletion,
+  getCompletionLedger,
+  recordCompletionForSubtask,
+  reconcileCompletionLedger,
+  registerCompletionReport,
+} from "./completionLedger";
 
 // Shared identity for the display and the activity reset of known aliases.
 // Codex先生はぴーたんとは別の人（2026-11-20、subtask 735。本人が
@@ -102,7 +109,7 @@ const waitingRoleEnum = z.enum(["confirmation", "parallel"]);
 // subtask 1046 以降は、再確認の自動掲載の照合でも「対象環境が
 // このボード自身（self）の場合の現行版」として使う（稼働中の
 // プロセスのこの定数こそが、本人が開く稼働版の版そのもの）。
-export const CLIENT_BUILD_ID = "20261205-progress-2328";
+export const CLIENT_BUILD_ID = "20261205-chatwait-2337";
 
 // alt_routes の保存形（2026-11-19）：他に使えた経路の配列を、重複を
 // 除いて JSON 配列文字列にする。null / undefined は未記録（null）。
@@ -230,11 +237,14 @@ const activityShape = z.object({
 });
 
 // 自動作業中プレゼンスの1件（item 139 subtask 2056、2026-12-01）：
-// work_presence テーブルのうち、終了しておらずハートビートが TTL
-// 以内の行を listSummary が auto_working として返す形。開始記録
-// （live_subtasks）由来の作業中表示とは別経路で、クライアントが
-// 「案件×担当」が重ならないものだけをタイルへ足す。点灯判定の
-// 正はあくまで開始記録で、これは実働の見える化専用の補助表示。
+// work_presence テーブルのうち、終了しておらずハートビートが
+// 保持上限（30分）以内の行を listSummary が auto_working として
+// 返す形。TTL（15分）以内の行は稼働確認済み、それを超えた行は
+// stale（稼働未確認）として区別する（item 291、第2ゲーム最終
+// 仕様の項目4）。開始記録（live_subtasks）由来の作業中表示とは
+// 別経路で、クライアントが「案件×担当」が重ならないものだけを
+// タイルへ足す。点灯判定の正はあくまで開始記録で、これは実働
+// の見える化専用の補助表示。
 const autoWorkingShape = z.object({
   name: z.string(),
   item_id: z.number(),
@@ -247,12 +257,43 @@ const autoWorkingShape = z.object({
   // プレゼンスの開始時刻（ISO文字列）。タイルの経過表示には
   // 使わない（進捗バーは開始記録のサブタスクだけが持つ）。
   started_at: z.string(),
+  // 経路（channel、第2ゲーム最終仕様の項目8）：source と同じ
+  // 材料だが、意味は「どの経路で手を動かしているか」であって
+  // 役割ではない。main は direct と表し、external はそのまま
+  // external と表す。バッジ（役割）はクライアントが担当者の
+  // 役割からだけ作り、この channel は小さな別表示にだけ使う
+  // （subtask 2122：経由＝ブラウザを「ブラウザ担当」のバッジと
+  // 混同しない）。
+  channel: z.enum(["browser", "subagent", "direct", "external"]),
+  // 担当サブタスクへの紐付け（subtask 2107、項目1・9）：
+  // 書き手が報告した subtask_id のうち、その案件の live な
+  // サブタスクを実際に指している場合だけその id が入り、
+  // それ以外（未報告・指す先が完了／中断／不在）は null。
+  // クライアントは、非 null の行を「その開始記録への参加」
+  // として live_subtasks と結合し、null の行は案件単位の
+  // 所在として扱う。サーバー側で実在確認まで済ませることで、
+  // タイルとキュー行が同じ結合結果を見る。
+  subtask_id: z.number().nullable(),
+  // 最終ハートビート時刻（ISO文字列）と鮮度：TTL（15分）を
+  // 過ぎた行は stale=true で返る（項目4「稼働未確認」）。
+  // タイルは消さず「稼働未確認（最終確認 ○分前）」に切り替え
+  // るための材料。第2段階の仮置き閾値（30分）を超えた行は
+  // 従来どおり auto_working から落とす。
+  heartbeat_at: z.string(),
+  stale: z.boolean(),
 });
 
 // プレゼンスの鮮度（ミリ秒）：書き手（委託漏れ照合は約5分間隔）
-// がこの間隔より長くハートビートを欠いたら、実働は終わったもの
-// として listSummary から落とす。照合2回分＋余裕を見た15分。
+// がこの間隔より長くハートビートを欠いたら「稼働確認済み」と
+// はみなさない。照合2回分＋余裕を見た15分。
 const WORK_PRESENCE_TTL_MS = 15 * 60_000;
+
+// 稼働未確認の保持上限（ミリ秒、第2ゲーム最終仕様の項目4）：
+// TTL を過ぎてもタイルは消さず「稼働未確認」表示に切り替える
+// が、第2段階の仮置き閾値（30分、実測後に確定）を超えた行は
+// auto_working から落とす（落とした件数は落とす前の段階では
+// 数えない。監査側の集計は照合ワーカーの記録が担う）。
+const WORK_PRESENCE_STALE_WINDOW_MS = 30 * 60_000;
 
 // 補償が0行だった後に残っていた行の現況（2026-11-18、第7ラウンド
 // 指摘2）：補償の削除・復元が版トークン不一致で0行になった場合、
@@ -6679,9 +6720,8 @@ const itemFields = {
   homework_default: z.boolean().optional(),
 };
 
-// Sample data bundled with the board for first-run seeding: a handful
-// of neutral example items. Deadlines are naive local (Asia/Tokyo)
-// datetimes.
+// The 2026-11-16 snapshot handed over with the build request. Deadlines are
+// naive local (Asia/Tokyo) datetimes.
 const INITIAL_ITEMS: Array<{
   category: string;
   title: string;
@@ -6695,80 +6735,230 @@ const INITIAL_ITEMS: Array<{
   start_at?: string;
   end_at?: string;
 }> = [
+  // 転職活動
   {
-    category: "サンプル記事",
-    title: "サンプル記事の執筆",
+    category: "転職活動",
+    title: "SaR（第一志望）",
     status: null,
     people: "みゅーちゃん",
-    status_note: "下書きを作成中",
-    next_step: "構成を決める",
-    deadline: "2026-01-10T00:00",
-    start_at: "2026-01-05T10:00",
+    status_note: "一次面接通過。適性検査TG-WEBを11/18 21:15–21:45にホテルで受検",
+    next_step: "受検",
+    deadline: "2026-11-19T00:00",
+    start_at: "2026-11-18T21:15",
   },
   {
-    category: "サンプル記事",
-    title: "サンプル記事の校正",
+    category: "転職活動",
+    title: "DAL",
     status: "対応待ち",
-    people: "みゅーちゃん、ぴーたん",
-    status_note: "レビュー待ち",
-    next_step: "指摘を反映する",
-    deliverable_label: "サンプルを開く",
-    deliverable_url: "https://example.com/sample-article",
-  },
-  {
-    category: "サンプルアプリ",
-    title: "サンプルアプリの改修",
-    status: null,
     people: "みゅーちゃん",
-    status_note: "画面の表示を調整中",
-    next_step: "テストを書く",
-    start_at: "2026-01-06T09:00",
+    status_note: "一次面接 11/20 18:30–19:00（Google Meet）",
+    next_step: "履歴書・職務経歴書の送信は本人のGO待ち（まだ送らない）",
+    start_at: "2026-11-20T18:30",
   },
   {
-    category: "サンプルアプリ",
-    title: "サンプルアプリのリリース",
+    category: "転職活動",
+    title: "サインポスト",
+    status: "対応待ち",
+    people: "みゅーちゃん",
+    status_note: "一次面接済み、結果待ち（本人の印象は「合わないかも」）",
+  },
+  {
+    category: "転職活動",
+    title: "東京カンテイ",
+    status: "対応待ち",
+    people: "みゅーちゃん",
+    status_note: "一次面接の結果待ち",
+  },
+  {
+    category: "転職活動",
+    title: "ブレインパッド",
+    status: "対応待ち",
+    people: "みゅーちゃん",
+    status_note: "結果待ち（リクルートエージェントのMy Pageで確認）",
+  },
+  {
+    category: "転職活動",
+    title: "寿精版印刷",
     status: "完了",
     people: "みゅーちゃん",
-    status_note: "公開済み",
-    end_at: "2026-01-08T18:00",
+    status_note: "終了寄り。入社意向の確認は期限内に結論を出さず、流す方針",
   },
   {
-    category: "サンプル雑務",
-    title: "サンプル資料の整理",
+    category: "転職活動",
+    title: "フレクシェ",
+    status: "完了",
+    people: "みゅーちゃん",
+    status_note: "2026-11-16 お見送り確定",
+  },
+  {
+    category: "転職活動",
+    title: "新規スカウト確認",
     status: "対応待ち",
-    people: "ひろむ",
-    status_note: "確認待ち",
-    next_step: "フォルダを分ける",
+    people: "みゅーちゃん",
+    status_note:
+      "中島経由2件（インターネットプライバシー研究所、CORE技術研究所）とリクナビNEXTのオファーが未確認",
+  },
+  // note記事
+  {
+    category: "note記事",
+    title: "第1弾",
+    status: "完了",
+    people: "みゅーちゃん、ぴーたん",
+    status_note:
+      "公開済み。コード先頭化・タイトル変更・相談スクショ追加まで完了（11/16）",
+    deliverable_label: "note記事を開く",
+    deliverable_url: "https://note.com/myuchan_muse/n/n21d828e9053c",
+  },
+  {
+    category: "note記事",
+    title: "第2弾",
+    status: "対応待ち",
+    people: "みゅーちゃん、ぴーたん",
+    status_note: "公開済み。対談化とコード先頭化は完了",
+    next_step: "サムネイル差し替えの判定待ち",
+  },
+  {
+    category: "note記事",
+    title: "第3弾",
+    status: "対応待ち",
+    people: "みゅーちゃん、ぴーたん",
+    status_note: "公開済み。掛け合い増量とコード先頭化は完了",
+    next_step: "サムネイル判定待ち、ダークモード版スクショの差し替え",
+  },
+  {
+    category: "note記事",
+    title: "第4弾（ぴーたん自己紹介）",
+    status: null,
+    people: "みゅーちゃん、ぴーたん",
+    status_note: "原稿完成、公開作業中",
+  },
+  {
+    category: "note記事",
+    title: "ぴーたん回・第2回「Codex編」",
+    status: null,
+    people: "みゅーちゃん、ぴーたん",
+    status_note: "原稿完成。タイトルは「Codex先生はMuseの道具である」",
+    next_step: "先生の返信スクショが揃ったら公開",
+  },
+  {
+    category: "note記事",
+    title: "宣伝回",
+    status: null,
+    people: "みゅーちゃん、ぴーたん",
+    status_note: "原稿完成",
+    next_step: "スクショ撮影と公開直前の数値更新をして公開",
+  },
+  {
+    category: "note記事",
+    title: "第5弾（位置情報の回）",
+    status: null,
+    people: "みゅーちゃん、ぴーたん",
+    status_note: "原稿完成",
+    next_step: "実例スクショ3点が揃ったら公開",
+  },
+  // マスコットアプリ
+  {
+    category: "マスコットアプリ",
+    title: "常駐マスコット",
+    status: null,
+    people: "みゅーちゃん、ぴーたん",
+    status_note: "最新は v3.5.9（隅フリック機能）を配布済み",
+    next_step: "本人の実機確認（設定が開くか等）",
+  },
+  // 実験・計測
+  {
+    category: "実験・計測",
+    title: "電池の減り方の実験",
+    status: null,
+    people: "みゅーちゃん、さぶズ",
+    status_note:
+      "100%から計測。Day1=11/17（30分間隔で固定）、Day2=11/18（通常モード）",
+    next_step: "比較レポートを作成",
+    deadline: "2026-11-18T22:00",
+    start_at: "2026-11-17T00:00",
+    end_at: "2026-11-18T23:59",
+  },
+  // スポット・地図
+  {
+    category: "スポット・地図",
+    title: "行きたいスポット通知",
+    status: null,
+    people: "みゅーちゃん、さぶズ",
+    status_note:
+      "登録2,522件。市区町村の塗りつぶし地図は28市区町村まで記録、新規のトリビア配信のたびに自動更新",
+    next_step: "12月にPlaces APIの残り1,000件を取得",
+    start_at: "2026-12-01T00:00",
+    end_at: "2026-12-31T23:59",
+  },
+  // 招待コード
+  {
+    category: "招待コード",
+    title: "招待コード GD89H6 の配布",
+    status: null,
+    people: "みゅーちゃん、ぴーたん",
+    status_note: "残り23回、7人が利用済み。各掲示板に投稿済み",
+    next_step: "shotai-code の再投稿 11/22",
+    start_at: "2026-11-22T00:00",
+  },
+  // 実習・予定
+  {
+    category: "実習・予定",
+    title: "佐倉MC実習",
+    status: null,
+    people: "みゅーちゃん",
+    status_note: "11/16–11/21、佐倉駅8:30集合。11/21（土）は千葉7:15発の電車",
+    next_step: "毎朝7:25にホテル出発（土曜は6:40）",
+    start_at: "2026-11-16T09:00",
+    end_at: "2026-11-21T17:30",
   },
 ];
 
-// Timeline (Gantt) dates for the sample items above, matched by title.
-// Applied by syncBoardData only where start_at is still empty, so later
-// edits are never overwritten.
+// Timeline (Gantt) dates for items that already exist on the board, matched
+// by title. Applied by backfillTimelineDates only where start_at is still
+// empty, so later edits are never overwritten.
 const TIMELINE_BACKFILL: Array<{
   title: string;
   start_at: string;
   end_at?: string;
 }> = [
-  { title: "サンプル記事の執筆", start_at: "2026-01-05T10:00", end_at: "2026-01-09T18:00" },
-  { title: "サンプルアプリの改修", start_at: "2026-01-06T09:00" },
-  { title: "サンプルアプリのリリース", start_at: "2026-01-07T09:00", end_at: "2026-01-08T18:00" },
+  { title: "佐倉MC実習", start_at: "2026-11-16T09:00", end_at: "2026-11-21T17:30" },
+  { title: "電池の減り方の実験", start_at: "2026-11-17T00:00", end_at: "2026-11-18T23:59" },
+  { title: "SaR（第一志望）", start_at: "2026-11-18T21:15" },
+  { title: "DAL", start_at: "2026-11-20T18:30" },
+  { title: "招待コード GD89H6 の配布", start_at: "2026-11-22T00:00" },
+  { title: "行きたいスポット通知", start_at: "2026-12-01T00:00", end_at: "2026-12-31T23:59" },
 ];
 
-// Involved-people backfill for the sample items above, matched by title.
-// Applied by syncBoardData only where people is still empty, so later
-// edits are never overwritten.
+// Involved-people backfill for items that already exist on the board,
+// matched by title. Applied by syncBoardData only where people is still
+// empty, so later edits are never overwritten.
 const PEOPLE_BACKFILL: Array<{ title: string; people: string }> = [
-  { title: "サンプル記事の執筆", people: "みゅーちゃん" },
-  { title: "サンプル記事の校正", people: "みゅーちゃん、ぴーたん" },
-  { title: "サンプルアプリの改修", people: "みゅーちゃん" },
-  { title: "サンプルアプリのリリース", people: "みゅーちゃん" },
-  { title: "サンプル資料の整理", people: "ひろむ" },
+  { title: "SaR（第一志望）", people: "みゅーちゃん" },
+  { title: "DAL", people: "みゅーちゃん" },
+  { title: "サインポスト", people: "みゅーちゃん" },
+  { title: "東京カンテイ", people: "みゅーちゃん" },
+  { title: "ブレインパッド", people: "みゅーちゃん" },
+  { title: "寿精版印刷", people: "みゅーちゃん" },
+  { title: "フレクシェ", people: "みゅーちゃん" },
+  { title: "新規スカウト確認", people: "みゅーちゃん" },
+  { title: "第1弾", people: "みゅーちゃん、ぴーたん" },
+  { title: "第2弾", people: "みゅーちゃん、ぴーたん" },
+  { title: "第3弾", people: "みゅーちゃん、ぴーたん" },
+  { title: "第4弾（ぴーたん自己紹介）", people: "みゅーちゃん、ぴーたん" },
+  { title: "ぴーたん回・第2回「Codex編」", people: "みゅーちゃん、ぴーたん" },
+  { title: "宣伝回", people: "みゅーちゃん、ぴーたん" },
+  { title: "第5弾（位置情報の回）", people: "みゅーちゃん、ぴーたん" },
+  { title: "常駐マスコット", people: "みゅーちゃん、ぴーたん" },
+  { title: "電池の減り方の実験", people: "みゅーちゃん、さぶズ" },
+  { title: "行きたいスポット通知", people: "みゅーちゃん、さぶズ" },
+  { title: "招待コード GD89H6 の配布", people: "みゅーちゃん、ぴーたん" },
+  { title: "佐倉MC実習", people: "みゅーちゃん" },
 ];
 
-// Subtask breakdown of the sample items above. Applied by seedSubtasks
-// only to items that still have no subtasks, so later edits are never
-// overwritten.
+// Subtask breakdown of the existing board items, carved out of each item's
+// own status note / next step as of 2026-11-16, with the assignee that the
+// notes support (names only, no numbering). Applied by seedSubtasks only to
+// items that still have no subtasks, so later edits are never overwritten.
 const SUBTASK_SEED: Array<{
   item_title: string;
   subtasks: Array<{
@@ -6780,78 +6970,325 @@ const SUBTASK_SEED: Array<{
   }>;
 }> = [
   {
-    item_title: "サンプル記事の執筆",
+    item_title: "SaR（第一志望）",
     subtasks: [
-      { title: "構成メモを作る", people: "みゅーちゃん" },
+      { title: "TG-WEB直前チェックシートで最終確認", people: "みゅーちゃん" },
       {
-        title: "本文の初稿を書く",
+        title: "11/18 21:15–21:45 ホテルで適性検査（TG-WEB）を受検",
         people: "みゅーちゃん",
-        start_at: "2026-01-05T13:00",
-        end_at: "2026-01-05T15:00",
+        start_at: "2026-11-18T21:15",
+        end_at: "2026-11-18T21:45",
       },
-      { title: "読み合わせをする", people: "みゅーちゃん、ぴーたん" },
+      { title: "受検結果の連絡を確認", people: "みゅーちゃん" },
     ],
   },
   {
-    item_title: "サンプルアプリの改修",
-    subtasks: [
-      { title: "表示崩れを直す", people: "みゅーちゃん" },
-      { title: "テストを追加する", people: "みゅーちゃん" },
-      { title: "動作確認をする", people: "ひろむ" },
-    ],
-  },
-  {
-    item_title: "サンプルアプリのリリース",
+    item_title: "DAL",
     subtasks: [
       {
-        title: "公開手順を確認",
+        title: "履歴書・職務経歴書を saiyo@dalab.jp へ送付（本人のGO待ち）",
+        people: "みゅーちゃん",
+      },
+      { title: "一次面接カンペの最終確認", people: "みゅーちゃん" },
+      {
+        title: "11/20 18:30 一次面接（Google Meet）に参加",
+        people: "みゅーちゃん",
+        start_at: "2026-11-20T18:30",
+        end_at: "2026-11-20T19:00",
+      },
+    ],
+  },
+  {
+    item_title: "サインポスト",
+    subtasks: [
+      { title: "一次面接の結果連絡を待つ", people: "みゅーちゃん" },
+      { title: "面接の感想をエージェントへ連絡", people: "みゅーちゃん" },
+    ],
+  },
+  {
+    item_title: "東京カンテイ",
+    subtasks: [
+      { title: "一次面接の結果を確認", people: "みゅーちゃん" },
+      { title: "面接の感想をエージェントへ連絡", people: "みゅーちゃん" },
+    ],
+  },
+  {
+    item_title: "ブレインパッド",
+    subtasks: [
+      {
+        title: "リクルートエージェントのMy Pageで結果を確認",
+        people: "みゅーちゃん",
+      },
+    ],
+  },
+  {
+    item_title: "寿精版印刷",
+    subtasks: [
+      {
+        title: "入社意向の確認対応（期限内に結論を出さず流す方針で確定）",
         people: "みゅーちゃん",
         done: true,
-        start_at: "2026-01-08T10:00",
-        end_at: "2026-01-08T11:00",
+      },
+    ],
+  },
+  {
+    item_title: "フレクシェ",
+    subtasks: [
+      { title: "お見送りの確定を確認", people: "みゅーちゃん", done: true },
+    ],
+  },
+  {
+    item_title: "新規スカウト確認",
+    subtasks: [
+      {
+        title: "インターネットプライバシー研究所のスカウトを確認",
+        people: "みゅーちゃん",
+      },
+      { title: "CORE技術研究所のスカウトを確認", people: "みゅーちゃん" },
+      { title: "リクナビNEXTのオファーを確認", people: "みゅーちゃん" },
+    ],
+  },
+  {
+    item_title: "第1弾",
+    subtasks: [
+      { title: "招待コードを記事の先頭に配置", people: "ぴーたん", done: true },
+      { title: "タイトル変更（句点なし）", people: "みゅーちゃん", done: true },
+      { title: "相談スクショの追加", people: "ぴーたん", done: true },
+    ],
+  },
+  {
+    item_title: "第2弾",
+    subtasks: [
+      { title: "対談形式への再構成", people: "ぴーたん", done: true },
+      { title: "招待コードの先頭化", people: "みゅーちゃん", done: true },
+      { title: "サムネイル差し替えの判定", people: "みゅーちゃん" },
+    ],
+  },
+  {
+    item_title: "第3弾",
+    subtasks: [
+      { title: "掛け合い増量とコード先頭化", people: "みゅーちゃん", done: true },
+      { title: "サムネイルの判定", people: "みゅーちゃん" },
+      { title: "ダークモード版スクショへ差し替え", people: "みゅーちゃん" },
+    ],
+  },
+  {
+    item_title: "第4弾（ぴーたん自己紹介）",
+    subtasks: [
+      { title: "原稿を書く（ぴーたん本人のパート）", people: "ぴーたん", done: true },
+      { title: "公開前に全文を通読して校正", people: "みゅーちゃん" },
+      {
+        title: "noteへ公開",
+        people: "みゅーちゃん",
+        start_at: "2026-11-16T11:45",
+      },
+    ],
+  },
+  {
+    item_title: "ぴーたん回・第2回「Codex編」",
+    subtasks: [
+      { title: "原稿を書く", people: "ぴーたん", done: true },
+      { title: "Codex先生の返信スクショを揃える", people: "ぴーたん" },
+      { title: "公開前に全文を通読して校正", people: "みゅーちゃん" },
+      { title: "noteへ公開", people: "みゅーちゃん" },
+    ],
+  },
+  {
+    item_title: "宣伝回",
+    subtasks: [
+      { title: "原稿を書く", people: "みゅーちゃん", done: true },
+      { title: "スクショを撮影する", people: "みゅーちゃん" },
+      { title: "公開直前に数値を更新する", people: "みゅーちゃん" },
+      { title: "noteへ公開", people: "みゅーちゃん" },
+    ],
+  },
+  {
+    item_title: "第5弾（位置情報の回）",
+    subtasks: [
+      { title: "原稿を書く", people: "ぴーたん", done: true },
+      { title: "実例スクショ3点を揃える", people: "みゅーちゃん" },
+      { title: "noteへ公開", people: "みゅーちゃん" },
+    ],
+  },
+  {
+    item_title: "常駐マスコット",
+    subtasks: [
+      { title: "v3.5.9（隅フリック機能）を配布", people: "ぴーたん", done: true },
+      { title: "本人の実機確認（設定が開くか等）", people: "みゅーちゃん" },
+    ],
+  },
+  {
+    item_title: "電池の減り方の実験",
+    subtasks: [
+      {
+        title: "Day1（11/17）：30分間隔で固定して計測",
+        people: "さぶズ",
+        start_at: "2026-11-17T00:00",
+        end_at: "2026-11-17T23:59",
+      },
+      {
+        title: "Day2（11/18）：通常モードで計測",
+        people: "さぶズ",
+        start_at: "2026-11-18T00:00",
+        end_at: "2026-11-18T23:59",
+      },
+      { title: "比較レポートを作成", people: "みゅーちゃん" },
+    ],
+  },
+  {
+    item_title: "行きたいスポット通知",
+    subtasks: [
+      {
+        title: "市区町村の塗りつぶし地図を28市区町村まで記録",
+        people: "さぶズ",
+        done: true,
+      },
+      {
+        title: "12月にPlaces APIの残り1,000件を取得",
+        people: "さぶズ",
+        start_at: "2026-12-01T00:00",
+        end_at: "2026-12-31T23:59",
+      },
+    ],
+  },
+  {
+    item_title: "招待コード GD89H6 の配布",
+    subtasks: [
+      { title: "各掲示板へ投稿", people: "みゅーちゃん", done: true },
+      {
+        title: "利用状況の確認（残り23回・7人が利用済み）",
+        people: "みゅーちゃん",
+        done: true,
+      },
+      {
+        title: "shotai-code へ 11/22 に再投稿",
+        people: "みゅーちゃん",
+        start_at: "2026-11-22T00:00",
+      },
+    ],
+  },
+  {
+    item_title: "佐倉MC実習",
+    subtasks: [
+      { title: "ホテルへ移動・チェックイン（11/15夜）", people: "みゅーちゃん", done: true },
+      { title: "毎朝7:25にホテルを出発（土曜は6:40）", people: "みゅーちゃん" },
+      {
+        title: "佐倉駅8:30集合で実習に参加（11/16–11/21）",
+        people: "みゅーちゃん",
+        start_at: "2026-11-16T09:00",
+        end_at: "2026-11-21T17:30",
+      },
+      {
+        title: "DMM英会話（20:30〜21:30）",
+        people: "みゅーちゃん",
+        start_at: "2026-11-16T20:30",
+        end_at: "2026-11-16T21:30",
       },
     ],
   },
 ];
 
-// Estimated spans (推定) for the sample items above. Applied by
-// backfillEstimates only where the est fields are still empty.
+// Estimated spans (推定) for items whose real start_at/end_at are unset or
+// only mark one milestone. Anchors are facts already on the board or in the
+// user's records as of 2026-11-16: SaR 一次面接 11/11 19:00、サインポスト
+// 一次面接 11/12 19:00、東京カンテイ 一次面接 11/10、寿精版 二次面接 11/09
+// と意向回答期限 11/16 11:00、フレクシェ お見送り確定 11/16、第4弾 公開
+// 11/16 12:33。Ends for open selections are rough "results land about a
+// week after the last step" estimates; note記事の後回し分は Codex編の後に
+// 順に着手する前提の着手・公開見込み。Applied by backfillEstimates only
+// where the est fields are still empty.
 const ITEM_ESTIMATES: Array<{
   title: string;
   est_start_at: string;
   est_end_at: string;
 }> = [
-  { title: "サンプル記事の執筆", est_start_at: "2026-01-05T09:00", est_end_at: "2026-01-09T18:00" },
-  { title: "サンプル記事の校正", est_start_at: "2026-01-09T09:00", est_end_at: "2026-01-12T18:00" },
-  { title: "サンプルアプリの改修", est_start_at: "2026-01-06T09:00", est_end_at: "2026-01-09T18:00" },
-  { title: "サンプルアプリのリリース", est_start_at: "2026-01-07T09:00", est_end_at: "2026-01-08T18:00" },
-  { title: "サンプル資料の整理", est_start_at: "2026-01-06T09:00", est_end_at: "2026-01-13T18:00" },
+  { title: "SaR（第一志望）", est_start_at: "2026-11-11T19:00", est_end_at: "2026-11-28T18:00" },
+  { title: "DAL", est_start_at: "2026-11-13T09:00", est_end_at: "2026-11-27T18:00" },
+  { title: "サインポスト", est_start_at: "2026-11-12T19:00", est_end_at: "2026-11-20T18:00" },
+  { title: "東京カンテイ", est_start_at: "2026-11-10T10:00", est_end_at: "2026-11-20T18:00" },
+  { title: "ブレインパッド", est_start_at: "2026-11-13T09:00", est_end_at: "2026-11-22T18:00" },
+  { title: "寿精版印刷", est_start_at: "2026-11-05T09:00", est_end_at: "2026-11-16T12:00" },
+  { title: "フレクシェ", est_start_at: "2026-11-10T09:00", est_end_at: "2026-11-16T12:00" },
+  { title: "新規スカウト確認", est_start_at: "2026-11-14T09:00", est_end_at: "2026-11-18T18:00" },
+  { title: "第1弾", est_start_at: "2026-11-15T10:00", est_end_at: "2026-11-16T12:00" },
+  { title: "第2弾", est_start_at: "2026-11-15T10:00", est_end_at: "2026-11-18T18:00" },
+  { title: "第3弾", est_start_at: "2026-11-15T10:00", est_end_at: "2026-11-18T18:00" },
+  { title: "第4弾（ぴーたん自己紹介）", est_start_at: "2026-11-15T20:00", est_end_at: "2026-11-16T12:33" },
+  { title: "ぴーたん回・第2回「Codex編」", est_start_at: "2026-11-15T21:00", est_end_at: "2026-11-17T18:00" },
+  { title: "宣伝回", est_start_at: "2026-11-18T09:00", est_end_at: "2026-11-20T18:00" },
+  { title: "第5弾（位置情報の回）", est_start_at: "2026-11-20T09:00", est_end_at: "2026-11-23T18:00" },
+  { title: "常駐マスコット", est_start_at: "2026-11-14T09:00", est_end_at: "2026-11-18T18:00" },
+  { title: "電池の減り方の実験", est_start_at: "2026-11-17T00:00", est_end_at: "2026-11-19T18:00" },
+  { title: "招待コード GD89H6 の配布", est_start_at: "2026-11-15T12:00", est_end_at: "2026-11-22T12:00" },
 ];
 
-// Estimated spans for specific sample subtasks whose generic estimate
-// would contradict the time stated in their own seed entry.
+// Estimated spans for specific subtasks whose generic estimate would
+// contradict a fact stated in their own title or a sibling's real dates.
 const SUBTASK_EST_OVERRIDES: Array<{
   title: string;
   est_start_at: string;
   est_end_at: string;
 }> = [
   {
-    title: "本文の初稿を書く",
-    est_start_at: "2026-01-05T13:00",
-    est_end_at: "2026-01-05T15:00",
+    title: "ホテルへ移動・チェックイン（11/15夜）",
+    est_start_at: "2026-11-15T19:00",
+    est_end_at: "2026-11-15T21:00",
+  },
+  {
+    // 受検（11/18 21:15–21:45）の結果確認は受検後でないとあり得ない。
+    title: "受検結果の連絡を確認",
+    est_start_at: "2026-11-19T13:00",
+    est_end_at: "2026-11-19T15:00",
+  },
+  {
+    // 比較レポートは Day1/Day2 の計測が終わってから作る。
+    title: "比較レポートを作成",
+    est_start_at: "2026-11-19T13:00",
+    est_end_at: "2026-11-19T15:00",
   },
 ];
 
-// Timeline dates for the sample subtasks above, matched by subtask
-// title. Applied by backfillSubtaskDates only where start_at is still
-// empty, so later edits are never overwritten.
+// Timeline dates for subtasks that already exist on the board, matched by
+// subtask title. Every datetime here is stated in the subtask's own title
+// (or, for the DAL interview, in its parent item's note: 18:30–19:00).
+// Applied by backfillSubtaskDates only where start_at is still empty, so
+// later edits are never overwritten.
 const SUBTASK_DATE_BACKFILL: Array<{
   title: string;
   start_at: string;
   end_at?: string;
 }> = [
-  { title: "本文の初稿を書く", start_at: "2026-01-05T13:00", end_at: "2026-01-05T15:00" },
-  { title: "公開手順を確認", start_at: "2026-01-08T10:00", end_at: "2026-01-08T11:00" },
+  {
+    title: "11/18 21:15–21:45 ホテルで適性検査（TG-WEB）を受検",
+    start_at: "2026-11-18T21:15",
+    end_at: "2026-11-18T21:45",
+  },
+  {
+    title: "11/20 18:30 一次面接（Google Meet）に参加",
+    start_at: "2026-11-20T18:30",
+    end_at: "2026-11-20T19:00",
+  },
+  {
+    title: "Day1（11/17）：30分間隔で固定して計測",
+    start_at: "2026-11-17T00:00",
+    end_at: "2026-11-17T23:59",
+  },
+  {
+    title: "Day2（11/18）：通常モードで計測",
+    start_at: "2026-11-18T00:00",
+    end_at: "2026-11-18T23:59",
+  },
+  {
+    title: "12月にPlaces APIの残り1,000件を取得",
+    start_at: "2026-12-01T00:00",
+    end_at: "2026-12-31T23:59",
+  },
+  { title: "shotai-code へ 11/22 に再投稿", start_at: "2026-11-22T00:00" },
+  {
+    title: "佐倉駅8:30集合で実習に参加（11/16–11/21）",
+    start_at: "2026-11-16T09:00",
+    end_at: "2026-11-21T17:30",
+  },
 ];
 
 // ---- 初期表示用の軽量サマリ（listSummary）のための期間計算 ----
@@ -8325,20 +8762,36 @@ export const Actions = {
         .slice(0, 8);
 
       // 自動作業中プレゼンス（subtask 2056）：終了しておらず、
-      // ハートビートが TTL 以内で、案件に紐づく行だけを返す。
-      // 鮮度の基準はサーバー時刻（書き手もサーバー時刻で打つ）。
-      // 案件が実在しない行は、タイルの出し先が無いため落とす。
+      // ハートビートが保持上限（30分）以内で、案件に紐づく行を
+      // 返す。鮮度の基準はサーバー時刻（書き手もサーバー時刻で
+      // 打つ）。案件が実在しない行は、タイルの出し先が無いため
+      // 落とす。TTL（15分）を超えた行は消さず stale=true（稼働
+      // 未確認）で返す（item 291、第2ゲーム最終仕様の項目4）。
       const presenceNowMs = Date.now();
       const presenceRows = await db
         .select()
         .from(schema.workPresence)
         .where(isNull(schema.workPresence.endedAtMs));
+      // 開始記録への参加の実在確認（subtask 2107、項目1・9）：
+      // プレゼンスの subtask_id は、上の items 組み立てで確定した
+      // live_subtasks（開始済み・未完了・中断中でない）に実在する
+      // 場合だけ生かす。完了済み・中断中・他案件のサブタスクを
+      // 指す行は、参加として扱わず未紐付け（null）に倒す。結合
+      // 判定をサーバー側のこの1か所に閉じることで、タイルと
+      // キュー行が同じスナップショットから同じ参加者集合を見る。
+      const liveSubIdsByItem = new Map<number, Set<number>>();
+      for (const it of items) {
+        liveSubIdsByItem.set(
+          it.id,
+          new Set(it.live_subtasks.map((s) => s.id)),
+        );
+      }
       const autoWorking = presenceRows
         .filter(
           (p) =>
             p.itemId != null &&
             itemTitleById.has(p.itemId) &&
-            presenceNowMs - p.heartbeatAtMs <= WORK_PRESENCE_TTL_MS,
+            presenceNowMs - p.heartbeatAtMs <= WORK_PRESENCE_STALE_WINDOW_MS,
         )
         .map((p) => ({
           name: p.personName,
@@ -8346,6 +8799,16 @@ export const Actions = {
           source: p.source,
           label: p.label ?? null,
           started_at: new Date(p.startedAtMs).toISOString(),
+          channel: (p.source === "main"
+            ? "direct"
+            : p.source) as "browser" | "subagent" | "direct" | "external",
+          subtask_id:
+            p.subtaskId != null &&
+            liveSubIdsByItem.get(p.itemId as number)?.has(p.subtaskId)
+              ? p.subtaskId
+              : null,
+          heartbeat_at: new Date(p.heartbeatAtMs).toISOString(),
+          stale: presenceNowMs - p.heartbeatAtMs > WORK_PRESENCE_TTL_MS,
         }));
 
       return {
@@ -10259,6 +10722,12 @@ export const Actions = {
       // 等、item 139 subtask 2293）。dot-board-watch が書き手。
       source: z.enum(["browser", "subagent", "main", "external"]),
       label: z.string().max(500).nullable().optional(),
+      // 担当サブタスクの紐付け（item 291 subtask 2107）：書き手が
+      // 「どのサブタスクの作業か」を特定できた場合にだけ渡す。
+      // 省略した再報告（ハートビート）では既存の紐付けを消さない
+      // （handler 側で、キーが渡された時だけ set に含める）。
+      // 明示的に null を渡すと紐付けを外す。
+      subtask_id: z.number().int().positive().nullable().optional(),
     }),
     response: z.object({
       ok: z.literal(true),
@@ -10279,6 +10748,31 @@ export const Actions = {
       // のユニークインデックスへ onConflictDoUpdate を当て、1文で
       // 寄せる。競合時は startedAtMs を set に含めないため初回報告
       // の開始時刻が保たれ、endedAtMs: null で終了済み行も復活する。
+      // subtask_id（subtask 2107）は、引数でキーが渡された時だけ
+      // set に含める：ハートビートの再報告が紐付けを消さないため
+      // （label のような無条件の上書きにすると、紐付けを知らない
+      // 再報告のたびに参加の結合が切れてしまう）。
+      const conflictSet: {
+        personName: string;
+        itemId: number | null;
+        source: "browser" | "subagent" | "main" | "external";
+        label: string | null;
+        heartbeatAtMs: number;
+        endedAtMs: null;
+        updatedAt: Date;
+        subtaskId?: number | null;
+      } = {
+        personName: name,
+        itemId: args.item_id ?? null,
+        source: args.source,
+        label: args.label ?? null,
+        heartbeatAtMs: nowMs,
+        endedAtMs: null,
+        updatedAt: new Date(),
+      };
+      if (args.subtask_id !== undefined) {
+        conflictSet.subtaskId = args.subtask_id;
+      }
       const upserted = await db
         .insert(schema.workPresence)
         .values({
@@ -10287,21 +10781,14 @@ export const Actions = {
           source: args.source,
           externalRef: args.external_ref,
           label: args.label ?? null,
+          subtaskId: args.subtask_id ?? null,
           startedAtMs: nowMs,
           heartbeatAtMs: nowMs,
           endedAtMs: null,
         })
         .onConflictDoUpdate({
           target: schema.workPresence.externalRef,
-          set: {
-            personName: name,
-            itemId: args.item_id ?? null,
-            source: args.source,
-            label: args.label ?? null,
-            heartbeatAtMs: nowMs,
-            endedAtMs: null,
-            updatedAt: new Date(),
-          },
+          set: conflictSet,
         })
         .returning({
           id: schema.workPresence.id,
@@ -10319,9 +10806,15 @@ export const Actions = {
   // プレゼンスの明示終了（subtask 2056）：実働の終了が分かった
   // 時点で呼ぶ。呼ばれなくても TTL で自動的に消えるため、これは
   // 消灯を早めるための任意の経路。
+  // subtask_id の紐付けも同時に外す（subtask 2107 のレビュー
+  // 修正、2026-12-02）：終了した行が同じ external_ref の再報告
+  // で復活したとき、旧い紐付けが残っていると、別人の作業に
+  // なったプレゼンスが元のサブタスク（まだ live な場合）へ
+  // 誤って参加として結合してしまう。復活側が同じサブタスクの
+  // 作業なら、書き手は subtask_id を渡し直して再び紐付ける。
   endWorkPresence: defineAction({
     description:
-      "Ends an automatic work-presence row by external_ref so its live tile turns off immediately instead of waiting for the heartbeat TTL.",
+      "Ends an automatic work-presence row by external_ref so its live tile turns off immediately instead of waiting for the heartbeat TTL. Also clears the row's subtask link, so a later revival of the same external_ref cannot silently re-join the previously linked subtask.",
     request: z.object({
       external_ref: z.string().min(1).max(200),
     }),
@@ -10334,7 +10827,7 @@ export const Actions = {
       const nowMs = Date.now();
       const changed = await db
         .update(schema.workPresence)
-        .set({ endedAtMs: nowMs, updatedAt: new Date() })
+        .set({ endedAtMs: nowMs, subtaskId: null, updatedAt: new Date() })
         .where(
           and(
             eq(schema.workPresence.externalRef, args.external_ref),
@@ -14213,6 +14706,24 @@ export const Actions = {
         if (completionTransitionItemId != null) {
           await processRecheckPlansForCompletedSubtask(ctx, args.id);
         }
+        // 完了実績台帳への記録（item 292 subtask 2148、2026-12-02、
+        // 第4ゲーム最終仕様の第1フェーズ）：この保存で完了へ遷移
+        // したサブタスクの「完了した事実」を台帳へ残す。再確認の
+        // 起動と同じく、台帳記録の失敗で完了の保存は失敗にしな
+        // い（欠けた分は reconcileCompletionLedger の自動補記が
+        // 回収する。前提6の回復処理が正の経路）。記録は冪等で、
+        // 同じ完了イベントの再処理では二重に増えない。
+        if (completionTransitionItemId != null) {
+          try {
+            await recordCompletionForSubtask(
+              db as unknown as LibSQLDatabase<typeof schema>,
+              args.id,
+              { origin: "通常", now: new Date() },
+            );
+          } catch {
+            // 台帳記録の失敗は完了の保存を止めない（自動補記で回収）。
+          }
+        }
         // subtask 1316／1319：この保存で確認サブタスクになった
         // ／再開されたサブタスクは、対応待ち一覧への掲載を照合
         // する。結果は応答の別項目で返し、衝突でも例外にはしな
@@ -14313,7 +14824,7 @@ export const Actions = {
   }),
   importFailureCauses: defineAction({
     description:
-      "One-time server-side import of sample failure classifications for first-pass-failed completed subtasks: subtask id → (failure cause, recovery method, failure outcome). Sets all three fields to the sample values; rows already matching are left untouched, so re-running is a no-op. Returns how many rows were updated, how many already matched, and how many mapped ids were not found.",
+      "One-time server-side import of the FINAL 2026-11-18 classification of first-pass-failed completed subtasks: subtask id → (failure cause, recovery method, failure outcome) from the 「全30件の最終対応表」 in failure_cause_classification_20261118.md (deep-dive reclassification of the 11 不明 rows and the recovery-method pass included). Sets all three fields to the final values, overwriting the earlier pre-deep-dive import; rows already matching are left untouched, so re-running is a no-op. Returns how many rows were updated, how many already matched, and how many mapped ids were not found.",
     request: z.object({}),
     response: z.object({
       updated: z.number(),
@@ -14321,15 +14832,52 @@ export const Actions = {
       not_found: z.number(),
     }),
     async handler(ctx) {
-      // サンプル分類表。最終結果が「成功」の行は failure_outcome = null
-      // （成功した場合は NULL、という列の意味どおり）。
+      // 全30件の最終対応表（2026-11-18）。原因は深掘り再分類後の最終値、
+      // リカバリ方法は19件分の分類＋深掘り11件分の併記を統合したもの。
+      // 最終結果が「成功」の行は failure_outcome = null（成功した場合は
+      // NULL、という列の意味どおり）。
+      // 「結局ダメだった」3件は recovery_method = null のまま
+      // failure_outcome で表す：262（版ごと納品されず次版へ）＝打ち切り、
+      // 298（残りを別案件 item 81 へ切り出し）＝別案変更、
+      // 193（投稿先サイトに接続できず未投稿）＝対象消滅。
+      // 原因「不明」（201・237）とリカバリ「不明」（201・102・64・63・
+      // 104）は、未記録（NULL）と区別できるよう明示値で入れる。
+      // 245 のリカバリは対応表の「その他（継続・再試行で完遂）」＝
+      // enum の「その他」。
       type Cause = z.infer<typeof failureCauseEnum>;
       type Recovery = z.infer<typeof recoveryMethodEnum> | null;
       type Outcome = z.infer<typeof failureOutcomeEnum> | null;
       const mapping: Array<[number, Cause, Recovery, Outcome]> = [
-        [1, "検品での差し戻し", "手順・やり方を変えた", null],
-        [2, "外部ツールの挙動", "仕様やツールを直した", null],
-        [3, "通信・タイムアウト", null, "打ち切り"],
+        [72, "検品での差し戻し", "仕様やツールを直した", null],
+        [77, "検品での差し戻し", "手順・やり方を変えた", null],
+        [93, "外部ツールの挙動", "仕様やツールを直した", null],
+        [180, "相手側の状態変化", "本人が引き取った", null],
+        [200, "依頼・前提の不足", "依頼・前提を直した", null],
+        [201, "不明", "不明", null],
+        [214, "相手側の状態変化", "手順・やり方を変えた", null],
+        [215, "外部ツールの挙動", "本人が引き取った", null],
+        [218, "検品での差し戻し", "手順・やり方を変えた", null],
+        [223, "外部ツールの挙動", "手順・やり方を変えた", null],
+        [252, "外部ツールの挙動", "依頼・前提を直した", null],
+        [289, "みゅーちゃんの判断ミス", "手順・やり方を変えた", null],
+        [290, "外部ツールの挙動", "手順・やり方を変えた", null],
+        [291, "検品での差し戻し", "依頼・前提を直した", null],
+        [293, "検品での差し戻し", "手順・やり方を変えた", null],
+        [237, "不明", "手順・やり方を変えた", null],
+        [298, "依頼・前提の不足", null, "別案変更"],
+        [102, "外部ツールの挙動", "不明", null],
+        [64, "検品での差し戻し", "不明", null],
+        [25, "外部ツールの挙動", "経路・担当を変えた", null],
+        [63, "検品での差し戻し", "不明", null],
+        [104, "外部ツールの挙動", "不明", null],
+        [98, "みゅーちゃんの判断ミス", "仕様やツールを直した", null],
+        [150, "検品での差し戻し", "仕様やツールを直した", null],
+        [196, "通信・タイムアウト", "経路・担当を変えた", null],
+        [262, "検品での差し戻し", null, "打ち切り"],
+        [296, "外部ツールの挙動", "手順・やり方を変えた", null],
+        [74, "みゅーちゃんの判断ミス", "仕様やツールを直した", null],
+        [193, "通信・タイムアウト", null, "対象消滅"],
+        [245, "外部ツールの挙動", "その他", null],
       ];
       const db = ctx.db<typeof schema>();
       let updated = 0;
@@ -14376,7 +14924,7 @@ export const Actions = {
 
   importRecoveryDetails: defineAction({
     description:
-      "One-time server-side import of sample recovery details (what exactly was changed) for first-pass-failed subtasks. Sets only recovery_detail; rows already holding the same text are left untouched, so re-running is a no-op. Returns how many rows were updated, how many already matched, and how many mapped ids were not found.",
+      "One-time server-side import of the リカバリの詳しい中身 (what exactly was changed, 変更前→変更後) for the 14 first-pass-failed subtasks whose recovery method is 手順・やり方を変えた or 仕様やツールを直した, from the 「## リカバリの詳しい中身（やり方変更・仕様修正分、2026-11-18）」 section of failure_cause_classification_20261118.md. Sets only recovery_detail; rows already holding the same text are left untouched, so re-running is a no-op. Returns how many rows were updated, how many already matched, and how many mapped ids were not found.",
     request: z.object({}),
     response: z.object({
       updated: z.number(),
@@ -14384,11 +14932,23 @@ export const Actions = {
       not_found: z.number(),
     }),
     async handler(ctx) {
-      // サンプルの「詳しい中身」欄の転記（ここでは中身の本文だけを
-      // 取り込む）。
+      // 台帳の「詳しい中身」欄の転記（判定＝確定／推定の別は台帳側に
+      // 残っているので、ここでは中身の本文だけを取り込む）。
       const mapping: Array<[number, string]> = [
-        [1, "表示の崩れを直すため、余白の指定方法を固定値から相対指定へ変えた"],
-        [2, "反映後に確認していた手順を見直し、確認を先に行ってから反映する順序に変えた"],
+        [77, "既存UIへの継ぎ足し改修を続けるのをやめ、データモデルとAPIは維持したまま画面実装をスクラッチ（ゼロから）で作り直した。本人が改修途中のUIを「あんま変わってないうえにクソ見づらい」と評価したことがきっかけ（日次メモ 2026-11-16）"],
+        [214, "YouTubeサインインのQRコード確認ルートがリンク失効で2回失敗したため、その方式を中止し、本人のスマートフォンのブラウザでGoogleアカウントへ直接サインインする方式に切り替えて、チャンネル開設とアップロードまで完結させた（日次メモ 2026-11-17）"],
+        [218, "実データのボード画面を全体のまま撮り直すのをやめ、今日の予定欄にDAL宛メールアドレスが写り込んだため、キューの部分だけに切り抜いた版（space_board_now_v3.png）へ差し替えた（親案件 item 40 のレポート）"],
+        [237, "検証タブを開くたびに全詳細データ（listItems）の取得を新たに始めて、到着まで「読み込み中…」で止まる作りをやめ、5秒ごとに取得しているサマリ（全案件・全サブタスクを含む）から集計・バッジを計算する方式に切り替えた。表示は約105msまで短縮（日次メモ 2026-11-17）。なお、試行が増えた原因自体は不明のまま"],
+        [293, "編集画面の目視確認をやめ、公開ページのHTMLを curl で取得して lxml で解析し、空ブロック数・見出しの書式・字下げ・空白行を全数機械計測する方式に切り替えた。この方式で全9記事を合格まで修正した（日次メモ 2026-11-18「新方式を実証」）"],
+        [223, "字下げ統一を単独作業としては進めず、監査サブタスク290の方式（公開ページの live 実測で全段落の字下げを数え、全角スペースちょうど1個に揃える）の中であわせて実施し、290の完走と同時に完了した（日次メモ 2026-11-18）。223単独の試行内訳は記録にないため推定"],
+        [289, "条件なしで空白調整を進めた結果、引用ブロック直後の空きを消して前書きが出典欄に入り込む破損を起こしたため、再開時に「冒頭テンプレに一切触れない・章頭削減をしない・対象は対談本文の話者交代だけ」という条件を付けてやり直し、25か所への空ブロック追加と再実測・再公開まで完遂した（日次メモ 2026-11-17）。試行の区切りとの対応は記録がないため推定"],
+        [290, "依頼時に渡した事前実測値（マーカー数・交代か所数）を正として編集する方式をやめ、各記事を公開ページ側で live 実測し直してその値を正とし、「実測→修正→再実測」のループで全記事を統一した（日次メモ 2026-11-18）。試行9回の内訳との対応は記録にないため推定"],
+        [296, "第2弾への動画埋め込みを初回は位置がずれた場所に挿入してしまったため、対象の段落の直前へ挿入し直し、公開ページで差し替え完了を確認した（日次メモ 2026-11-18）。ずれの原因がエディタの挿入挙動か操作ミスかは断定できないため推定"],
+        [72, "「作業中」の点灯条件を「直近1時間以内に更新されたか」から「実際に開始済みで未完了かどうか」（サブタスクは start_at が現在以前で done=false、案件は start_at が現在以前で end_at なし）へ作り替え、登録や日程変更などの台帳操作では点灯しないようにした（日次メモ 2026-11-16）。試行2回の区切りは記録にないため推定"],
+        [93, "成果物（APK 414MB）の受け渡し方式を、Muse の48時間ストレージ（サイズ上限でHTTP 413となり不可）→SwissTransferのWeb画面経由（ブラウザへの受け渡し上限で中止）と渡り歩いた末、SwissTransfer用CLI「swissfer v3.0.1」を構築し、CLI経由のアップロードに切り替えて成功させた（日次メモ 2026-11-16）。この運用はそのまま定着した"],
+        [150, "ステータス小窓の排除矩形が「表示中の1素材の外接矩形」に依存していたため、素材ローテーション時に小窓の右端が本体へ30〜40px被る事象が再発した。排除矩形を現プール全素材＋表示中素材（フェード中は旧素材も）の外接矩形の和集合（auxVisualBoundsOnScreen）へ構造的に作り替え、あわせて検証用矩形を四辺4dpだけ外側へ広げた（QC記録 qc_v363.md）。試行2回の区切りとの対応は記録がないため推定"],
+        [74, "地図のハイライト表示で、ジオメトリ種別フィルタに依存する実装（1回目の修正でも実機で効かず、MultiPolygonの市区町村が大量のオレンジ円の塊になって表示された）をやめ、フォーカス用ソースをポリゴン専用（塗り＋輪郭）と点専用（円）の2つに構造的に分離して再実装した。あわせて本人の仕様変更（ハイライトは別の市区町村や地図の空白をタップするまで保持）も取り込んだ（日次メモ 2026-11-16）"],
+        [98, "v3.6.0の初回ビルドで Kotlin の `roundToInt` の呼び出し形式によるコンパイルエラーが出たため、import＋拡張関数形式へ呼び出し方を直して再ビルドし解消した（QC記録 qc_v360.md）"],
       ];
       const db = ctx.db<typeof schema>();
       let updated = 0;
@@ -15414,7 +15974,7 @@ export const Actions = {
 
   createWaitingRequest: defineAction({
     description:
-      "Creates a user request (確認依頼) directly on an item, WITHOUT moving the item into 対応待ち status (対応待ち判定リファイン実装1, item 139 subtask 974, 2026-11-22, Codex先生の設計). Listing is decided per request, not per item: the request is born unpublished (未納品) unless `publish: true` is passed, and an unpublished request never appears in the user's 対応待ち list even though its waiting_requests record is open; publish it with publishWaitingRequest once the target build/object is actually delivered and the user can act immediately. The item's own status, rank and remaining agent-side subtasks are untouched — a published request is listed even while the parent item still has agent work left. The request carries its payload on the record itself: instruction （本人にしてほしいこと）, target_label （対象物・確認先）, target_version （対象の版/デプロイID), prerequisites （着手に必要なもの）, done_criteria （何をもって「済」とするか）. The record stands alone: items.waiting_request_id is NOT set (migration 0025's invariant allows that column only while status is 対応待ち), so the request is linked only by waiting_requests.item_id; if the item later enters 対応待ち through the legacy path and a fresh request id is issued, migration 0055's close trigger closes this standalone request as superseded (open stays at most one per item). The 済み/やり直し response actions (markWaitingDone / requestWaitingRedo) answer a standalone request too (item 139 subtask 975, 2026-11-22): they match on the request ID + target version against the waiting_requests record (open and published), not on items.waiting_request_id + 対応待ち status. Guards: the item must exist and must not already have an open request record (an item in 対応待ち always has one); any violation fails the call and changes nothing. At most one open request per item is also guaranteed by the DB itself (migration 0056's partial unique index, subtask 1055), so a concurrent create that slips past the read check fails on the INSERT and is reported with the same already-exists error. SUBTASK 1067 (2026-11-22): `target_subtask_id` optionally binds the request to one subtask of the item (validated to belong to the item); a standalone 「済み」 completes only that subtask, and a request without a binding completes no subtask.",
+      "Creates a user request (確認依頼) directly on an item, WITHOUT moving the item into 対応待ち status (対応待ち判定リファイン実装1, item 139 subtask 974, 2026-11-22, Codex先生の設計). Listing is decided per request, not per item: the request is born unpublished (未納品) unless `publish: true` is passed, and an unpublished request never appears in the user's 対応待ち list even though its waiting_requests record is open; publish it with publishWaitingRequest once the target build/object is actually delivered and the user can act immediately. The item's own status, rank and remaining agent-side subtasks are untouched — a published request is listed even while the parent item still has agent work left. The request carries its payload on the record itself: instruction （本人にしてほしいこと）, target_label （対象物・確認先）, target_version （対象の版/デプロイID), prerequisites （着手に必要なもの）, done_criteria （何をもって「済」とするか）. The record stands alone: items.waiting_request_id is NOT set (migration 0025's invariant allows that column only while status is 対応待ち), so the request is linked only by waiting_requests.item_id; if the item later enters 対応待ち through the legacy path and a fresh request id is issued, migration 0055's close trigger closes this standalone request as superseded (open stays at most one per item). The 済み/やり直し response actions (markWaitingDone / requestWaitingRedo) answer a standalone request too (item 139 subtask 975, 2026-11-22): they match on the request ID + target version against the waiting_requests record (open and published), not on items.waiting_request_id + 対応待ち status. Guards: the item must exist and must not already have an open request record (an item in 対応待ち always has one); any violation fails the call and changes nothing. At most one open request per item is also guaranteed by the DB itself (migration 0056's partial unique index, subtask 1055), so a concurrent create that slips past the read check fails on the INSERT and is reported with the same already-exists error. SUBTASK 1067 (2026-11-22): `target_subtask_id` optionally binds the request to one subtask of the item (validated to belong to the item); a standalone 「済み」 completes only that subtask, and a request without a binding completes no subtask. DEDUP (第1ゲーム最終仕様 項目2＋論点A, subtask 2146): pass `dedup_key` (an origin-independent identifier built from item id / deliverable id / target version / action kind; use a trial number in the key when a genuine re-check must be a separate request) and a repeat call with the same key while that request is still open returns the EXISTING request_id with deduplicated=true instead of failing — filling only fields that are still empty on the existing record and never overwriting meaning-defining fields (target_version / target_subtask_id mismatches fail as conflicts). The key is unique only while open (migration 0078 partial unique index), so the same key creates a fresh request after the previous one is resolved.",
     request: z.object({
       item_id: z.number().int().positive(),
       instruction: z.string().nullable().optional(),
@@ -15444,16 +16004,36 @@ export const Actions = {
         .nullable()
         .optional(),
       publish: z.boolean().optional(),
+      // 冪等キー（第1ゲーム最終仕様 項目2＋論点A、item 139 subtask
+      // 2146 フェーズ1、2026-12-02）：発生経路によらない識別子
+      // （案件ID・成果物ID・対象バージョン・アクション種別を基本
+      // とし、再確認が正当に必要な場合は試行番号などで別依頼と
+      // して識別する）。同じキーの open 依頼が既にある場合は新規
+      // 作成せず、既存の request_id を deduplicated=true で返し、
+      // 未入力項目だけを補完する（既存IDの維持と、意味を決める
+      // 項目＝対象バージョン・確認対象の上書き禁止は論点A）。
+      // キーは open の間だけ一意（migration 0078）で、解決後の
+      // 再利用は新規作成になる。省略時は従来どおり（open が
+      // 既にあればエラー）。
+      // trim してから長さを見る：空白だけのキーは未入力同然
+      // なので検証で弾く（sub 2202 のレビュー修正）。
+      dedup_key: z.string().trim().min(1).max(500).nullable().optional(),
     }),
     response: z.object({
       ok: z.literal(true),
       request_id: z.string(),
       published: z.boolean(),
+      deduplicated: z.boolean(),
     }),
     async handler(
       ctx,
       args,
-    ): Promise<{ ok: true; request_id: string; published: boolean }> {
+    ): Promise<{
+      ok: true;
+      request_id: string;
+      published: boolean;
+      deduplicated: boolean;
+    }> {
       const db = ctx.db<typeof schema>();
       const itemRows = await db
         .select({ id: schema.items.id })
@@ -15462,22 +16042,6 @@ export const Actions = {
         .limit(1);
       if (!itemRows[0])
         throw new Error("createWaitingRequest: 案件が存在しません");
-      const openRows = await db
-        .select({ id: schema.waitingRequests.id })
-        .from(schema.waitingRequests)
-        .where(
-          and(
-            eq(schema.waitingRequests.itemId, args.item_id),
-            eq(schema.waitingRequests.state, "open"),
-          ),
-        )
-        .limit(1);
-      if (openRows[0]) {
-        throw new Error(
-          "createWaitingRequest: この案件には既に未解決の確認依頼があります。状態は変更しませんでした",
-        );
-      }
-      const requestId = newWaitingRequestId();
       const now = new Date();
       const publish = args.publish === true;
       // 構造化質問の保存形（JSON）：{text, options, allowFreeText}。
@@ -15501,6 +16065,147 @@ export const Actions = {
             ? args.questions[0]!.text
             : `質問が${args.questions.length}件あります：${args.questions.map((q) => q.text).join("／")}`
           : null);
+      // 冪等マージ（第1ゲーム最終仕様 項目2＋論点A、item 139
+      // subtask 2146 フェーズ1）：同じ dedup_key の open 依頼への
+      // 再登録は新規作成せず、先に作られた既存IDを絶対に維持して
+      // 未入力（NULL）の項目だけを補完する。意味を決める項目
+      // （対象バージョン・確認対象）は、値が食い違う場合はもち
+      // ろん、既存が未入力で後から指定が来た場合も後発情報で
+      // 変えず、競合エラーにする。掲載は publish=true のとき
+      // だけ行い、対象付き依頼は掲載時点の資格照合
+      // （publishWaitingRequest と同じ assertWaitingTargetEligible）
+      // を通す。掲載済みの本文・タイトルは上書きしない（補完は
+      // 未入力項目だけなので、掲載済みの依頼文は触らない）。
+      const mergeDedupedRequest = async (
+        existing: typeof schema.waitingRequests.$inferSelect,
+      ): Promise<{
+        ok: true;
+        request_id: string;
+        published: boolean;
+        deduplicated: true;
+      }> => {
+        if (
+          (args.target_version ?? null) !== existing.targetVersion ||
+          (args.target_subtask_id ?? null) !== existing.targetSubtaskId
+        ) {
+          throw new Error(
+            "createWaitingRequest: 同じ冪等キーで対象バージョンまたは確認対象が異なる依頼が既にあります。状態は変更しませんでした",
+          );
+        }
+        const patch: {
+          instruction?: string;
+          targetLabel?: string;
+          prerequisites?: string;
+          doneCriteria?: string;
+          questions?: string;
+          publishedAt?: Date;
+          updatedAt?: Date;
+        } = {};
+        // 空文字 "" は未入力として扱う（sub 2202 のレビュー修
+        // 正）："" で作られた項目は「入力済み」にならず、後か
+        // らの補完で埋められる。逆に "" の後発情報では埋めない。
+        const isUnfilled = (v: string | null | undefined): boolean =>
+          v == null || v === "";
+        if (isUnfilled(existing.instruction) && !isUnfilled(effectiveInstruction))
+          patch.instruction = effectiveInstruction!;
+        if (isUnfilled(existing.targetLabel) && !isUnfilled(args.target_label))
+          patch.targetLabel = args.target_label!;
+        if (isUnfilled(existing.prerequisites) && !isUnfilled(args.prerequisites))
+          patch.prerequisites = args.prerequisites!;
+        if (isUnfilled(existing.doneCriteria) && !isUnfilled(args.done_criteria))
+          patch.doneCriteria = args.done_criteria!;
+        if (isUnfilled(existing.questions) && !isUnfilled(questionsJson))
+          patch.questions = questionsJson!;
+        let published = existing.publishedAt != null;
+        if (publish && !published) {
+          if (existing.targetSubtaskId != null) {
+            const [sub] = await db
+              .select({
+                done: schema.subtasks.done,
+                waitingRole: schema.subtasks.waitingRole,
+              })
+              .from(schema.subtasks)
+              .where(eq(schema.subtasks.id, existing.targetSubtaskId))
+              .limit(1);
+            assertWaitingTargetEligible("createWaitingRequest", sub);
+          }
+          patch.publishedAt = now;
+          published = true;
+        }
+        if (Object.keys(patch).length > 0) {
+          patch.updatedAt = now;
+          const updated = await db
+            .update(schema.waitingRequests)
+            .set(patch)
+            .where(
+              and(
+                eq(schema.waitingRequests.id, existing.id),
+                eq(schema.waitingRequests.state, "open"),
+              ),
+            )
+            .returning({ id: schema.waitingRequests.id });
+          if (updated.length === 0) {
+            // 読み取りの直後に解決・終了していた場合は、作り
+            // 直さず失敗させる（既存IDの維持が原則で、勝手に
+            // 別IDの依頼を生やさない）。
+            throw new Error(
+              "createWaitingRequest: 対象の確認依頼は既に解決・終了しています。状態は変更しませんでした",
+            );
+          }
+        }
+        ctx.invalidateQueries();
+        await refreshPrioritySnapshot(ctx);
+        return {
+          ok: true,
+          request_id: existing.requestId,
+          published,
+          deduplicated: true,
+        };
+      };
+      // 冪等キーは案件をまたいで一意（migration 0078 の部分ユ
+      // ニークはテーブル全体が対象）。別案件で同じキーの open
+      // 依頼がある場合は、生の UNIQUE エラーを漏らさずアプリ
+      // 側の衝突エラーにする（sub 2202 のレビュー修正）。
+      const findOpenByDedupKey = async () =>
+        args.dedup_key == null
+          ? []
+          : await db
+              .select()
+              .from(schema.waitingRequests)
+              .where(
+                and(
+                  eq(schema.waitingRequests.state, "open"),
+                  eq(schema.waitingRequests.dedupKey, args.dedup_key),
+                ),
+              )
+              .limit(1);
+      const openRows = await db
+        .select()
+        .from(schema.waitingRequests)
+        .where(
+          and(
+            eq(schema.waitingRequests.itemId, args.item_id),
+            eq(schema.waitingRequests.state, "open"),
+          ),
+        )
+        .limit(1);
+      if (openRows[0]) {
+        if (
+          args.dedup_key != null &&
+          openRows[0].dedupKey === args.dedup_key
+        ) {
+          return await mergeDedupedRequest(openRows[0]);
+        }
+        throw new Error(
+          "createWaitingRequest: この案件には既に未解決の確認依頼があります。状態は変更しませんでした",
+        );
+      }
+      if ((await findOpenByDedupKey())[0]) {
+        throw new Error(
+          "createWaitingRequest: 同じ冪等キーが別の案件の未解決の確認依頼で使われています。状態は変更しませんでした",
+        );
+      }
+      const requestId = newWaitingRequestId();
       // 対象サブタスクの検証（subtask 1067）：渡された場合は、この案件
       // のサブタスクであることを確認する。あわせて対象の資格
       // （未完了かつ waiting_role='confirmation'）も検証する
@@ -15561,6 +16266,7 @@ export const Actions = {
               schema.waitingRequests.doneCriteria,
               schema.waitingRequests.questions,
               schema.waitingRequests.publishedAt,
+              schema.waitingRequests.dedupKey,
             ].map((col) => sql.identifier(col.name)),
             sql`, `,
           );
@@ -15582,7 +16288,8 @@ export const Actions = {
               ${args.prerequisites ?? null},
               ${args.done_criteria ?? null},
               ${questionsJson},
-              ${publish ? now.getTime() : null}
+              ${publish ? now.getTime() : null},
+              ${args.dedup_key ?? null}
             WHERE EXISTS (SELECT 1 FROM ${schema.subtasks} WHERE ${schema.subtasks.id} = ${targetSubtaskId} AND ${schema.subtasks.itemId} = ${args.item_id} AND ${schema.subtasks.done} = 0 AND ${schema.subtasks.waitingRole} = ${"confirmation"})
             RETURNING ${sql.identifier(schema.waitingRequests.id.name)}
           `);
@@ -15608,6 +16315,7 @@ export const Actions = {
             doneCriteria: args.done_criteria ?? null,
             questions: questionsJson,
             publishedAt: publish ? now : null,
+            dedupKey: args.dedup_key ?? null,
           });
         }
       } catch (e) {
@@ -15617,7 +16325,7 @@ export const Actions = {
         // 同じ「既に未解決の確認依頼があります」で失敗させる
         // （レビュー指摘2の修正、subtask 1055）。
         const nowOpen = await db
-          .select({ id: schema.waitingRequests.id })
+          .select()
           .from(schema.waitingRequests)
           .where(
             and(
@@ -15627,15 +16335,37 @@ export const Actions = {
           )
           .limit(1);
         if (nowOpen[0]) {
+          // 並行作成の勝者が同じ冪等キーの依頼だった場合は、
+          // エラーにせず冪等マージで既存IDを返す（項目2：同じ
+          // イベントが複数回届いても重複作成しない）。
+          if (
+            args.dedup_key != null &&
+            nowOpen[0].dedupKey === args.dedup_key
+          ) {
+            return await mergeDedupedRequest(nowOpen[0]);
+          }
           throw new Error(
             "createWaitingRequest: この案件には既に未解決の確認依頼があります。状態は変更しませんでした",
+          );
+        }
+        // 勝者が別案件の同じ冪等キーだった場合も、生の UNIQUE
+        // エラーを漏らさずアプリ側の衝突エラーにする（sub
+        // 2202 のレビュー修正）。
+        if ((await findOpenByDedupKey())[0]) {
+          throw new Error(
+            "createWaitingRequest: 同じ冪等キーが別の案件の未解決の確認依頼で使われています。状態は変更しませんでした",
           );
         }
         throw e;
       }
       ctx.invalidateQueries();
       await refreshPrioritySnapshot(ctx);
-      return { ok: true, request_id: requestId, published: publish };
+      return {
+        ok: true,
+        request_id: requestId,
+        published: publish,
+        deduplicated: false,
+      };
     },
   }),
 
@@ -19709,6 +20439,400 @@ export const Actions = {
     },
   }),
 
+  // チャット経由の回答で対応待ちを解決する（item 139 subtask
+  // 2337、2026-12-05）。本人の希望（2026-11-19 本人確認事項）：
+  // 対応待ちの「済」「やり直し」は、ボードのボタンからでも
+  // チャットからでも、どちらの経路で回答しても対応待ちから
+  // 外れる形にしたい。しかし markWaitingDone／requestWaitingRedo
+  // は、依頼ID＋対象版＋クライアント発行の操作IDの提示を前提に
+  // 組まれており、チャットで本人が答えただけではメイン側から
+  // 依頼を閉じられなかった（item 297 で実測：本人がチャットで
+  // 回答しても依頼が対応待ちに残り続けた）。
+  // このアクションはチャット経路の入口で、次の形で既存の応答
+  // バッチへそのまま委譲する（解決処理そのものは複製しない）：
+  // - 対象の依頼はサーバー側で特定する。request_id の指定があ
+  //   ればその依頼だけを対象にし、別案件の依頼なら失敗する
+  //   （誤適用防止）。省略時は案件の open な依頼を使う。
+  // - 操作IDは、呼び出し側（メイン）が渡せばそれを使い（同じ
+  //   チャット回答の再送が同じIDで再生になる）、省略時はサー
+  //   バーが `chat-<uuid>` を発行する。発行した操作IDは応答記
+  //   録（waiting_operations）にそのまま残るため、チャット経
+  //   由の解決だと後から判別できる。
+  // - 解決は markWaitingDone／requestWaitingRedo のハンドラを
+  //   そのまま呼ぶ。依頼レコードの resolved 化（応答記録の挿
+  //   入時トリガー）、確認サブタスクの完了、案件のステータス
+  //   復帰、種別とコメントの記録、受け渡し台帳の作成とワー
+  //   カー通知まで、ボードタップ時と完全に同じ処理を通る。
+  //   提示スナップショット（presented_*）は渡さない（チャット
+  //   には「開いた画面」の概念が無く、照合は依頼ID＋対象版を
+  //   サーバー側の現在値でそろえることで足りる）。
+  // - 二重解決は冪等に捌く：対象の依頼が既に resolved なら
+  //   （ボードタップ・先行するチャット回答のいずれでも）、失敗
+  //   にせず already_resolved=true で記録済みの種別・操作ID・
+  //   完了サブタスクを返す。ただし記録済みの種別とチャット回
+  //   答の種別が食い違う場合は、冪等成功に丸めず競合エラーと
+  //   して失敗させる（あいすたんレビュー指摘1、2026-12-05）。
+  //   同じ operation_id のリプレイでも例外にしない：委譲先2
+  //   ハンドラの再生規則は、記録済み操作の種別が違う再送を
+  //   「operation_id は別の応答に使われています」の誤用エ
+  //   ラーにする設計であり（再レビュー低コメント1で実コード
+  //   確認）、種別不一致は操作IDの一致・不一致によらず常に競
+  //   合として失敗させる。委譲先の呼び出しが競合で失敗した場
+  //   合の変換も、
+  //   委譲先が「競合／既解決」を示すエラー（loadAnswerable-
+  //   WaitingRequest の「既に応答済みです」）を返し、かつ再読
+  //   みで依頼が resolved になっている場合だけに限る（指摘
+  //   2）。それ以外の例外（版不一致・未掲載・方式変更・生の制
+  //   約エラー等）は、依頼が resolved になっていても握りつぶ
+  //   さずそのまま投げる。
+  // - 呼び出し側が見た対象版（expected_target_version）を渡せ
+  //   る。渡された場合は対象依頼の現在の対象版と照合し、一
+  //   致しなければ失敗する（裏で版が差し替わった依頼を、見て
+  //   いない版のつもりで解決しない。指摘3）。照合は対象の特
+  //   定直後だけでなく、既解決・再生の結果を返す
+  //   alreadyResolvedResult の中でも行うため、operation_id
+  //   の先行確認や catch の変換から返る経路でも素通りしない
+  //   （再レビュー低コメント2）。
+  // - operation_id が指定された場合は、対象依頼の特定より前
+  //   に応答記録を先に確認する（指摘5）。その操作が既に解決
+  //   済みの依頼にひもづいていれば、その記録済みの結果を返
+  //   す（古い操作IDを、新しく発行された open な依頼へぶつけ
+  //   ない）。
+  // - 解決済みレコードの不整合（解決操作IDが無い、応答記録
+  //   が見つからない）は、空文字や既定種別へのフォールバッ
+  //   クで隠さず明示エラーにする（指摘4）。返却値の status
+  //   と完了サブタスクは、初回・既解決のどちらの経路でも応
+  //   答記録から同じ規則で組み立てる（「済み」は委譲先が初
+  //   回に確定した値を直接返すため、その記録と一致する）。
+  // - 「やり直し」は本人の回答文（comment）が必須（委譲先と
+  //   同じ規則）。「済み」の comment は任意で、本人のチャッ
+  //   ト回答の文面をそのまま渡せば応答記録のコメントに残る。
+  resolveWaitingFromChat: defineAction({
+    description:
+      "Resolves a waiting request from the user's chat answer (item 139 subtask 2337): the agent records that the user answered this request in chat with 「済み」 (kind=done) or 「やり直し」 (kind=redo, comment required — the user's own words). The target request is identified server-side (the item's open request, or the exact request_id when given — a request belonging to another item is rejected), an operation id is minted server-side (`chat-<uuid>`, or the caller-supplied one so a re-sent chat answer replays), and the resolution runs through the exact same handlers as the board buttons (markWaitingDone / requestWaitingRedo): the request record resolves via the operation-insert trigger, confirmation subtasks complete, the item's status is restored, the kind and comment are recorded, and the hand-off delivery row wakes the worker — nothing about the board-tap path changes. Idempotent: when the request is already resolved with the SAME recorded kind, the call succeeds with already_resolved=true and returns the recorded kind / operation id / completed subtasks instead of failing; a recorded kind that differs from the requested kind always fails as an explicit conflict — including when the call replays the very operation that resolved it (same operation_id), matching the delegated handlers' own replay rule, which errors on a kind-mismatched reuse of an operation id (「operation_id は別の応答に使われています」). When the caller passes expected_target_version it must match the target request's current target version or the call fails without changing anything — the check also runs on the already-resolved and recorded-replay return paths, not only when identifying the target. A delegated-handler failure is converted to the already-resolved result only when the delegated handler reported the request as already answered AND the request re-reads as resolved; every other failure (version swap, unpublished, mode change, raw constraint errors) is rethrown unchanged. Unpublished requests and other genuine mismatches still fail with the delegated handler's error.",
+    request: z.object({
+      item_id: z.number().int().positive(),
+      kind: z.enum(["done", "redo"]),
+      // 本人のチャット回答の文面。「やり直し」では必須（空・空白
+      // だけは不可）。「済み」では任意で、応答記録のコメントに
+      // そのまま残る。
+      comment: z.string().nullable().optional(),
+      // 対象の確認依頼ID。省略時は案件の open な依頼を使う。指
+      // 定した場合はその依頼だけが対象で、別案件の依頼IDは失敗
+      // する。
+      request_id: z.string().min(1).nullable().optional(),
+      // 呼び出し側が発行する操作ID。同じチャット回答の再送では
+      // 同じIDを渡すこと（応答記録の再生になる）。省略時はサー
+      // バーが `chat-<uuid>` を発行する。
+      operation_id: z.string().min(1).nullable().optional(),
+      // 呼び出し側が見た対象版（任意）。渡された場合は、対象依
+      // 頼の現在の対象版と一致しなければ失敗し、状態は変更し
+      // ない。既解決・再生の返却でも照合する。省略時は照合し
+      // ない。
+      expected_target_version: z.string().nullable().optional(),
+    }),
+    response: z.object({
+      ok: z.literal(true),
+      // 解決に使われた操作ID（already_resolved の場合は先に記
+      // 録された応答の操作ID）。
+      operation_id: z.string(),
+      request_id: z.string(),
+      // 同じ操作IDの再送を再生した場合は true。
+      already_recorded: z.boolean(),
+      // 呼び出し時点で依頼が既に解決済みだった場合は true。
+      already_resolved: z.boolean(),
+      // 実際に記録されている解決の種別。
+      resolved_kind: z.enum(["done", "redo"]),
+      // 「済み」で確定した案件ステータス（それ以外は null）。
+      status: statusEnum.nullable(),
+      completed_subtask_ids: z.array(z.number()),
+    }),
+    privileged: [privileged.writePrioritySnapshot],
+    async handler(
+      ctx,
+      args,
+    ): Promise<{
+      ok: true;
+      operation_id: string;
+      request_id: string;
+      already_recorded: boolean;
+      already_resolved: boolean;
+      resolved_kind: "done" | "redo";
+      status: z.infer<typeof statusEnum> | null;
+      completed_subtask_ids: number[];
+    }> {
+      const db = ctx.db<typeof schema>();
+      const comment = args.comment?.trim() ? args.comment.trim() : null;
+      if (args.kind === "redo" && !comment) {
+        throw new Error(
+          "resolveWaitingFromChat: 「やり直し」には本人の回答文（comment）が必要です",
+        );
+      }
+      const [item] = await db
+        .select({ id: schema.items.id })
+        .from(schema.items)
+        .where(eq(schema.items.id, args.item_id))
+        .limit(1);
+      if (!item) {
+        throw new Error(
+          `resolveWaitingFromChat: item ${args.item_id} not found`,
+        );
+      }
+      // 応答記録から返却値の status と完了サブタスクを組み立て
+      // る共通規則（指摘4）：status は確定時に記録された値
+      // （result_status_recorded=1 のときだけ。記録が無い応答
+      // ＝「やり直し」等では null）、完了サブタスクは記録され
+      // た completed_subtask_ids の解釈結果。初回・既解決のど
+      // ちらの経路でもこの規則でそろえる。
+      const recordedResultFields = (op: WaitingOperationRow) => ({
+        status:
+          op.resultStatusRecorded === 1
+            ? (op.resultStatus as z.infer<typeof statusEnum> | null)
+            : null,
+        completed_subtask_ids: parseCompletedSubtaskIds(
+          op.completedSubtaskIds,
+        ),
+      });
+      // 既に解決済みの依頼への呼び出しを、失敗ではなく記録済み
+      // の内容で返す形（ボードタップとの二重解決・チャット回答
+      // の再送の両方を冪等に捌く）。ただし記録済みの種別と
+      // チャット回答の種別が食い違う場合は競合エラーにする
+      // （指摘1）。レコードの不整合は隠さず明示エラーにする
+      // （指摘4）。
+      const alreadyResolvedResult = async (row: WaitingRequestRow) => {
+        // 対象版の照合は既解決の返却でも効かせる（再レビュー
+        // 低コメント2）：operation_id の先行確認や catch の変
+        // 換から呼ばれた場合も、対象特定直後の照合を通らない
+        // ため、ここでも同じ照合を行う。呼び出し側が見た版と
+        // 違う依頼の解決結果を、見た版への回答として誤認させ
+        // ない。不一致なら失敗し、状態は変更しない。
+        if (
+          args.expected_target_version !== undefined &&
+          (row.targetVersion ?? null) !==
+            (args.expected_target_version ?? null)
+        ) {
+          throw new Error(
+            "resolveWaitingFromChat: 対象版が確認依頼の現在の版と一致しません（見ていた版とは違う依頼のため失敗しました）。状態は変更しませんでした",
+          );
+        }
+        if (!row.resolvedOperationId) {
+          throw new Error(
+            "resolveWaitingFromChat: 解決済みの確認依頼に解決操作IDが記録されていません（データ不整合）。状態は変更しませんでした",
+          );
+        }
+        const op = await findWaitingOperation(ctx, row.resolvedOperationId);
+        if (!op) {
+          throw new Error(
+            "resolveWaitingFromChat: 解決済みの確認依頼の応答記録が見つかりません（データ不整合）。状態は変更しませんでした",
+          );
+        }
+        const recordedKind = row.resolvedKind ?? op.kind;
+        // 種別不一致は、同じ operation_id のリプレイでも例外に
+        // せず競合として失敗させる（再レビュー低コメント1）。
+        // 委譲先2ハンドラの再生規則が根拠：markWaitingDone／
+        // requestWaitingRedo はどちらもハンドラ冒頭で応答記録
+        // を確認し、記録済み操作の種別が自ハンドラの種別と違
+        // えば「operation_id は別の応答に使われています」の誤
+        // 用エラーにする（稼働版 actions.ts の replayIfRecorded）。
+        // 同じ操作ID・同じ種別の再送だけが再生として記録済み
+        // の結果を返す。
+        if (recordedKind !== args.kind) {
+          throw new Error(
+            `resolveWaitingFromChat: この確認依頼は既に「${recordedKind === "done" ? "済み" : "やり直し"}」で応答済みです。チャット回答の種別（${args.kind === "done" ? "済み" : "やり直し"}）とは一致しないため、成功として扱いません。状態は変更しませんでした`,
+          );
+        }
+        return {
+          ok: true as const,
+          operation_id: row.resolvedOperationId,
+          request_id: row.requestId,
+          already_recorded: true,
+          already_resolved: true,
+          resolved_kind: recordedKind,
+          ...recordedResultFields(op),
+        };
+      };
+      // operation_id が指定された場合は、対象依頼の特定より前
+      // に応答記録を確認する（指摘5）：その操作が既に解決済み
+      // の依頼にひもづいていれば、その結果を返す。案件に新し
+      // い open な依頼が発行されていても、古い操作IDをそちら
+      // へぶつけない。明示された request_id が記録と違う場合
+      // はここでは返さず、通常の経路（委譲先の再生照合で失敗）
+      // に委ねる。
+      if (args.operation_id != null) {
+        const recorded = await findWaitingOperation(ctx, args.operation_id);
+        if (
+          recorded &&
+          recorded.itemId === args.item_id &&
+          (args.request_id == null || args.request_id === recorded.requestId)
+        ) {
+          const [resolvedRow] = await db
+            .select()
+            .from(schema.waitingRequests)
+            .where(eq(schema.waitingRequests.requestId, recorded.requestId))
+            .limit(1);
+          if (
+            resolvedRow &&
+            resolvedRow.state === "resolved" &&
+            resolvedRow.resolvedOperationId === args.operation_id
+          ) {
+            return await alreadyResolvedResult(resolvedRow);
+          }
+        }
+      }
+      // 対象の依頼の特定：指定があればその依頼だけ（別案件のも
+      // のは誤適用として失敗）。省略時は open な依頼を優先し、
+      // 無ければ最新の依頼レコード（解決済みなら既解決として
+      // 返す材料）を見る。
+      let request: WaitingRequestRow | undefined;
+      if (args.request_id != null) {
+        const [row] = await db
+          .select()
+          .from(schema.waitingRequests)
+          .where(eq(schema.waitingRequests.requestId, args.request_id))
+          .limit(1);
+        if (!row || row.itemId !== args.item_id) {
+          throw new Error(
+            "resolveWaitingFromChat: 指定された確認依頼がこの案件のものではありません。状態は変更しませんでした",
+          );
+        }
+        request = row;
+      } else {
+        const [open] = await db
+          .select()
+          .from(schema.waitingRequests)
+          .where(
+            and(
+              eq(schema.waitingRequests.itemId, args.item_id),
+              eq(schema.waitingRequests.state, "open"),
+            ),
+          )
+          .orderBy(desc(schema.waitingRequests.id))
+          .limit(1);
+        if (open) {
+          request = open;
+        } else {
+          const [latest] = await db
+            .select()
+            .from(schema.waitingRequests)
+            .where(eq(schema.waitingRequests.itemId, args.item_id))
+            .orderBy(desc(schema.waitingRequests.id))
+            .limit(1);
+          request = latest;
+        }
+      }
+      if (!request) {
+        throw new Error(
+          "resolveWaitingFromChat: この案件には確認依頼がありません。状態は変更しませんでした",
+        );
+      }
+      // 対象版の照合（指摘3）：呼び出し側が見た版が渡された場
+      // 合は、対象依頼の現在の版と一致しなければ失敗する。既
+      // 解決の依頼でも照合する（見ていない版の依頼の解決結果
+      // を、見た版への回答として誤認させない）。operation_id
+      // の先行確認と catch の変換から alreadyResolvedResult
+      // 経由で返す経路はこの照合を通らないため、同関数内でも
+      // 同じ照合を行っている（再レビュー低コメント2）。
+      if (
+        args.expected_target_version !== undefined &&
+        (request.targetVersion ?? null) !==
+          (args.expected_target_version ?? null)
+      ) {
+        throw new Error(
+          "resolveWaitingFromChat: 対象版が確認依頼の現在の版と一致しません（見ていた版とは違う依頼のため失敗しました）。状態は変更しませんでした",
+        );
+      }
+      if (request.state === "resolved") {
+        return await alreadyResolvedResult(request);
+      }
+      if (request.state !== "open") {
+        throw new Error(
+          `resolveWaitingFromChat: この確認依頼は応答なしに終了しています（${request.state}）。状態は変更しませんでした`,
+        );
+      }
+      const operationId =
+        args.operation_id ?? `chat-${crypto.randomUUID()}`;
+      try {
+        if (args.kind === "done") {
+          const result = await Actions.markWaitingDone.handler(ctx, {
+            item_id: args.item_id,
+            request_id: request.requestId,
+            target_version: request.targetVersion ?? null,
+            operation_id: operationId,
+            comment,
+          });
+          return {
+            ok: true,
+            operation_id: operationId,
+            request_id: request.requestId,
+            already_recorded: result.already_recorded,
+            already_resolved: false,
+            resolved_kind: "done",
+            status: result.status,
+            completed_subtask_ids: result.completed_subtask_ids,
+          };
+        }
+        const result = await Actions.requestWaitingRedo.handler(ctx, {
+          item_id: args.item_id,
+          // 上の検証で「やり直し」の comment は非空が確定している。
+          comment: comment!,
+          request_id: request.requestId,
+          target_version: request.targetVersion ?? null,
+          operation_id: operationId,
+        });
+        // 返却値は応答記録から組み立てる（指摘4）：委譲先の返
+        // 却は { ok, already_recorded } だけで status 等を持た
+        // ないが、応答記録側では「やり直し」の操作は完了サブ
+        // タスクを持たず（completed_subtask_ids は NULL）、
+        // result_status も記録されないため、既解決経路の
+        // recordedResultFields と同じ規則で null・[] になる。
+        // ハードコードで固定せず記録から読むことで、将来の記
+        // 録仕様の変更にも初回と既解決で同じ値が返る。
+        const recordedOp = await findWaitingOperation(ctx, operationId);
+        if (!recordedOp) {
+          throw new Error(
+            "resolveWaitingFromChat: 確定した応答記録を読み取れませんでした",
+          );
+        }
+        return {
+          ok: true,
+          operation_id: operationId,
+          request_id: request.requestId,
+          already_recorded: result.already_recorded,
+          already_resolved: false,
+          resolved_kind: "redo",
+          ...recordedResultFields(recordedOp),
+        };
+      } catch (e) {
+        // 変換は「委譲先が競合／既解決を示すエラー」の場合だけ
+        // に限る（指摘2）。委譲先2ハンドラの実コードで確認した
+        // 限り、既解決の競合は loadAnswerableWaitingRequest の
+        // 「この確認依頼は既に応答済みです」が文面の正であり
+        // （依頼レコードの state 照合が版照合より前に走るため、
+        // 解決済みの依頼では必ずこの文面になる。バッチ競合時
+        // も、委譲先自身の catch が読み直してこの文面を投げ直
+        // す）。この文面で、かつ再読みで依頼が resolved のとき
+        // だけ既解決として返す。それ以外の例外（版不一致・未
+        // 掲載・方式変更・操作IDの誤用・生の制約エラー等）は、
+        // 依頼が resolved になっていても握りつぶさずそのまま
+        // 投げる。
+        if (
+          e instanceof Error &&
+          e.message.includes("この確認依頼は既に応答済みです")
+        ) {
+          const [current] = await db
+            .select()
+            .from(schema.waitingRequests)
+            .where(eq(schema.waitingRequests.requestId, request.requestId))
+            .limit(1);
+          if (current && current.state === "resolved") {
+            return await alreadyResolvedResult(current);
+          }
+        }
+        throw e;
+      }
+    },
+  }),
+
   // 「済み」「やり直し」応答の取り消し（item 139 subtask 1779、
   // 2026-11-29、本人指摘「一回済みかやり直し押したあと、押して
   // いない方を押し直せない」）：確定済みの応答を巻き戻し、確認
@@ -21079,7 +22203,7 @@ export const Actions = {
 
   seedInitialItems: defineAction({
     description:
-      "Imports the bundled sample items into an empty board. No-op when the board already has items, so it never overwrites later edits.",
+      "Imports the initial 2026-11-16 snapshot of the user's projects into the board. No-op when the board already has items, so it never overwrites later edits.",
     request: z.object({}),
     response: z.object({ seeded: z.number() }),
     privileged: [privileged.writePrioritySnapshot],
@@ -21166,7 +22290,7 @@ export const Actions = {
 
   syncBoardData: defineAction({
     description:
-      "One-time data sync for the initial board updates: fills in timeline (Gantt) start/end dates on items that don't have them yet, remaps statuses from the old 4-state set to the current set (対応待ち/結果待ち/完了/ステータスなし) per the user's assignment matched by title, converts any remaining 終了 rows to 完了 (the two were merged — except items that still have a started, unfinished subtask, which are never completed by this sync, mirroring updateItem's completion guard; the conversion UPDATE itself carries both write-time conditions — the row still carries the retired 終了 status AND no started, unfinished subtask exists (NOT EXISTS) — so a work start landing between the pre-check and the write stops the conversion), and backfills the involved-people field on items that don't have it yet. Idempotent: items already carrying a start date, a current status, or people are left untouched.",
+      "One-time data sync for the 2026-11-16 board updates: fills in timeline (Gantt) start/end dates on items that don't have them yet, remaps statuses from the old 4-state set to the current set (対応待ち/結果待ち/完了/ステータスなし) per the user's assignment matched by title, converts any remaining 終了 rows to 完了 (the two were merged — except items that still have a started, unfinished subtask, which are never completed by this sync, mirroring updateItem's completion guard; the conversion UPDATE itself carries both write-time conditions — the row still carries the retired 終了 status AND no started, unfinished subtask exists (NOT EXISTS) — so a work start landing between the pre-check and the write stops the conversion), and backfills the involved-people field on items that don't have it yet. Idempotent: items already carrying a start date, a current status, or people are left untouched.",
     request: z.object({}),
     response: z.object({
       timeline_updated: z.number(),
@@ -21196,9 +22320,17 @@ export const Actions = {
         from: string[];
         to: schema.ItemStatus | null;
       }> = [
-        { title: "サンプル記事の校正", from: ["進行中", "待ち"], to: "対応待ち" },
-        { title: "サンプル資料の整理", from: ["待ち"], to: "対応待ち" },
-        { title: "サンプルアプリの改修", from: ["進行中"], to: null },
+        { title: "DAL", from: ["進行中", "待ち"], to: "対応待ち" },
+        { title: "サインポスト", from: ["待ち"], to: "対応待ち" },
+        { title: "東京カンテイ", from: ["待ち"], to: "対応待ち" },
+        { title: "ブレインパッド", from: ["待ち"], to: "対応待ち" },
+        { title: "新規スカウト確認", from: ["待ち"], to: "対応待ち" },
+        { title: "第2弾", from: ["待ち"], to: "対応待ち" },
+        { title: "第3弾", from: ["待ち"], to: "対応待ち" },
+        { title: "宣伝回", from: ["待ち"], to: null },
+        { title: "第5弾（位置情報の回）", from: ["待ち"], to: null },
+        { title: "行きたいスポット通知", from: ["進行中"], to: null },
+        { title: "ぴーたん回・第2回「Codex編」", from: ["待ち"], to: null },
       ];
       for (const entry of STATUS_REMAP) {
         const row = rows.find((r) => r.title === entry.title);
@@ -21369,7 +22501,7 @@ export const Actions = {
 
   backfillSubtaskDates: defineAction({
     description:
-      "Fills timeline start/end datetimes onto existing subtasks matched by subtask title from SUBTASK_DATE_BACKFILL. Only touches subtasks whose start_at is still empty, so later edits are never overwritten; idempotent.",
+      "Fills timeline start/end datetimes onto existing subtasks whose own titles state them (TG-WEB受検 11/18 21:15–21:45, DAL面接 11/20 18:30–19:00, 電池実験 Day1/Day2, 佐倉実習 11/16–11/21, shotai-code再投稿 11/22, Places API取得 12月), matched by subtask title. Only touches subtasks whose start_at is still empty, so later edits are never overwritten; idempotent.",
     request: z.object({}),
     response: z.object({ updated: z.number() }),
     async handler(ctx) {
@@ -21404,115 +22536,115 @@ export const Actions = {
 
   syncTodaySchedule: defineAction({
     description:
-      "One-time sync for the sample board: corrects サンプルアプリの改修's hours to the session time 9:00–18:00 on both the item (2026-01-06T09:00 to 2026-01-09T18:00) and its 表示崩れを直す subtask, adds the サンプル定例 subtask (2026-01-06 20:30–21:30) under サンプルアプリの改修 if missing, and stamps the サンプル記事の執筆「本文の初稿を書く」subtask with its actual start 2026-01-05T11:45. Idempotent: rows already carrying the target values are left untouched, and the lesson subtask is only inserted when no such subtask exists under the item.",
+      "One-time sync for 2026-11-16 (today): corrects 佐倉MC実習's hours from all-day (0:00–23:59) to the actual session time 9:00–17:30 on both the item (2026-11-16T09:00 to 2026-11-21T17:30) and its 実習参加 subtask, adds the DMM英会話 subtask (2026-11-16 20:30–21:30, from the user's calendar) under 佐倉MC実習 if missing, and stamps the note第4弾「noteへ公開」subtask with its actual start 2026-11-16T11:45. Idempotent: rows already carrying the target values are left untouched, and the DMM subtask is only inserted when no DMM subtask exists under the item.",
     request: z.object({}),
     response: z.object({
-      sample_item_updated: z.number(),
-      sample_subtask_updated: z.number(),
-      lesson_added: z.number(),
-      publish_updated: z.number(),
+      sakura_item_updated: z.number(),
+      sakura_subtask_updated: z.number(),
+      dmm_added: z.number(),
+      note4_updated: z.number(),
     }),
     privileged: [privileged.writePrioritySnapshot],
     async handler(ctx) {
       const db = ctx.db<typeof schema>();
       const now = new Date();
-      let sampleItemUpdated = 0;
-      let sampleSubtaskUpdated = 0;
-      let lessonAdded = 0;
-      let publishUpdated = 0;
+      let sakuraItemUpdated = 0;
+      let sakuraSubtaskUpdated = 0;
+      let dmmAdded = 0;
+      let note4Updated = 0;
 
       const itemRows = await db.select().from(schema.items);
-      const sampleItem = itemRows.find((r) => r.title === "サンプルアプリの改修");
-      if (sampleItem) {
+      const sakura = itemRows.find((r) => r.title === "佐倉MC実習");
+      if (sakura) {
         if (
-          sampleItem.startAt !== "2026-01-06T09:00" ||
-          sampleItem.endAt !== "2026-01-09T18:00"
+          sakura.startAt !== "2026-11-16T09:00" ||
+          sakura.endAt !== "2026-11-21T17:30"
         ) {
           await db
             .update(schema.items)
             .set({
-              startAt: "2026-01-06T09:00",
-              endAt: "2026-01-09T18:00",
+              startAt: "2026-11-16T09:00",
+              endAt: "2026-11-21T17:30",
               updatedAt: now,
             })
-            .where(eq(schema.items.id, sampleItem.id));
-          sampleItemUpdated = 1;
+            .where(eq(schema.items.id, sakura.id));
+          sakuraItemUpdated = 1;
         }
         const subs = await db
           .select()
           .from(schema.subtasks)
-          .where(eq(schema.subtasks.itemId, sampleItem.id));
+          .where(eq(schema.subtasks.itemId, sakura.id));
         const training = subs.find(
-          (s) => s.title === "表示崩れを直す",
+          (s) => s.title === "佐倉駅8:30集合で実習に参加（11/16–11/21）",
         );
         if (
           training &&
-          (training.startAt !== "2026-01-06T09:00" ||
-            training.endAt !== "2026-01-09T18:00")
+          (training.startAt !== "2026-11-16T09:00" ||
+            training.endAt !== "2026-11-21T17:30")
         ) {
           await db
             .update(schema.subtasks)
             .set({
-              startAt: "2026-01-06T09:00",
-              endAt: "2026-01-09T18:00",
+              startAt: "2026-11-16T09:00",
+              endAt: "2026-11-21T17:30",
               updatedAt: now,
             })
             .where(eq(schema.subtasks.id, training.id));
-          sampleSubtaskUpdated = 1;
+          sakuraSubtaskUpdated = 1;
         }
-        const hasLesson = subs.some((s) => s.title.includes("サンプル定例"));
-        if (!hasLesson) {
+        const hasDmm = subs.some((s) => s.title.includes("DMM英会話"));
+        if (!hasDmm) {
           const maxOrder = subs.reduce(
             (m, s) => Math.max(m, s.sortOrder),
             0,
           );
           await db.insert(schema.subtasks).values({
-            itemId: sampleItem.id,
-            title: "サンプル定例（20:30〜21:30）",
+            itemId: sakura.id,
+            title: "DMM英会話（20:30〜21:30）",
             people: "みゅーちゃん",
             done: 0,
-            startAt: "2026-01-06T20:30",
-            endAt: "2026-01-06T21:30",
+            startAt: "2026-11-16T20:30",
+            endAt: "2026-11-16T21:30",
             sortOrder: maxOrder + 1,
             createdAt: now,
             updatedAt: now,
           });
-          lessonAdded = 1;
+          dmmAdded = 1;
         }
       }
 
-      const sampleArticle = itemRows.find(
-        (r) => r.title === "サンプル記事の執筆",
+      const note4 = itemRows.find(
+        (r) => r.title === "第4弾（ぴーたん自己紹介）",
       );
-      if (sampleArticle) {
+      if (note4) {
         const subs = await db
           .select()
           .from(schema.subtasks)
-          .where(eq(schema.subtasks.itemId, sampleArticle.id));
-        const publish = subs.find((s) => s.title === "本文の初稿を書く");
-        if (publish && publish.startAt !== "2026-01-05T11:45") {
+          .where(eq(schema.subtasks.itemId, note4.id));
+        const publish = subs.find((s) => s.title === "noteへ公開");
+        if (publish && publish.startAt !== "2026-11-16T11:45") {
           await db
             .update(schema.subtasks)
-            .set({ startAt: "2026-01-05T11:45", updatedAt: now })
+            .set({ startAt: "2026-11-16T11:45", updatedAt: now })
             .where(eq(schema.subtasks.id, publish.id));
-          publishUpdated = 1;
+          note4Updated = 1;
         }
       }
 
       if (
-        sampleItemUpdated > 0 ||
-        sampleSubtaskUpdated > 0 ||
-        lessonAdded > 0 ||
-        publishUpdated > 0
+        sakuraItemUpdated > 0 ||
+        sakuraSubtaskUpdated > 0 ||
+        dmmAdded > 0 ||
+        note4Updated > 0
       ) {
         ctx.invalidateQueries();
         await refreshPrioritySnapshot(ctx);
       }
       return {
-        sample_item_updated: sampleItemUpdated,
-        sample_subtask_updated: sampleSubtaskUpdated,
-        lesson_added: lessonAdded,
-        publish_updated: publishUpdated,
+        sakura_item_updated: sakuraItemUpdated,
+        sakura_subtask_updated: sakuraSubtaskUpdated,
+        dmm_added: dmmAdded,
+        note4_updated: note4Updated,
       };
     },
   }),
@@ -21828,6 +22960,155 @@ export const Actions = {
           0,
         ),
       };
+    },
+  }),
+
+  // ---- 第4ゲーム最終仕様（item 292、subtask 2148、2026-12-02）：
+  // 完了実績台帳と報告履歴の第1フェーズ。核の処理は
+  // completionLedger.ts に置き、ここは受け口と形の検証だけ。
+  registerCompletionReport: defineAction({
+    description:
+      "Registers a result report in the completion ledger (item 292, Game 4 final spec phase 1): the report covers an explicit set of completion record ids (completion_record_ids — never a range), every id is verified to exist, belong to one item, be an uncancelled completion row and not be closed already; kind=none requires a reason, kind=formal/template require a body. Resending the same report_key returns the existing report instead of duplicating it. After the registration commits, the item's derived report cache (items.report) is refreshed from the ledger through the single cache path; a cache failure is recorded separately and never fails the registration (cache_status reports updated/current/skipped/failed/replayed).",
+    request: z.object({
+      report_key: z.string().min(1),
+      completion_record_ids: z.array(z.number().int().positive()).min(1),
+      kind: z.enum(["formal", "template", "none"]),
+      body: z.string().nullable().optional(),
+      reason: z.string().nullable().optional(),
+      author: z.string().min(1),
+      milestone_key: z.string().nullable().optional(),
+    }),
+    response: z.object({
+      report_id: z.number(),
+      covered_count: z.number(),
+      cache_status: z.enum([
+        "updated",
+        "current",
+        "skipped",
+        "failed",
+        "replayed",
+      ]),
+      replayed: z.boolean(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>() as unknown as LibSQLDatabase<
+        typeof schema
+      >;
+      const res = await registerCompletionReport(db, {
+        reportKey: args.report_key,
+        completionRecordIds: args.completion_record_ids,
+        kind: args.kind,
+        body: args.body ?? null,
+        reason: args.reason ?? null,
+        author: args.author,
+        milestoneKey: args.milestone_key ?? null,
+        now: new Date(),
+      });
+      return {
+        report_id: res.reportId,
+        covered_count: res.coveredCount,
+        cache_status: res.cacheStatus,
+        replayed: res.replayed,
+      };
+    },
+  }),
+
+  cancelCompletion: defineAction({
+    description:
+      "Cancels one completion record in the ledger (item 292, Game 4 final spec, premise B): the original completion row is never deleted or rewritten — a cancellation row is appended with a mandatory reason, the record leaves the reconciliation denominator, and reports that covered it are flagged as invalidated in getCompletionLedger. Cancelling an already-cancelled record is an error.",
+    request: z.object({
+      completion_record_id: z.number().int().positive(),
+      reason: z.string().min(1),
+      actor: z.string().min(1),
+    }),
+    response: z.object({
+      cancellation_record_id: z.number(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>() as unknown as LibSQLDatabase<
+        typeof schema
+      >;
+      const res = await cancelCompletion(db, {
+        completionRecordId: args.completion_record_id,
+        reason: args.reason,
+        actor: args.actor,
+        now: new Date(),
+      });
+      return { cancellation_record_id: res.cancellationRecordId };
+    },
+  }),
+
+  reconcileCompletionLedger: defineAction({
+    description:
+      "Watchdog recovery for the completion ledger (item 292, Game 4 final spec, premise 6): every completed subtask with no completion record at all is backfilled with origin=補記 as a provisional record (report_status=unassigned). Subtasks whose existing record key no longer matches their current end_at are only counted as key_mismatch (never auto-judged as reported from a time match — premise 15). Returns the backfilled subtask ids and counts.",
+    request: z.object({}),
+    response: z.object({
+      backfilled: z.number(),
+      backfilled_subtask_ids: z.array(z.number()),
+      covered: z.number(),
+      key_mismatch_subtask_ids: z.array(z.number()),
+      total_done_subtasks: z.number(),
+    }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>() as unknown as LibSQLDatabase<
+        typeof schema
+      >;
+      const res = await reconcileCompletionLedger(db, { now: new Date() });
+      return {
+        backfilled: res.backfilled,
+        backfilled_subtask_ids: res.backfilledSubtaskIds,
+        covered: res.covered,
+        key_mismatch_subtask_ids: res.keyMismatchSubtaskIds,
+        total_done_subtasks: res.totalDoneSubtasks,
+      };
+    },
+  }),
+
+  getCompletionLedger: defineAction({
+    description:
+      "Reconciliation read for the completion ledger (item 292, Game 4 final spec phase 1): per item (or one item when item_id is given), counts of completion records by report status over the four-state model (unlinked / unassigned / reported / none_declared), the unreported count (unlinked + unassigned — the 「未要約の完了」 figure for the report sheet), cancelled records excluded from the denominator but counted separately, and the latest reports with an invalidated flag when a report covers a since-cancelled completion. A read failure throws instead of returning zeros (agreement D: 取得失敗を0件と扱わない).",
+    request: z.object({
+      item_id: z.number().int().positive().nullable().optional(),
+    }),
+    response: z.object({
+      items: z.array(
+        z.object({
+          item_id: z.number(),
+          total: z.number(),
+          unlinked: z.number(),
+          unassigned: z.number(),
+          reported: z.number(),
+          none_declared: z.number(),
+          unreported: z.number(),
+          cancelled: z.number(),
+        }),
+      ),
+      totals: z.object({
+        total: z.number(),
+        unlinked: z.number(),
+        unassigned: z.number(),
+        reported: z.number(),
+        none_declared: z.number(),
+        unreported: z.number(),
+        cancelled: z.number(),
+      }),
+      reports: z.array(
+        z.object({
+          report_id: z.number(),
+          item_id: z.number(),
+          kind: z.string(),
+          completion_ids: z.array(z.number()),
+          author: z.string(),
+          invalidated: z.boolean(),
+          created_at: z.date(),
+        }),
+      ),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>() as unknown as LibSQLDatabase<
+        typeof schema
+      >;
+      return getCompletionLedger(db, { itemId: args.item_id ?? null });
     },
   }),
 } satisfies ActionsModule;
