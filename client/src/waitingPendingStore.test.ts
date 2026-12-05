@@ -24,6 +24,7 @@ import {
   type PendingWaitingOp,
 } from "./waitingPendingStore";
 import {
+  preferAdvancedOp,
   readEvacuatedPendingWaitingOps,
   setWaitingEvacBackendForTest,
   type WaitingEvacBackend,
@@ -614,7 +615,7 @@ describe("waitingPendingStore 移行失敗時の退避（ステージ7再レビ�
     async put(op: PendingWaitingOp, existingOnly = false): Promise<void> {
       const current = this.map.get(op.operationId);
       if (existingOnly && !current) return;
-      if (current && current.state !== "pending" && op.state === "pending") return;
+      if (current && preferAdvancedOp(current, op) === current) return;
       this.map.set(op.operationId, { ...op });
     }
     async getAll(): Promise<PendingWaitingOp[]> {
@@ -804,6 +805,34 @@ describe("waitingPendingStore 移行失敗時の退避（ステージ7再レビ�
     } finally {
       removePendingWaitingOp(v2Op.operationId);
       removePendingWaitingOp(memoryOp.operationId);
+      await readEvacuatedPendingWaitingOps();
+      setWaitingEvacBackendForTest(null);
+    }
+  });
+
+  test("拒否済みの控えを退避先とv2のどちらに保存しても古いpendingに戻らない", async () => {
+    const storage = new QuotaV2Storage();
+    storage.allowV2Writes = true;
+    installStorage(storage);
+    const evac = new MemoryEvacBackend();
+    setWaitingEvacBackendForTest(evac);
+    const v2Op = { ...makeOp("op-rejected-v2"), comment: "v2のコメント" };
+    const evacOp = { ...makeOp("op-rejected-evac"), comment: "退避のコメント" };
+    try {
+      await evac.put(v2Op);
+      await evac.put({ ...evacOp, sendRejected: true });
+      await evac.put(evacOp); // 別タブから古い控えを再び退避した場合
+      savePendingWaitingOp(evacOp);
+      storage.setItem(V2_PREFIX + v2Op.operationId, JSON.stringify({ ...v2Op, sendRejected: true }));
+
+      expect(await rehydrateEvacuatedOps()).toBe(2);
+      for (const op of [v2Op, evacOp]) {
+        expect(readPendingWaitingOp(op.operationId)?.sendRejected).toBe(true);
+        expect(JSON.parse(storage.getItem(V2_PREFIX + op.operationId)!).sendRejected).toBe(true);
+      }
+    } finally {
+      removePendingWaitingOp(v2Op.operationId);
+      removePendingWaitingOp(evacOp.operationId);
       await readEvacuatedPendingWaitingOps();
       setWaitingEvacBackendForTest(null);
     }

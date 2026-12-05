@@ -23,6 +23,7 @@
 import { useSyncExternalStore} from "react";
 import {
   evacuatePendingWaitingOp,
+  preferAdvancedOp,
   readEvacuatedPendingWaitingOps,
   removeEvacuatedPendingWaitingOp,
   updateEvacuatedPendingWaitingOp,
@@ -102,6 +103,8 @@ state: "grace" | "pending" | "stale-request" | "closed-by-other" | "comment-unre
 // localStorage に保存できずメモリ上にだけ保持している預かり。
 // 実行時だけの区別で、localStorage へ書き出す JSON には含めない。
 memoryOnly?: boolean;
+// サーバーが応答を拒否し、自動再送を停止した控え。手動で再送できる。
+sendRejected?: true;
 };
 
 // 送信境界の引数組み立て（item 139 subtask 1334、Codex先生の
@@ -329,6 +332,7 @@ createdAt: typeof op.createdAt === "number"? op.createdAt: 0,
 // のまま滞留させない。
 graceUntil: typeof op.graceUntil === "number"? op.graceUntil: undefined,
 state: op.state,
+sendRejected: op.sendRejected === true ? true : undefined,
 };
 }
 } catch {
@@ -377,30 +381,6 @@ export function readAllPendingWaitingOps(): PendingWaitingOp[] {
 function readDestinationOp(op: PendingWaitingOp): PendingWaitingOp | null {
   const raw = localStorage.getItem(pendingKeyPrefix(op) + op.operationId);
   return raw == null ? null : parseStoredOp(raw);
-}
-
-// 状態の進み具合（段7-C-2 で grace を追加）：grace（送信猶予
-// 中）< pending（同期対象）< 停止系（stale-request /
-// closed-by-other / comment-unrecorded、自動同期から外れた
-// 確定状態）。同じ操作IDの控えが複数経路（v2・従来キー・メモ
-// リ保持）に残っているときは、進んだ側を正とする。
-function opStateRank(state: PendingWaitingOp["state"]): number {
-  if (state === "grace") return 0;
-  if (state === "pending") return 1;
-  return 2;
-}
-
-function preferAdvancedOp(
-  op: PendingWaitingOp,
-  other: PendingWaitingOp | null | undefined,
-): PendingWaitingOp {
-  // 同じ操作IDで自動再送を止めた状態から pending へ戻ることはない。
-  // grace から pending への昇格も「進んだ側」を返すことで拾い、
-  // 昇格済み（pending）の控えが猶予中（grace）の古いコピーへ
-  // 巻き戻ることもない。同順位では other（読み出し側の新しい
-  // 材料）を優先する従来の挙動を保つ。
-  if (!other) return op;
-  return opStateRank(other.state) >= opStateRank(op.state) ? other : op;
 }
 
 // 従来キーに残っているコメント付き「済」の控えを v2 へ移す
@@ -575,8 +555,7 @@ export function savePendingWaitingOp(op: PendingWaitingOp): boolean {
   if (
     op.kind === "done" &&
     op.comment != null &&
-    op.state !== "pending" &&
-    op.state !== "grace"
+    (op.sendRejected || (op.state !== "pending" && op.state !== "grace"))
   ) {
     // 退避中も停止状態を永続化する。既に削除された退避行は作り直さない。
     // grace（送信猶予中）は停止状態ではないため対象にしない

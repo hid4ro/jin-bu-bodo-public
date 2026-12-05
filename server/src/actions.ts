@@ -102,7 +102,7 @@ const waitingRoleEnum = z.enum(["confirmation", "parallel"]);
 // subtask 1046 以降は、再確認の自動掲載の照合でも「対象環境が
 // このボード自身（self）の場合の現行版」として使う（稼働中の
 // プロセスのこの定数こそが、本人が開く稼働版の版そのもの）。
-export const CLIENT_BUILD_ID = "20261205-progress-2328";
+export const CLIENT_BUILD_ID = "20261206-waiting-sync-2245";
 
 // alt_routes の保存形（2026-11-19）：他に使えた経路の配列を、重複を
 // 除いて JSON 配列文字列にする。null / undefined は未記録（null）。
@@ -19796,6 +19796,186 @@ export const Actions = {
       // あった）場合も、記録はこの呼び出しで作られた初回分で
       // あることに変わりはない（指摘3）。
       return { ok: true, already_recorded: false };
+    },
+  }),
+
+  // チャットでの応答も、ボードと同じバッチで記録・確定する。
+  resolveWaitingFromChat: defineAction({
+    description:
+      "Records the user's chat answer to a waiting request using the same resolution and delivery flow as the board. Supply request_id to pin the request and operation_id to replay the same answer. Without request_id, use the current open request, or the latest request if none is open. A replay must match the recorded kind and comment. An already resolved request accepts a new operation only when its kind matches and any supplied comment is already recorded. A supplied expected_target_version must match the request.",
+    request: z.object({
+      item_id: z.number().int().positive(),
+      kind: z.enum(["done", "redo"]),
+      comment: z.string().nullable().optional(),
+      request_id: z.string().min(1).nullable().optional(),
+      operation_id: z.string().min(1).nullable().optional(),
+      expected_target_version: z.string().nullable().optional(),
+    }),
+    response: z.object({
+      ok: z.literal(true),
+      operation_id: z.string(),
+      request_id: z.string(),
+      already_recorded: z.boolean(),
+      already_resolved: z.boolean(),
+      resolved_kind: z.enum(["done", "redo"]),
+      // status は応答記録に保存された確定値。やり直しの null は
+      // 未記録を表し、案件の現在のステータスを表さない。
+      status: statusEnum.nullable(),
+      completed_subtask_ids: z.array(z.number()),
+    }),
+    privileged: [privileged.writePrioritySnapshot],
+    async handler(ctx, args): Promise<{
+      ok: true;
+      operation_id: string;
+      request_id: string;
+      already_recorded: boolean;
+      already_resolved: boolean;
+      resolved_kind: "done" | "redo";
+      status: z.infer<typeof statusEnum> | null;
+      completed_subtask_ids: number[];
+    }> {
+      const db = ctx.db<typeof schema>();
+      const comment = args.comment?.trim() || null;
+      const assertRecordedReply = (operation: WaitingOperationRow) => {
+        const sameOperation = args.operation_id === operation.operationId;
+        if (operation.kind !== args.kind) {
+          if (sameOperation) {
+            throw new Error("resolveWaitingFromChat: operation_id は別の応答に使われています（異なる種別で応答済みです）");
+          }
+          throw new Error("resolveWaitingFromChat: この確認依頼は異なる種別で応答済みです");
+        }
+        if ((sameOperation || comment != null) && (operation.comment ?? null) !== comment) {
+          if (sameOperation && comment == null) {
+            throw new Error("resolveWaitingFromChat: operation_id の再送には記録済みのコメントを指定してください");
+          }
+          throw new Error(sameOperation
+            ? "resolveWaitingFromChat: operation_id は別のコメントで記録されています"
+            : "resolveWaitingFromChat: この確認依頼は応答済みで、今回のコメントは記録されませんでした");
+        }
+      };
+
+      // 依頼の状態にかかわらず、既存の操作IDの流用を先に検出する。
+      const recorded = args.operation_id
+        ? await findWaitingOperation(ctx, args.operation_id)
+        : undefined;
+      if (recorded) {
+        if (
+          recorded.itemId !== args.item_id ||
+          (args.request_id != null && args.request_id !== recorded.requestId)
+        ) {
+          throw new Error("resolveWaitingFromChat: operation_id は別の応答に使われています");
+        }
+        assertRecordedReply(recorded);
+      }
+      if (args.kind === "redo" && comment == null) {
+        throw new Error("resolveWaitingFromChat: 「やり直し」には本人の回答文（comment）が必要です");
+      }
+
+      const [item] = await db
+        .select({ id: schema.items.id })
+        .from(schema.items)
+        .where(eq(schema.items.id, args.item_id))
+        .limit(1);
+      if (!item) {
+        throw new Error(`resolveWaitingFromChat: item ${args.item_id} not found`);
+      }
+
+      // 記録済みの操作は、その後に新しい依頼が発行されても元の依頼に戻す。
+      const requestId = args.request_id ?? recorded?.requestId;
+      const loadRequest = async (id: string) => {
+        const [row] = await db
+          .select()
+          .from(schema.waitingRequests)
+          .where(eq(schema.waitingRequests.requestId, id))
+          .limit(1);
+        return row;
+      };
+      const request = requestId != null
+        ? await loadRequest(requestId)
+        : (await db
+            .select()
+            .from(schema.waitingRequests)
+            .where(eq(schema.waitingRequests.itemId, args.item_id))
+            .orderBy(desc(sql`${schema.waitingRequests.state} = 'open'`), desc(schema.waitingRequests.id))
+            .limit(1))[0];
+      if (!request || request.itemId !== args.item_id) {
+        throw new Error(requestId != null
+          ? "resolveWaitingFromChat: 指定された確認依頼がこの案件のものではありません"
+          : "resolveWaitingFromChat: この案件には確認依頼がありません");
+      }
+
+      const checkVersion = (row: WaitingRequestRow) => {
+        if (args.expected_target_version !== undefined &&
+            (row.targetVersion ?? null) !== (args.expected_target_version ?? null)) {
+          throw new Error("resolveWaitingFromChat: 対象版が確認依頼の現在の版と一致しません。状態は変更しませんでした");
+        }
+      };
+      const recordedFields = (operation: WaitingOperationRow) => ({
+        status: operation.resultStatusRecorded === 1
+          ? (operation.resultStatus as z.infer<typeof statusEnum> | null)
+          : null,
+        completed_subtask_ids: parseCompletedSubtaskIds(operation.completedSubtaskIds),
+      });
+      const alreadyResolved = async (row: WaitingRequestRow) => {
+        checkVersion(row);
+        const operation = row.resolvedOperationId
+          ? await findWaitingOperation(ctx, row.resolvedOperationId)
+          : undefined;
+        if (
+          !operation || operation.itemId !== args.item_id || operation.requestId !== row.requestId ||
+          (recorded && operation.operationId !== recorded.operationId)
+        ) {
+          throw new Error("resolveWaitingFromChat: 解決済みの確認依頼の応答記録が見つかりません");
+        }
+        assertRecordedReply(operation);
+        return {
+          ok: true as const,
+          operation_id: operation.operationId,
+          request_id: row.requestId,
+          already_recorded: true,
+          already_resolved: true,
+          resolved_kind: operation.kind,
+          ...recordedFields(operation),
+        };
+      };
+      if (request.state === "resolved") return await alreadyResolved(request);
+      checkVersion(request);
+      if (request.state !== "open") {
+        throw new Error(`resolveWaitingFromChat: この確認依頼は応答なしに終了しています（${request.state}）`);
+      }
+
+      const operationId = args.operation_id ?? `chat-${crypto.randomUUID()}`;
+      const responseArgs = {
+        item_id: args.item_id,
+        request_id: request.requestId,
+        target_version: request.targetVersion,
+        operation_id: operationId,
+      };
+      const result = {
+        ok: true as const,
+        operation_id: operationId,
+        request_id: request.requestId,
+        already_resolved: false,
+        resolved_kind: args.kind,
+      };
+      try {
+        if (args.kind === "done") {
+          const done = await Actions.markWaitingDone.handler(ctx, { ...responseArgs, comment });
+          return { ...done, ...result };
+        }
+        const redo = await Actions.requestWaitingRedo.handler(ctx, { ...responseArgs, comment: comment! });
+        const operation = await findWaitingOperation(ctx, operationId);
+        if (!operation) {
+          throw new Error("resolveWaitingFromChat: 確定した応答記録を読み取れませんでした");
+        }
+        return { ...result, already_recorded: redo.already_recorded, ...recordedFields(operation) };
+      } catch (error) {
+        if (error instanceof Error && error.message.includes("この確認依頼は既に応答済みです")) {
+          const current = await loadRequest(request.requestId);
+          if (current?.state === "resolved") return await alreadyResolved(current);
+        }
+        throw error;
+      }
     },
   }),
 

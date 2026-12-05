@@ -186,13 +186,17 @@ export function PendingWaitingBannerDisplay() {
                     className="text-sm font-bold"
                     style={{ color: "var(--waiting-text)" }}
                   >
-                    {op.memoryOnly
-                      ? exhaustedIds.has(op.operationId)
-                        ? "同期待ち（このページを開いている間に、間隔をあけて自動で再送します）"
-                        : "同期待ち（このページを開いている間に自動で送信・再送します）"
-                      : exhaustedIds.has(op.operationId)
-                        ? "端末に保存済み・同期待ち（間隔をあけて自動で再送します）"
-                        : "端末に保存済み・同期待ち（自動で送信・再送します）"}
+                    {op.sendRejected
+                      ? "応答を記録できなかったため、自動再送を停止しました。応答の控えは残っています。"
+                      : op.memoryOnly
+                        ? exhaustedIds.has(op.operationId)
+                          ? "サーバーでの記録を確認できていません（このページを開いている間に、間隔をあけて再送します）"
+                          : "同期待ち（このページを開いている間に自動で送信・再送します）"
+                        : exhaustedIds.has(op.operationId)
+                          ? "端末に保存済み・サーバーでの記録を確認できていません（間隔をあけて再送します）"
+                          : "端末に保存済み・同期待ち（自動で送信・再送します）"}
+                    {op.sendRejected && op.memoryOnly &&
+                      " 再読み込みやページを閉じると、控えが消える場合があります。"}
                   </span>
                   <button
                     type="button"
@@ -202,6 +206,16 @@ export function PendingWaitingBannerDisplay() {
                   >
                     今すぐ再送
                   </button>
+                  {op.sendRejected && (
+                    <button
+                      type="button"
+                      aria-label={`『${op.itemTitle}』の未送信の応答控えを破棄する`}
+                      onClick={() => removePendingWaitingOp(op.operationId)}
+                      className="rounded-full border border-[var(--border)] px-3 py-1.5 text-xs font-bold text-[var(--dim)]"
+                    >
+                      破棄
+                    </button>
+                  )}
                 </div>
               ) : op.state === "closed-by-other" ? (
                 <div className="mt-1 flex flex-wrap items-center gap-2">

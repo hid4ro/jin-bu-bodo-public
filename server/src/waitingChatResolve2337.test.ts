@@ -263,11 +263,18 @@ operation_id: "op-board-tap-1",
 });
 expect(board.already_recorded).toBe(false);
 
-// 後からのチャット解決（同じ種別）は既解決として返る。
+// 既存の応答に別のコメントを添えても記録されたことにはならない。
+await expect(Actions.resolveWaitingFromChat.handler(ctx, {
+item_id: id,
+request_id: requestId,
+operation_id: "chat-after-board",
+kind: "done",
+comment: "チャットでも見たよ",
+})).rejects.toThrow("今回のコメントは記録されませんでした");
+
 const chat = await Actions.resolveWaitingFromChat.handler(ctx, {
 item_id: id,
 kind: "done",
-comment: "チャットでも見たよ",
 });
 expect(chat.ok).toBe(true);
 expect(chat.already_resolved).toBe(true);
@@ -370,6 +377,52 @@ expect(replay.completed_subtask_ids).toEqual(first.completed_subtask_ids);
 expect(await operationRows(rawDb)).toHaveLength(1);
 });
 
+for (const kind of ["done", "redo"] as const) {
+  test(`${kind}: 同じ操作IDでの再送は記録済みコメントと照合する`, async () => {
+    const { ctx, rawDb } = await makeHarness();
+    const { id, requestId } = await makeLegacyItem(ctx);
+    const args = { item_id: id, request_id: requestId, kind, operation_id: "chat-comment-replay" };
+    await Actions.resolveWaitingFromChat.handler(ctx, { ...args, comment: " 最初の回答 " });
+    await expect(Actions.resolveWaitingFromChat.handler(ctx, args))
+      .rejects.toThrow("再送には記録済みのコメントを指定してください");
+    await expect(Actions.resolveWaitingFromChat.handler(ctx, {
+      ...args, comment: "別の回答",
+    })).rejects.toThrow("別のコメントで記録");
+    const replay = await Actions.resolveWaitingFromChat.handler(ctx, { ...args, comment: "最初の回答" });
+    expect(replay.already_recorded).toBe(true);
+    expect((await operationRows(rawDb)).map((op) => op.comment)).toEqual(["最初の回答"]);
+  });
+}
+
+test("終了済みの依頼でも、同じ操作IDの種別不一致を先に返す", async () => {
+  const { ctx, rawDb } = await makeHarness();
+  const { id, requestId } = await makeStandaloneItem(ctx);
+  const args = { item_id: id, request_id: requestId, operation_id: "chat-closed-replay" };
+  await Actions.resolveWaitingFromChat.handler(ctx, { ...args, kind: "done" });
+  await rawDb.update(schema.waitingRequests).set({ state: "closed" })
+    .where(eq(schema.waitingRequests.requestId, requestId));
+  await expect(Actions.resolveWaitingFromChat.handler(ctx, {
+    ...args, kind: "redo", comment: "別の種別",
+  })).rejects.toThrow("operation_id は別の応答に使われています");
+});
+
+test("空文字の対象版は版なしと区別し、やり直しの status は未記録を返す", async () => {
+  const { ctx, rawDb } = await makeHarness();
+  const { id, requestId } = await makeStandaloneItem(ctx);
+  await Actions.updateItem.handler(ctx, { id, status: "結果待ち" });
+  await rawDb.update(schema.waitingRequests).set({ targetVersion: "" })
+    .where(eq(schema.waitingRequests.requestId, requestId));
+  const args = { item_id: id, request_id: requestId, kind: "redo" as const, comment: "修正希望" };
+  await expect(Actions.resolveWaitingFromChat.handler(ctx, {
+    ...args, expected_target_version: null,
+  })).rejects.toThrow("対象版");
+  const result = await Actions.resolveWaitingFromChat.handler(ctx, {
+    ...args, expected_target_version: "",
+  });
+  expect(result.status).toBeNull();
+  expect((await itemRow(rawDb, id)).status).toBe("結果待ち");
+});
+
 test("expected_target_version：一致すれば解決し、不一致なら失敗して状態が変わらない", async () => {
 const { ctx, rawDb} = await makeHarness();
 const { id, requestId} = await makeStandaloneItem(ctx);
@@ -431,6 +484,7 @@ await expect(
 Actions.resolveWaitingFromChat.handler(ctx, {
 item_id: id,
 kind: "done",
+comment: "場所は八王子",
 operation_id: "chat-ver-replay-1",
 expected_target_version: "20261207-other",
 }),
@@ -450,6 +504,7 @@ expected_target_version: "20261207-other",
 const replay = await Actions.resolveWaitingFromChat.handler(ctx, {
 item_id: id,
 kind: "done",
+comment: "場所は八王子",
 operation_id: "chat-ver-replay-1",
 expected_target_version: "20261206-meteo",
 });
@@ -492,6 +547,7 @@ publish: true,
 const replay = await Actions.resolveWaitingFromChat.handler(ctx, {
 item_id: id,
 kind: "done",
+comment: "場所は八王子",
 operation_id: "chat-answer-first-1",
 });
 expect(replay.ok).toBe(true);
