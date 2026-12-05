@@ -164,6 +164,8 @@ describe("要約帯まわりの間隔（段7-B-1・subtask 1819 の④）", () =
     // （全案件の一覧を開く）と重なるため、チップ固有の形
     // （結果待ち＋件数の読み上げ名）で不在を固定する。
     expect(homeSource).not.toContain("結果待ち ${");
-    expect(homeSource).toContain("vis-rise mb-4 flex items-stretch gap-3 px-1");
+    // 【subtask 2322、案A】帯コンテナの px-1 を無くしたため、
+    // クラスは gap-3 まで（下余白 mb-4 は要約帯側が担うまま）。
+    expect(homeSource).toContain("vis-rise mb-4 flex items-stretch gap-3");
   });
 });

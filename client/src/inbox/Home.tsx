@@ -44,7 +44,7 @@ import {
    --hero-band-num（subtask 2312 で 81px。7B-1 当初は 68px）
    と同値、vw はモックの設計幅（360px）
    で上限近辺に届く 19 にした。3セル化（subtask 1789）後の
-   セル幅は 320px でも約82px あるため、320px で 60.8px の
+   セル幅は 320px でも約85px あるため、320px で 60.8px の
    2桁（占有幅 約75px）でも収まる。3桁以上の段は、狭幅で
    セル幅に収めるための縮小段として据え置く。
    【subtask 2160、2026-11-29 本人決定の訂正】「桁数連動で
@@ -75,15 +75,21 @@ import {
    優先して 81px へ抑えた。2番目・3番目の段は 65／49px の
    まま。帯の高さを決めるのは最大の数字のため、最大段だけが
    天井になる）。ただし vw は横幅の
-   フィットが上限になる：320px 幅でも2桁がセル幅（約82px）に
+   フィットが上限になる：320px 幅でも2桁がセル幅（約85px）に
    収まるよう 20.5vw に抑える（390px 幅では約80px になり、
    3桁×3でも1行に収まる範囲。3桁以上のフィット段は 320px の
    保守見積もり（約55px）で既に上限のため据え置く）。帯の
    高さは上げない。バーの代替は SummaryCell 側（タップ時の
-   色フィードバック／マス間の薄い縦線／0マスの淡色化）と、
-   確認依頼が1件以上のときだけの暖色の面（従来どおり）。 */
+   色フィードバック／0マスの淡色化）と、
+   確認依頼が1件以上のときだけの暖色の面（従来どおり）。
+   【subtask 2322、2026-12-05 あいすたんレビュー P1】帯コン
+   テナの px-1 とセルの左右負マージン -4px を無くし、gap-3
+   を正味の 12px にした（負マージンと合わさってセル間の実効
+   隙間が 12 − 4 − 4 ＝ 4px に潰れていた）。320px 幅のセル幅
+   は (320 − 40 − 24) / 3 ≒ 85px、390px 幅は (350 − 24) / 3
+   ≒ 109px、内容幅は padding 10px×2 を引いた値。 */
 export const BAND_DIGIT_EM = 0.616;
-/* 0件セルの淡色化の強さ（subtask 2309、バーの代替③）。旧バー
+/* 0件セルの淡色化の強さ（subtask 2309、バーの代替②）。旧バー
    の0件時 opacity（0.55）と数字の淡色（--zero）に合わせた値で、
    マス全体へ掛けるため少し弱める。 */
 export const BAND_ZERO_CELL_OPACITY = 0.65;
@@ -336,19 +342,25 @@ function SummaryCell({
   // 【subtask 2309】バーの代替と淡色化の土台：タップ時の色
   // フィードバック（.vis-band-cell、theme.css）はセルの意味色を
   // --band-accent で受け取る。0件セルはマスごと少し薄くする
-  // （代替③。旧バーの 0件時 opacity 0.55 と数字の --zero に
+  // （代替②。旧バーの 0件時 opacity 0.55 と数字の --zero に
   // 合わせ、やりすぎない 0.65）。
   // 【subtask 2312、あいすたんレビュー P2-1】タップ時の色
   // フィードバックの余白は全セル共通にする：padding
-  // "8px 10px"＋負マージン "-8px -4px" で、帯の高さは変えず
+  // "8px 10px"＋負マージン "-8px 0" で、帯の高さは変えず
   // に見た目のタップ領域を揃える（従来は暖色の面を持つセル
   // だけに付いていて、他のセルは 0px で窮屈だった）。
+  // 【subtask 2322、あいすたんレビュー P1】横の負マージン
+  // -4px はやめた：gap-3（12px）と合わさってセル間の実効
+  // 隙間が 12 − 4 − 4 ＝ 4px に潰れていたため。margin を
+  // "-8px 0" にし、帯コンテナの px-1 も無くして gap-3 を
+  // 正味の 12px にする（縦方向の -8px は帯の高さを変えず
+  // にタップ領域を揃えるため残す）。
   // 【subtask 2312、P2-2】0件の淡色化は small 分岐より前に
   // 決める：全件0の小型表示でも 0.65 と data-band-zero が付く。
   const cellStyle: Record<string, string | number> = {
     "--band-accent": zero ? "var(--zero)" : color,
     padding: "8px 10px",
-    margin: "-8px -4px",
+    margin: "-8px 0",
   };
   if (zero) cellStyle.opacity = BAND_ZERO_CELL_OPACITY;
   if (small) {
@@ -390,7 +402,7 @@ function SummaryCell({
   }
   if (surface) {
     // 確認依頼が1件以上のときだけ暖色の面を持つ（subtask 2309
-    // でも維持する決まり④。呼び出し側が surface を決め、他の
+    // でも維持する決まり③。呼び出し側が surface を決め、他の
     // セルには渡らない）。余白は全セル共通の土台（上記）を使う。
     cellStyle.background =
       "color-mix(in srgb, var(--waiting) 12%, var(--surface))";
@@ -430,9 +442,10 @@ function SummaryCell({
       </span>
       {/* 【subtask 2309】数字下の色バーは全廃した。バーの代替は
           タップ時の色フィードバック（.vis-band-cell:active）・
-          マス間の薄い縦線（帯側でセル間に挟む独立した線要素。
-          subtask 2312：角丸ボタンへの左罫は線が曲がるため廃止）・
-          0マスの淡色化。 */}
+          0マスの淡色化。マス間の薄い縦線は subtask 2319
+          （2026-12-05 本人「間の線いらーん」）で全廃し、
+          くろにゃんのモック（セルに面・枠・線なし、余白で
+          分ける形）に寄せた。 */}
       {children}
     </button>
   );
@@ -942,7 +955,9 @@ export function InboxHome({
           【subtask 2309、2026-12-05】数字下の色バーは全廃し、
           数字を拡大した（subtask 2312 で最大 81px・約1.19倍へ
           抑制。帯の高さは上げない）。代替はタップ時の色
-          フィードバック・マス間の薄い縦線・0マスの淡色化。
+          フィードバック・0マスの淡色化。マス間の薄い縦線は
+          subtask 2319 で全廃した（くろにゃんのモックに寄せ、
+          余白で分ける）。
           作業中セルの緑ドットの点滅は
           作業中が実在するときだけ（subtask 2069）。
           確認依頼は暖色の面を持ち、帯の直下の
@@ -974,27 +989,17 @@ export function InboxHome({
         ref={bandRef}
         role="navigation"
         aria-label="概要"
-        className="vis-rise mb-4 flex items-stretch gap-3 px-1"
+        className="vis-rise mb-4 flex items-stretch gap-3"
       >
-        {bandOrder.flatMap((key, index) =>
-          index === 0
-            ? [renderBandCell(key)]
-            : [
-                // 【subtask 2312、あいすたんレビュー P1-1】マス間の
-                // 薄い縦線はセルに borderLeft を付けず、セル間に
-                // 独立した線要素として挟む。角丸（rounded-2xl）の
-                // ボタンへの左罫は線が曲がり・幅が不均等になり・
-                // 0件で薄くなるため。線は flex の子要素として
-                // gap の中に置き、セルの内幅を食わない。
-                <span
-                  key={`band-divider-${key}`}
-                  aria-hidden="true"
-                  data-band-divider="true"
-                  className="my-1 w-px shrink-0 self-stretch bg-[var(--border)]"
-                />,
-                renderBandCell(key),
-              ],
-        )}
+        {/* 【subtask 2319、2026-12-05 本人「間の線いらーん」】
+            マス間の薄い縦線は全廃した。くろにゃんのモック
+            （セルに面・枠・線なし、余白で分ける形）に寄せ、
+            セル間は flex の gap（12px）だけで分ける。
+            【subtask 2322】帯コンテナの px-1 とセルの左右負
+            マージン -4px を無くし、gap-3 を正味の 12px に
+            した（あいすたんレビュー P1：実効隙間が 4px に
+            潰れていた）。 */}
+        {bandOrder.map((key) => renderBandCell(key))}
       </div>
       {/* 「結果待ち ◯件」チップの行は subtask 1840 で削除した。
           チップ行が担っていた下余白（mb-4）は要約帯側へ移した。 */}

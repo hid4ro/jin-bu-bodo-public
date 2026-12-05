@@ -6,8 +6,9 @@
 //   88px（約1.3倍）から抑制。390px 幅で3桁×3が1行に収まる
 //   範囲が上限）
 // - 帯の高さは上げない／同数同サイズ・逆転なしは維持
-// - 代替：①タップ時の色フィードバック ②マス間の薄い縦線
-//   ③0のマスを少し薄くする ④確認依頼>=1のときだけそのマスに地
+// - 代替：①タップ時の色フィードバック ②0のマスを少し薄くする
+//   ③確認依頼>=1のときだけそのマスに地（マス間の薄い縦線は
+//   subtask 2319 で全廃し、くろにゃんのモックに寄せた）
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -26,17 +27,16 @@ const themeSource = readFileSync(
 );
 const homeSource = readFileSync(join(import.meta.dir, "Home.tsx"), "utf8");
 
-// 390px 幅のセル幅（subtask 2312 で導出を直した。あいすたん
-// レビュー P2-3：旧 106px は縦線・面の余白を引いていなかった）。
-// 画面390 − ページ余白20px×2 − 帯の px-1 4px×2 ＝ 342px の中に、
-// セル3つ＋縦線2本（1px）＋ gap 12px×4 が並ぶ。セルは負マージン
-// -4px×2 で外枠が 8px 広がるため、ボーダーボックス幅は
-// (342 − 12×4 − 1×2 ＋ 8×3) / 3 ≒ 105px。数字が入る内容幅は
-// さらに padding 10px×2 を引いた約85px。
-const CELL_WIDTH_AT_390 = 105;
-const CELL_INNER_WIDTH_AT_390 = 85;
-// 320px 幅のセル幅（同じ導出）：(320 − 40 − 8 − 48 − 2 ＋ 24) / 3 ＝ 82。
-const CELL_WIDTH_AT_320 = 82;
+// 390px 幅のセル幅（subtask 2322、案A：帯コンテナの px-1 と
+// セルの左右負マージン -4px を無くし、gap-3 を正味の隙間にした）。
+// 画面390 − ページ余白20px×2 ＝ 350px の中に、セル3つ＋
+// gap 12px×2 が並ぶ。負マージン無しのため、ボーダーボックス幅は
+// (350 − 12×2) / 3 ≒ 108.7px。数字が入る内容幅はさらに
+// padding 10px×2 を引いた約88.7px。
+const CELL_WIDTH_AT_390 = (350 - 12 * 2) / 3;
+const CELL_INNER_WIDTH_AT_390 = CELL_WIDTH_AT_390 - 20;
+// 320px 幅のセル幅（同じ導出）：(320 − 40 − 24) / 3 ≒ 85.3。
+const CELL_WIDTH_AT_320 = (320 - 40 - 12 * 2) / 3;
 
 function renderBand(counts: {
   waitingCount: number;
@@ -112,8 +112,14 @@ describe("要約帯のバー全廃（subtask 2309）", () => {
     // 2桁の最大段も390pxのセル幅に収まる。数字は padding 域
     // （10px）まで使ってよく、クリッピングは無いため比べるのは
     // ボーダーボックス幅。さらに数字の右端（padding-left 10px
-    // ＋数字幅）が縦線（ボーダーボックス右端＋gap 12px）に
+    // ＋数字幅）が隣のセル（ボーダーボックス右端＋gap 12px）に
     // 届かないことも確認する。
+    // 【subtask 2322】実効隙間は正味 12px（負マージン無し）に
+    // なったため、「ボーダーボックス右端＋gap 12px」は実幾何
+    // と一致する。検算：2桁幅は 79.95px×0.616×2 ≒ 98.5px で、
+    // セル幅 108.7px・隣セル到達 108.7＋12＝120.7px のどちら
+    // にも収まる。320px でも 65.6px×0.616×2 ≒ 80.8px が
+    // セル幅 85.3px に収まる。
     const twoDigitWidth = bandNumberWidthPxAt(13, [13, 3, 0], 390);
     expect(twoDigitWidth).toBeLessThanOrEqual(CELL_WIDTH_AT_390);
     expect(twoDigitWidth + 10).toBeLessThanOrEqual(CELL_WIDTH_AT_390 + 12);
@@ -187,33 +193,70 @@ describe("バーの代替要素（subtask 2309）", () => {
     expect(countOccurrences(html, "vis-band-cell")).toBe(3);
     // 【subtask 2312、P2-1】タップ時の色フィードバックの余白は
     // 全セル共通：暖色の面を持つセルだけではなく3セルとも
-    // padding "8px 10px"＋負マージン "-8px -4px" が付く。
+    // padding "8px 10px"＋margin "-8px 0" が付く。
+    // 【subtask 2322、案A】左右の負マージン -4px はやめ、セル間
+    // は gap-3（12px）の正味の隙間になる。
     expect(countOccurrences(html, "padding:8px 10px")).toBe(3);
-    expect(countOccurrences(html, "margin:-8px -4px")).toBe(3);
+    expect(countOccurrences(html, "margin:-8px 0")).toBe(3);
+    expect(html).not.toContain("margin:-8px -4px");
   });
 
-  test("②マス間に薄い縦線が入る（先頭セルには付かない）", () => {
+  test("マス間の縦線が無い（余白で分ける）", () => {
     const html = renderBand({
       waitingCount: 5,
       workingCount: 3,
       unreadReportCount: 13,
     });
-    // 【subtask 2312、P1-1】線はセルとは独立した要素で2本。
-    expect(countOccurrences(html, 'data-band-divider="true"')).toBe(2);
-    expect(html).toContain("bg-[var(--border)]");
-    // 角丸ボタンへの左罫は付けない。
+    // 【subtask 2319、2026-12-05 本人「間の線いらーん」】縦線は
+    // 全廃し、くろにゃんのモック（セルに面・枠・線なし、余白で
+    // 分ける形）に寄せた。線要素は描画されない。
+    expect(countOccurrences(html, 'data-band-divider="true"')).toBe(0);
+    expect(homeSource).not.toContain("data-band-divider");
+    // 角丸ボタンへの左罫も付けない。
     expect(html).not.toContain("border-left:1px solid var(--border)");
-    // 線は最初のセルの後・最後のセルの前にだけある。
-    const firstCell = html.indexOf('data-band-cell="true"');
-    const firstDivider = html.indexOf('data-band-divider="true"');
-    const lastDivider = html.lastIndexOf('data-band-divider="true"');
-    const lastCell = html.lastIndexOf('data-band-cell="true"');
-    expect(firstCell).toBeLessThan(firstDivider);
-    expect(firstDivider).toBeLessThan(lastDivider);
-    expect(lastDivider).toBeLessThan(lastCell);
+    // セルは3つとも残り、間は flex の gap だけで分ける。
+    expect(countOccurrences(html, 'data-band-cell="true"')).toBe(3);
+    expect(html).toContain("gap-3");
+    // 【subtask 2322、P2-3】否定アサーションだけだと別手段での
+    // 縦線復活を検知できないため、帯のコンテナ部分を取り出して
+    // 検証する。セルは button 要素だけで div を含まないため、
+    // コンテナの閉じタグは開始タグの直後の最初の </div> である。
+    const bandLabelAt = html.indexOf('aria-label="概要"');
+    expect(bandLabelAt).toBeGreaterThanOrEqual(0);
+    const bandTagStart = html.lastIndexOf("<div", bandLabelAt);
+    const bandTagEnd = html.indexOf(">", bandLabelAt);
+    const bandTag = html.slice(bandTagStart, bandTagEnd + 1);
+    // コンテナの class に gap-3 があり、仕切りクラスが無い。
+    expect(bandTag).toContain("gap-3");
+    for (const cls of [
+      "divide-x",
+      "border-l",
+      "border-r",
+      "w-px",
+      "bg-[var(--border)]",
+    ]) {
+      expect(bandTag).not.toContain(cls);
+    }
+    // 直下の子要素は data-band-cell の3つのボタンだけ。
+    const bandCloseAt = html.indexOf("</div>", bandTagEnd);
+    const bandInner = html.slice(bandTagEnd + 1, bandCloseAt);
+    expect(countOccurrences(bandInner, "<button")).toBe(3);
+    expect(countOccurrences(bandInner, 'data-band-cell="true"')).toBe(3);
+    for (const needle of [
+      "data-band-divider",
+      "divide-x",
+      "border-l",
+      "border-r",
+      "w-px",
+      "bg-[var(--border)]",
+      "border-left",
+      "border-right",
+    ]) {
+      expect(bandInner).not.toContain(needle);
+    }
   });
 
-  test("③0のマスだけが少し薄くなる", () => {
+  test("②0のマスだけが少し薄くなる", () => {
     const html = renderBand({
       waitingCount: 0,
       workingCount: 3,
@@ -244,7 +287,7 @@ describe("バーの代替要素（subtask 2309）", () => {
     ).toBe(3);
   });
 
-  test("④確認依頼が1件以上のときだけ、そのマスに地が敷かれる", () => {
+  test("③確認依頼が1件以上のときだけ、そのマスに地が敷かれる", () => {
     const surfaceBg =
       "background:color-mix(in srgb, var(--waiting) 12%, var(--surface))";
     const withWaiting = renderBand({
