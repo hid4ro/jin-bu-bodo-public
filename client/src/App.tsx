@@ -60,6 +60,7 @@ import {
   readPendingWaitingOp,
   removePendingWaitingOp,
   savePendingWaitingOp,
+  useMigrationIncompleteOps,
   usePendingWaitingOps,
   type PendingWaitingOp,
 } from "./waitingPendingStore";
@@ -108,6 +109,10 @@ import {
   hiddenLockBoundaryAfterIds,
   queueDisplayItems,
 } from "./queueDisplayOrder";
+import {
+  beginOptimisticMoveRank,
+  rollbackOptimisticMoveRank,
+} from "./moveRankOptimistic";
 import {
   buildReservePoolRows,
   visibleReservePoolRows,
@@ -251,7 +256,7 @@ import {
 // クライアント側のこの定数とサーバー側の CLIENT_BUILD_ID を必ず同じ
 // 値に更新すること。片方だけ変えると、開いている旧版が「新しい版が
 // 公開されています」と誤検知／未検知になる。
-const CLIENT_BUILD_ID = "20261205-progress-2328";
+const CLIENT_BUILD_ID = "20261205-chatwait-2337";
 
 export type Item = ApiResponse<typeof api, "listItems">["items"][number];
 // 保存されるステータスは 対応待ち／結果待ち／完了 の3つだけ。
@@ -396,7 +401,23 @@ function CollapsedItemLinks({ item, now }: { item: SummaryItem; now: Date }) {
               </span>
             )}
             <span className="shrink-0 text-xs">ダウンロード</span>
-            <span aria-hidden="true" className="shrink-0 text-xs">⭳</span>
+            {/* 【item 139 subtask 2139】⭳（U+2B73）は Pixel の
+                フォントに無く豆腐になるため、端末フォントに依存
+                しない線画SVG（下向き矢印＋受け皿）に置き換えた。 */}
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 24 24"
+              className="h-3.5 w-3.5 shrink-0"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="7 10 12 15 17 10" />
+              <line x1="12" y1="15" x2="12" y2="3" />
+            </svg>
           </a>
         ) : c.kind === "expired" ? (
           <span
@@ -1284,11 +1305,29 @@ export type WorkingAssignment = {
   // 済み活動がこの案件に紐づく場合だけその文面、それ以外は案件名）。
   activity: string;
   // この割り当てで実際に手を動かしている作業中サブタスクの経路
-  // （route）の集まり（2026-11-20、subtask 670）：名前のそばに出す
-  // 種別ラベル（サブエージェント／ブラウザ担当）の判定材料。経路が
-  // 記録されていれば経路を正とし、無い場合は担当名の対応表で
-  // 判定する（personKindLabel）。
+  // （route）の集まり（2026-11-20、subtask 670）。当初は種別ラベル
+  // の判定材料だったが、第2ゲーム最終仕様（2026-12-02、項目8）で
+  // 「バッジは役割だけから作り、経路（channel）は別表示にする」
+  // と決まったため、ラベル判定には使わない（subtask 2122）。
+  // 経路の表示は下の channels が担う。routes 自体は他の表示・
+  // 判定の材料として従来どおり集める。
   routes: (string | null)[];
+  // 経路（channel）：この割り当ての作業がどの経路で動いているか
+  // （開始記録の route とプレゼンスの channel から集める）。
+  // 役割バッジには使わず、タイルでは「ブラウザ経由」のような
+  // 小さな別表示にだけ使う（subtask 2122）。
+  channels: WorkChannel[];
+  // プレゼンスの鮮度（第2ゲーム最終仕様の項目4）：この割り当て
+  // にプレゼンスの裏付けがあり、最終ハートビートが TTL（15分）
+  // を超えている場合は true（稼働未確認）。presenceHeartbeatAt
+  // は最終確認時刻（ISO文字列）。プレゼンスの裏付けが無い割り
+  // 当てでは false / null。
+  presenceStale: boolean;
+  presenceHeartbeatAt: string | null;
+  // 所在確認中（項目6）：開始記録はあるがプレゼンスがまだ点いて
+  // おらず、開始から照合1サイクル（約5分）以内の割り当て。
+  // mergeAutoWorkingAssignments が立てる。
+  locating: boolean;
   secondaryNames: Set<string>;
   // ライブ面の進捗・鮮度表示の材料（見た目ラウンド第2段・段7-A-3、
   // 仕様 §10.5）：この割り当てに含まれる作業中サブタスク
@@ -1301,79 +1340,313 @@ export type WorkingAssignment = {
   // ライブタイルではこの進捗ブロックをタイル下端に固定する
   // （タブ集約・subtask 1978 の下詰め）。
   liveSubs: LiveSub[];
+  // 活動文の更新漏れ（subtask 2114、第2ゲーム最終仕様の項目5）：
+  // 保存済み活動文が今の live 作業より古く、タイル文に使わなかっ
+  // た場合 true。タイルの状態行に「活動文が古い」と出し、開始時
+  // の更新漏れをボード上で検知できるようにする。表示文そのもの
+  // （activity）は live から組み立て直し済み。
+  activityStale: boolean;
 };
+
+// 作業の経路（channel、第2ゲーム最終仕様の項目8）：「どの経路で
+// 手を動かしているか」であって役割ではない。役割バッジ
+// （personKindLabels）は担当者の役割からだけ作り、channel は
+// タイルの小さな別表示にだけ使う（subtask 2122）。external は
+// 自前のコンピューターで動く外部AI（ぴーたんdot 等、item 139
+// subtask 2293）。
+export type WorkChannel = "browser" | "subagent" | "direct" | "external";
+
+// 開始記録の route（日本語表記）を channel へ寄せる。ぴーたん
+// 経路など、channel の語彙に無いものは null（別表示なし）。
+export function channelFromRoute(route: string | null): WorkChannel | null {
+  if (route === "ブラウザ") return "browser";
+  if (route === "サブエージェント") return "subagent";
+  if (route === "直接") return "direct";
+  return null;
+}
 
 // 自動作業中プレゼンスの1件（listSummary の auto_working、
 // subtask 2056、2026-12-01）：開始記録を作らずに実働している人
 // （ブラウザ経由の外部AI、サブエージェント、みゅーちゃん自身、
 // 自前のコンピューターで動く外部AI＝source "external" の
 // ぴーたんdot 等、item 139 subtask 2293）の所在。サーバー側で
-// TTL 済みのものだけが届く。
+// 保持上限（30分）以内のものだけが届き、TTL（15分）超えは
+// stale=true で区別される（項目4）。
 export type AutoWorkingEntry = {
   name: string;
   item_id: number;
   source: "browser" | "subagent" | "main" | "external";
   label: string | null;
   started_at: string;
+  // 経路（source と同じ材料の channel 表記。main は direct）。
+  channel: WorkChannel;
+  // 担当サブタスクへの紐付け（subtask 2107）：サーバー側で
+  // live なサブタスクへの実在確認が済んだ場合だけ id が入る。
+  subtask_id: number | null;
+  // 最終ハートビート時刻（ISO文字列）と、TTL 超えかどうか。
+  heartbeat_at: string;
+  stale: boolean;
 };
 
 // 開始記録由来の割り当てへ、自動プレゼンス由来の割り当てを足す
 // （subtask 2056）。規則：
-// - 開始記録が正：同じ「案件×担当」が開始記録側にあればプレゼ
-//   ンス側は捨てる（二重表示にしない。進捗バーは開始記録の
-//   サブタスクだけが持つ）。
+// - 開始記録が正：同じ「案件×担当」が開始記録側にあれば、割り
+//   当ては増やさず、プレゼンスからは経路（channel）と鮮度
+//   （最終ハートビート・stale）を裏付けとして取り込む
+//   （二重表示にしない。進捗バーは開始記録のサブタスクだけが
+//   持つ）。あわせて、紐付け（subtask_id）のある行は参加として
+//   liveSubs へ取り込む：割り当て側にまだ無いサブタスクへの
+//   参加（別担当の開始記録への参加など）を取りこぼさないため
+//   で、複数行のうち何件目の行でも同じく取り込む。
 // - 本人（PEOPLE_STRIP_EXCLUDED）と、案件が表示対象に無い
 //   （削除・非表示・完了）プレゼンスは出さない。
 // - 作業名は label → 担当スコープの活動文 → 「『案件名』作業中」
 //   の順。空文字・空白だけの label／活動文は次の候補へ流れる
 //   （レビュー指摘2：?? だけでは "" がすり抜けるため trim で判定）。
 //   活動文は表示専用のまま（点灯の根拠にはしない）。
-// - 経路はブラウザ／サブエージェントだけを載せ、main（直接作業）
-//   は無印にする（personKindLabels の判定に合わせる）。
-//   external（ぴーたんdot 等、item 139 subtask 2293）も無印に
-//   する：この版の構造には channel の別表示が無く、稼働版で
-//   external に付く「外部で作業中」の表示はここでは出ない。
-//   タイル自体はプレゼンスから足されて点く。
+// - 経路は channels にだけ載せ、役割バッジの材料（routes）に
+//   は混ぜない（subtask 2122、第2ゲーム最終仕様の項目8）。
+//
+// subtask 2107（2026-12-02、項目1・6・8・9）の追加規則：
+// - subtask_id の紐付けがあるプレゼンスは「その開始記録への
+//   参加」として扱い、割り当ての liveSubs に当該サブタスクを
+//   載せる。これで外部AIのタイルも、窓担当のタイルと同じ
+//   サブタスクのタイトル・進捗で描け、件数・人数も両者で数わる
+//   （作業者数2人・参加2件・サブタスク1件）。
+// - 開始記録はあるのにプレゼンスがまだ無く、開始から照合
+//   1サイクル（約5分）以内の割り当てには locating（所在確認中）
+//   を立てる（項目6）。プレゼンスが届いた割り当てには立てない。
+// 引数の割り当てオブジェクトは呼び出し側（workingAssignments の
+// useMemo）が毎回作り直す新鮮なものなので、裏付けの取り込みは
+// その場で書き足す（既存の routes.push と同じ流儀）。
+const LOCATING_WINDOW_MS = 5 * 60_000;
+
 export function mergeAutoWorkingAssignments(
   assignments: WorkingAssignment[],
   autoWorking: readonly AutoWorkingEntry[],
-  items: readonly { id: number; title: string; status: string | null }[],
+  items: readonly {
+    id: number;
+    title: string;
+    status: string | null;
+    live_subtasks?: readonly LiveSub[];
+  }[],
   storedByAssignment: ReadonlyMap<string, { activity: string }>,
+  nowMs: number = Date.now(),
 ): WorkingAssignment[] {
-  if (autoWorking.length === 0) return assignments;
   const itemById = new Map(items.map((i) => [i.id, i]));
-  const seen = new Set(assignments.map((a) => `${a.name}#${a.itemId}`));
+  const byKey = new Map<string, WorkingAssignment>(
+    assignments.map((a) => [`${a.name}#${a.itemId}`, a] as const),
+  );
+  const presenceKeys = new Set<string>();
   const extra: WorkingAssignment[] = [];
+  // 鮮度と参加の取り込み：同じ人×案件に複数のプレゼンス行が
+  // ある場合は、最終ハートビートが一番新しい行の鮮度を正とする。
+  // あわせて、subtask_id の紐付けがある行は、その行が何件目で
+  // あっても参加として liveSubs へ取り込む（subtask 2107 の
+  // レビュー修正、2026-12-02）：初めの行が未紐付け（null）でも、
+  // 後続の行の紐付けが配列の順番に依存して捨てられないように
+  // する。重複は入れない。
+  const absorbPresence = (
+    target: WorkingAssignment,
+    entry: AutoWorkingEntry,
+    liveSubtasks: readonly LiveSub[] | undefined,
+  ) => {
+    if (!target.channels.includes(entry.channel))
+      target.channels.push(entry.channel);
+    if (
+      target.presenceHeartbeatAt == null ||
+      entry.heartbeat_at >= target.presenceHeartbeatAt
+    ) {
+      target.presenceHeartbeatAt = entry.heartbeat_at;
+      target.presenceStale = entry.stale;
+    }
+    if (entry.subtask_id != null) {
+      const linked = liveSubtasks?.find((s) => s.id === entry.subtask_id);
+      if (
+        linked != null &&
+        !target.liveSubs.some((s) => s.id === linked.id)
+      )
+        target.liveSubs.push(linked);
+    }
+  };
   for (const entry of autoWorking) {
     const name = canonicalPerson(entry.name);
     if (!name || name === PEOPLE_STRIP_EXCLUDED) continue;
     const item = itemById.get(entry.item_id);
     if (!item || item.status === "完了") continue;
     const key = `${name}#${item.id}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
+    presenceKeys.add(key);
+    const existing = byKey.get(key);
+    if (existing) {
+      absorbPresence(existing, entry, item.live_subtasks);
+      continue;
+    }
     // 空文字・空白だけの label／活動文は次の候補へ流れる（レビュー
     // 指摘2）。?? だけでは "" がすり抜けて空の作業名になるため、
     // trim して空なら undefined に倒す。周囲の空白も表示上は落とす。
     const label = entry.label?.trim() || undefined;
     const storedActivity =
       storedByAssignment.get(key)?.activity?.trim() || undefined;
-    extra.push({
+    // 開始記録への参加（subtask 2107）：紐付け先のサブタスクが
+    // このスナップショットの live_subtasks にあれば、その実物を
+    // liveSubs に載せる（サーバー側で実在確認済みの id だけが
+    // 届くが、スナップショット側でも一致を確かめてから使う）。
+    const linkedSub =
+      entry.subtask_id != null
+        ? item.live_subtasks?.find((s) => s.id === entry.subtask_id)
+        : undefined;
+    const assignment: WorkingAssignment = {
       name,
       itemId: item.id,
       title: item.title,
-      activity: label ?? storedActivity ?? `「${item.title}」作業中`,
-      routes:
-        entry.source === "browser"
-          ? ["ブラウザ"]
-          : entry.source === "subagent"
-            ? ["サブエージェント"]
-            : [null],
+      activity:
+        label ??
+        storedActivity ??
+        (linkedSub != null
+          ? `「${linkedSub.title}」作業中`
+          : `「${item.title}」作業中`),
+      routes: [],
+      channels: [entry.channel],
       secondaryNames: new Set<string>(),
-      liveSubs: [],
+      liveSubs: linkedSub != null ? [linkedSub] : [],
+      presenceStale: entry.stale,
+      presenceHeartbeatAt: entry.heartbeat_at,
+      locating: false,
+      // タイル文は workingAssignments の useMemo で組み立て直す
+      // （subtask 2114）。ここでは仮置きの false。
+      activityStale: false,
+    };
+    byKey.set(key, assignment);
+    extra.push(assignment);
+  }
+  // 所在確認中（項目6）：開始記録があるのにプレゼンスがまだ
+  // 点いておらず、開始から照合1サイクル以内の割り当てに立てる。
+  // プレゼンス由来の割り当て（extra）は対象外（点いている側）。
+  for (const a of assignments) {
+    if (presenceKeys.has(`${a.name}#${a.itemId}`)) continue;
+    const fresh = a.liveSubs.some((s) => {
+      if (s.start_at == null) return false;
+      // start_at はタイムゾーン表記の無い naive なローカル日時
+      // 文字列（このボードの日時の正の形式）。クライアントの
+      // 他の判定（startedOnly・subtaskNeedsCheck 等）と同じ
+      // parseDeadline で読み、ローカル時刻として解釈する
+      // （subtask 2107 のレビュー確認、2026-12-02）。
+      const started = parseDeadline(s.start_at);
+      if (started == null) return false;
+      const startedMs = started.getTime();
+      return startedMs <= nowMs && nowMs - startedMs <= LOCATING_WINDOW_MS;
     });
+    if (fresh) a.locating = true;
   }
   return extra.length === 0 ? assignments : [...assignments, ...extra];
+}
+
+// タイル文の解決（subtask 2114、第2ゲーム最終仕様の項目5）：
+// タイル文の骨格は live_subtasks とサブタスク本体から組み立てる。
+// 「活動文テーブルの最新1件を無条件に引く」作りは廃止し、保存済み
+// 活動文は補足として次の条件を満たす場合だけ使う：
+// - その割り当ての保存分で、今の live 作業（最も遅く開始した
+//   live サブタスク）の開始時刻以降に記録されたもの
+// （people_activities には subtask_id が無いため、時刻と同一
+// 割り当てスコープでの一致確認が現行の証明手段。subtask_id を
+// 持たせるのは将来の堅牢化）
+// - プレゼンスの label は、その場の委託に対する生の説明文なので、
+//   live の紐付けがある割り当てではそのまま使う
+// 条件を満たさない古い活動文は穴埋めに使わず、live サブタスクの
+// タイトルから「「タイトル」作業中」を組み立てる。保存済み活動文
+// があって使わなかった場合は activityStale を立て、タイルの状態行
+// に「活動文が古い」と出して開始時の更新漏れを検知できるようにする。
+// live が無い割り当て（プレゼンスだけの所在）は、活動文が唯一の
+// 手がかりなので組み立て済みの文面をそのまま使う。
+// builtActivity が既定文でも保存済み活動文でもない場合は、プレゼンス
+// の label 由来とみなして残す（組み立て時の優先順 label → 保存分 →
+// 既定文と同じ並び）。
+export function resolveTileActivity(
+  liveSubs: readonly LiveSub[],
+  itemTitle: string,
+  builtActivity: string,
+  stored: { activity: string; updated_at: string } | undefined,
+): { text: string; activityStale: boolean } {
+  const lead = latestStartedLiveSub(liveSubs);
+  if (lead == null)
+    return { text: builtActivity, activityStale: false };
+  const skeleton = `「${lead.title}」作業中`;
+  const genericDefault = `「${itemTitle}」作業中`;
+  const storedAt =
+    stored != null ? parseDeadline(stored.updated_at) : null;
+  const leadStart =
+    lead.start_at != null ? parseDeadline(lead.start_at) : null;
+  const storedFresh =
+    storedAt != null &&
+    leadStart != null &&
+    storedAt.getTime() >= leadStart.getTime();
+  // プレゼンスの label：組み立て済み文面が既定文でも保存済み活動文
+  // でもない場合は、その場の委託の説明文として残す。
+  if (
+    builtActivity !== genericDefault &&
+    (stored == null || builtActivity !== stored.activity)
+  )
+    return {
+      text: builtActivity,
+      activityStale: stored != null && !storedFresh,
+    };
+  // 保存済み活動文：今の live 作業より後に書かれたものだけ使う。
+  if (stored != null && storedFresh)
+    return { text: stored.activity, activityStale: false };
+  return { text: skeleton, activityStale: stored != null };
+}
+
+// 更新時刻ラベルの解決（subtask 2114 のレビュー修正、2026-12-02、
+// item 291 sub 2177）：表示文の出どころと時刻の出どころを必ず一致
+// させる。タイル（renderCard）と名簿行（renderRosterRow）で共通。
+// - 保存済み活動文そのものを出している時だけその updated_at。
+//   古い保存文（activityStale）の場合は、表示文がたまたま保存文と
+//   同じ文字列でも古い時刻は使わない
+// - live サブタスク名（skeleton「「タイトル」作業中」）を出している
+//   時は lead の updated_at
+// - プレゼンスの label を出している時は最終ハートビート時刻
+// どれにも当てはまらなければ null（時刻ラベル無し）。
+export function resolveTileUpdateAt(
+  shown: string,
+  stored: { activity: string; updated_at: string } | undefined,
+  leadSub: LiveSub | null,
+  presenceHeartbeatAt: string | null,
+  activityStale: boolean,
+): string | null {
+  if (!activityStale && stored != null && shown === stored.activity)
+    return stored.updated_at;
+  if (leadSub != null && shown === `「${leadSub.title}」作業中`)
+    return leadSub.updated_at;
+  if (presenceHeartbeatAt != null) return presenceHeartbeatAt;
+  return null;
+}
+
+// （subtask 2114、第2ゲーム最終仕様の項目5）プレゼンス行の吸収が
+// 終わった後で、タイル文を live から組み立て直す。組み立て時に解決
+// することで、1件目 subtask_id: null → 2件目ありの順でも live の
+// サブタスク名が出る。古い活動文は使わず、更新漏れは activityStale
+// として残す。App() の workingAssignments の useMemo から切り出した
+// 純粋関数（sub 2177）：useMemo 内の接続を単体テストで固定するため。
+export function resolveWorkingAssignmentActivities(
+  assignments: WorkingAssignment[],
+  storedByAssignment: ReadonlyMap<
+    string,
+    { activity: string; updated_at: string }
+  >,
+): WorkingAssignment[] {
+  return assignments.map((a) => {
+    const resolved = resolveTileActivity(
+      a.liveSubs,
+      a.title,
+      a.activity,
+      storedByAssignment.get(`${a.name}#${a.itemId}`),
+    );
+    return {
+      ...a,
+      activity: resolved.text,
+      activityStale: resolved.activityStale,
+    };
+  });
 }
 
 // 「いま動いている人」に一切出さない人（2026-11-19 本人指示）：
@@ -1501,24 +1774,20 @@ const BROWSER_NAME_SET: ReadonlySet<string> = new Set<string>(BROWSER_NAMES);
 // 人の種別ラベル（2026-11-20、subtask 670、本人指示）：「韓国語と
 // 中国語そんな知ってるわけでもないから区別がつかない」への対応で、
 // 名前のそばに「サブエージェント」「ブラウザ担当」を明示する。
-// 判定は、実際に手を動かしているサブタスクの経路（route）が記録
-// されていればそれを正とし（ブラウザ経路の作業をしている人は、
-// 名前がどちらの対応表にも無くてもブラウザ担当とする）、経路が
-// 無い・直接や ぴーたん の経路だけの場合は担当名の対応表
-// （サブエージェント＝韓国語由来の名前、ブラウザ担当＝中国語由来
-// の名前）で判定する。どちらの対応表にも無い通常メンバー
-// （みゅーちゃん・ぴーたん等）にはラベルを付けず、従来表示のまま
-// にする。
+//
+// subtask 2122（2026-12-02、第2ゲーム最終仕様の項目8）で判定を
+// 役割だけに一本化した：当初は「経路（route）が記録されていれば
+// 経路を正」としていたため、ブラウザ経由で作業する外部AI本人
+// （あいすたん等）にも「ブラウザ担当」バッジが付いてしまった
+// （経路と役割の混同）。バッジは担当者の役割（窓担当ロスター＝
+// 中国語由来の名前、サブエージェントロスター＝韓国語由来の名前
+// と孫の命名規則）からだけ作り、経路（channel）は
+// renderKindChips が「ブラウザ経由」の小さな別表示として出す。
+// どちらの対応表にも無い通常メンバー（みゅーちゃん・ぴーたん
+// 等）にはラベルを付けず、従来表示のままにする。
 type PersonKind = "サブエージェント" | "ブラウザ担当";
 
-function personKindLabels(
-  name: string,
-  routes: readonly (string | null)[],
-): PersonKind[] {
-  const kinds: PersonKind[] = [];
-  if (routes.includes("ブラウザ")) kinds.push("ブラウザ担当");
-  if (routes.includes("サブエージェント")) kinds.push("サブエージェント");
-  if (kinds.length > 0) return kinds;
+export function personKindLabels(name: string): PersonKind[] {
   if (BROWSER_NAME_SET.has(name)) return ["ブラウザ担当"];
   if (SUBAGENT_NAMES.has(name)) return ["サブエージェント"];
   // 孫の命名規則（こ＋親の名前の語幹＋○号）に合う名前は、固定
@@ -1641,13 +1910,10 @@ export function PeopleStrip({
   const [openChildren, setOpenChildren] = useState<ReadonlySet<string>>(
     new Set(),
   );
-  // ライブ面タイルのタップ展開（subtask 2044）：タイルをタップ
-  // すると横に広げて活動文の全文を表示し、再タップで閉じる。
-  // 開いているタイルのキー（名前#案件ID）を1つだけ保持し、
-  // 別のタイルをタップすればそちらへ移る。subtask 1825 の鉛筆
-  // （タップで開いたタイルだけに編集ボタンを出す）は 2044 が
-  // 上書きし、タイル側の編集UIは廃止した。編集導線は名簿側の
-  // renderMeta「編集」に残してある。
+  // ライブ面タイルの編集鉛筆の出し分け（subtask 1825、最終検品
+  // sub 1811 の残差3）：鉛筆は常時表示をやめ、タイルをタップした
+  // 時だけ出す。開いているタイルのキー（名前#案件ID）を1つだけ
+  // 保持し、別のタイルをタップすればそちらへ移る。
   const [revealedCardKey, setRevealedCardKey] = useState<string | null>(null);
   const save = useMutation({
     mutationFn: async (v: {
@@ -1676,15 +1942,44 @@ export function PeopleStrip({
   );
   const countWork = (name: string) => assignmentsByName.get(name)?.length ?? 0;
 
-  const renderKindChips = (name: string, routes: readonly (string | null)[]) =>
-    personKindLabels(name, routes).map((kind) => (
-      <span
-        key={kind}
-        className="shrink-0 rounded-full border border-[var(--border)] px-1.5 py-px text-[10px] font-bold leading-tight text-[var(--dim)]"
-      >
-        {kind}
-      </span>
-    ));
+  // 名前のそばの表示：役割バッジ（personKindLabels、役割だけが
+  // 根拠）と、経路の別表示（subtask 2122）。経路はバッジの形
+  // （丸枠ピル）にせず、小さな素のテキストで添えることで、役割
+  // と混同しない見た目にする。出るのはブラウザ経由と外部経由
+  // だけ（直接・サブエージェント経由はバッジや文脈で足りる）。
+  // 外部経由は item 139 subtask 2293（ぴーたんdot 等、自前の
+  // コンピューターで動く外部AI）の追加分。
+  const renderKindChips = (
+    name: string,
+    channels: readonly WorkChannel[],
+  ) => (
+    <>
+      {personKindLabels(name).map((kind) => (
+        <span
+          key={kind}
+          className="shrink-0 rounded-full border border-[var(--border)] px-1.5 py-px text-[10px] font-bold leading-tight text-[var(--dim)]"
+        >
+          {kind}
+        </span>
+      ))}
+      {channels.includes("browser") && (
+        <span
+          key="channel-browser"
+          className="shrink-0 text-[10px] font-semibold leading-tight text-[var(--dim)]"
+        >
+          ブラウザ経由
+        </span>
+      )}
+      {channels.includes("external") && (
+        <span
+          key="channel-external"
+          className="shrink-0 text-[10px] font-semibold leading-tight text-[var(--dim)]"
+        >
+          外部で作業中
+        </span>
+      )}
+    </>
+  );
   const isEditing = (target: ActivityEdit) =>
     editing?.name === target.name && editing.itemId === target.itemId &&
     editing.inCard === target.inCard;
@@ -1993,13 +2288,10 @@ export function PeopleStrip({
   // 28px／800、進捗バー6px、タイルの余白は横14px・縦18px。
   // 割り当て単位なので、同じ人が複数タスクを進行中
   // ならタスクごとにタイルが並び、活動文も割り当て（案件）ごとに
-  // 用意された文面を出す。活動文の保存分も割り当て単位：
-  // 初期値・保存・削除はすべてこの割り当て自身の保存分
-  // （storedByAssignment）だけを対象にし、同じ人の他案件の保存文
-  // は一切混ざらない（2026-11-19、指摘2）。編集自体は subtask
-  // 2044 でタイルから廃止し、名簿側の renderMeta「編集」だけに
-  // 残した（2026-12-01 本人指摘「編集画面終わってるUI、編集しないし」）。
-  // 作業ログ（「（自動）」・保存時刻の生
+  // 用意された文面を出す。編集も割り当て単位：初期値・保存・削除
+  // はすべてこの割り当て自身の保存分（storedByAssignment）だけを
+  // 対象にし、同じ人の他案件の保存文は一切混ざらない
+  // （2026-11-19、指摘2）。作業ログ（「（自動）」・保存時刻の生
   // 表示）は初期表示に出さず、更新時刻だけを「○分前に更新」の形
   // で状態行に残す。
   // 進捗％は割り当ての中で最後に着手したサブタスクの subtaskProgress、
@@ -2009,42 +2301,100 @@ export function PeopleStrip({
   const renderCard = (entry: WorkingAssignment) => {
     const name = entry.name;
     const key = `${name}#${entry.itemId}`;
+    const target = { name, itemId: entry.itemId, inCard: true };
     const assignmentStored = storedByAssignment.get(key);
     const isStored = assignmentStored != null;
     const shown = entry.activity;
-    const storedAt = assignmentStored
-      ? new Date(assignmentStored.updated_at).getTime()
-      : Number.NaN;
-    const updateLabel =
-      isStored && !Number.isNaN(storedAt)
-        ? updatedLabel(storedAt, now)
-        : null;
+    const editing = isEditing(target);
+    // 「今のサブタスク」は最も遅く開始した live サブタスク（キュー行
+    // の sWorkingSubtask と同じ物差し。手動順の先頭ではない）。
+    // 進捗は共通の subtaskProgress で読む（subtask 2328：記録が
+    // 無い場合はそのサブタスク自身の着手・実働から目安を出す。
+    // 旧 subtask 2114 項目7の「不明なら 0% と表示しない」は、
+    // 本人の指示でこの目安表示へ置き換えた）。
     const leadSub = latestStartedLiveSub(entry.liveSubs);
     const progress = leadSub == null ? null : subtaskProgress(leadSub, now);
+    // 更新時刻ラベル（subtask 2114）：表示文の出どころに合わせる。
+    // 解決は resolveTileUpdateAt に共通化（sub 2177 のレビュー修正）。
+    // 保存済み活動文そのものを出している時だけその updated_at、
+    // live サブタスク名を出している時は lead の updated_at、
+    // プレゼンスのラベルを出している時は最終ハートビート時刻。
+    // 古い活動文の時刻（例：「昨日22:05更新」）が今の作業の更新
+    // 時刻として出るのを防ぐ。
+    const labelAtStr = resolveTileUpdateAt(
+      shown,
+      assignmentStored,
+      leadSub,
+      entry.presenceHeartbeatAt,
+      entry.activityStale,
+    );
+    const labelAtMs =
+      labelAtStr != null ? new Date(labelAtStr).getTime() : Number.NaN;
+    const updateLabel = !Number.isNaN(labelAtMs)
+      ? updatedLabel(labelAtMs, now)
+      : null;
     const needsCheck = entry.liveSubs.some((s) =>
       subtaskNeedsCheck({ ...s, done: false }, now),
     );
-    // subtask 2044：タイルのタップは活動文の全文表示の展開に
-    // 割り当て直した。タップで開いたタイルはグリッドで横に広げ
-    // （col-span-2）、活動文の全文を表示する。再タップで閉じる。
-    // 閉じている間は従来どおり2行まで（line-clamp-2）。タイル側
-    // の編集UI（鉛筆ボタン・編集画面）は廃止した：2026-12-01 の
-    // 本人指摘「編集画面終わってるUI、編集しないし」が発端。
-    // 編集導線は名簿側の renderMeta「編集」に残してある。
+    // 稼働未確認（第2ゲーム最終仕様の項目4）：プレゼンスの最終
+    // ハートビートからの経過分。stale の割り当てだけが持ち、
+    // 状態行に「稼働未確認（最終確認 ○分前）」を出す材料。
+    const staleMinutes =
+      entry.presenceStale && entry.presenceHeartbeatAt != null
+        ? Math.max(
+            0,
+            Math.floor(
+              (now.getTime() - Date.parse(entry.presenceHeartbeatAt)) /
+                60_000,
+            ),
+          )
+        : null;
+    // 編集鉛筆は、このタイルがタップで開かれている時だけ出す
+    // （subtask 1825）。隠れている間は DOM に置かない：透明＋
+    // pointer-events-none で残すと、タッチ端末では到達できない
+    // コントロールとして残ってしまうため。
     const revealed = revealedCardKey === key;
     return (
       <li
         key={key}
         onClick={() => {
-          setRevealedCardKey((cur) => (cur === key ? null : key));
+          if (!editing)
+            setRevealedCardKey((cur) => (cur === key ? null : key));
         }}
-        className={`vis-live-card relative rounded-[18px] flex flex-col px-[14px] py-[18px]${flashNames.has(name) ? " working-flash" : ""}${revealed ? " col-span-2" : ""}`}
+        className={`vis-live-card relative rounded-[18px] flex flex-col px-[14px] py-[18px]${flashNames.has(name) ? " working-flash" : ""}`}
       >
-        {/* subtask 1825 で鉛筆の常時表示をやめ、subtask 2044 で
-            鉛筆自体を廃止したため、右端の予約スペースは無く、
-            名前は省略（…）ではなく2行まで折り返して全文を読める
-            ようにした（残差3の名前省略対策）。名前の大きさは
-            §10.5 の数値仕様で 11px のまま。 */}
+        {/* 置き場はモックの作業中カードと同じ右上。subtask 1825 で
+            常時表示をやめ、タイルをタップした時だけ出す形に変えた
+            （隠れている間はレンダーしない）。 */}
+        {!editing && revealed && (
+          <button
+            type="button"
+            aria-label={`${name}の「${entry.title}」の活動を編集`}
+            onClick={(e) => {
+              e.stopPropagation();
+              setEditing(target);
+              setText(shown);
+            }}
+            className="absolute right-2 top-2 flex h-9 w-9 items-center justify-center rounded-full bg-[rgba(0,0,0,0.18)] text-white"
+          >
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 24 24"
+              className="h-4 w-4"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
+            </svg>
+          </button>
+        )}
+        {/* subtask 1825：鉛筆が常時表示でなくなったため、右端の
+            予約スペースは外し、名前は省略（…）ではなく2行まで
+            折り返して全文を読めるようにした（残差3の名前省略
+            対策）。名前の大きさは §10.5 の数値仕様で 11px のまま。 */}
         <div className="flex items-center gap-2">
           <PersonAvatar
             name={name}
@@ -2062,64 +2412,90 @@ export function PeopleStrip({
               <span className="line-clamp-2 break-words text-[11px] font-semibold leading-tight text-[var(--text)]">{name}</span>
             </div>
             <div className="mt-1 flex flex-wrap gap-1">
-              {renderKindChips(name, entry.routes)}
+              {renderKindChips(name, entry.channels)}
             </div>
           </div>
         </div>
         {/* 作業名は比較モックの値で 15px・2行まで（subtask
-            1838。旧 §10.5 の 13.5px から更新）。タップで開いた
-            タイル（subtask 2044）は全文表示にする。 */}
+            1838。旧 §10.5 の 13.5px から更新）。 */}
         <div className="mt-2 text-[15px] font-bold leading-snug">
-          <span className={revealed ? "text-[var(--text)]" : "line-clamp-2 text-[var(--text)]"}>{shown}{subPeopleNote([...entry.secondaryNames])}</span>
+          {editing ? (
+            renderEditForm(target, isStored, entry.title)
+          ) : (
+            <span className="line-clamp-2 text-[var(--text)]">{shown}{subPeopleNote([...entry.secondaryNames])}</span>
+          )}
         </div>
         {/* 進捗ブロックはタイル下端に固定する（タブ集約・
             subtask 1978 の下詰めだけを移植：カードを flex column
             にし、進捗ブロックを mt-auto で下端へ寄せる。活動文の
             行数でバーの高さがタイルごとにずれていたのを、横並びの
             タイルで揃える）。 */}
-        <div className="mt-auto pt-2">
-          <div className="flex items-end justify-between gap-2">
+        {!editing && (
+          <div className="mt-auto pt-2">
+            {/* 下段の左右配分（subtask 2201）：左の進捗ラベルは
+                shrink-0＋nowrap で絶対に潰さない。右の状態文は
+                shrink-0 をやめて min-w-0＋折り返しで吸収する。
+                旧形は右が shrink-0 で全幅を取り、左の進捗表示
+                が1文字幅まで押し潰されて縦書きのように崩れた
+                （右の文が長いタイルだけ発生）。 */}
+            <div className="flex items-end justify-between gap-2">
+              {progress && (
+                <span className="vis-num shrink-0 text-[28px] font-extrabold leading-none text-[var(--text)]">
+                  {progress.estimated && (
+                    <span className="mr-0.5 text-[11px]">約</span>
+                  )}
+                  {/* 数字はカウントアップ（段7-C-1、7C-2）。
+                      aria 側（下の progressbar）は受信値のまま。 */}
+                  <AnimatedNumber value={progress.pct} />
+                  <span className="ml-0.5 text-[13px] font-bold">%</span>
+                </span>
+              )}
+              {needsCheck ? (
+                <span
+                  className="min-w-0 break-words text-right text-[11px] font-bold"
+                  style={{ color: "#fbbf24" }}
+                >
+                  ⚠ 確認が必要
+                </span>
+              ) : entry.presenceStale ? (
+                // 稼働未確認（項目4）：ハートビートが TTL を超えた
+                // 割り当ては、消さずにこの表示へ切り替える。待機中
+                // には混ぜない（タイルは作業中側に残る）。
+                <span
+                  className="min-w-0 break-words text-right text-[11px] font-bold"
+                  style={{ color: "#fbbf24" }}
+                >
+                  稼働未確認
+                  {staleMinutes != null ? `（最終確認 ${staleMinutes}分前）` : ""}
+                </span>
+              ) : (
+                <span
+                  className="min-w-0 break-words text-right text-[11px] font-bold"
+                  style={{ color: "#dff0c2" }}
+                >
+                  作業中{updateLabel ? `・${updateLabel}` : ""}
+                  {entry.locating ? "・所在確認中" : ""}
+                  {entry.activityStale ? "・活動文が古い" : ""}
+                </span>
+              )}
+            </div>
             {progress && (
-              <span className="vis-num text-[28px] font-extrabold leading-none text-[var(--text)]">
-                {progress.estimated && <span className="mr-0.5 text-[11px]">約</span>}
-                {/* 数字はカウントアップ（段7-C-1、7C-2）。
-                    aria 側（下の progressbar）は受信値のまま。 */}
-                <AnimatedNumber value={progress.pct} />
-                <span className="ml-0.5 text-[13px] font-bold">%</span>
-              </span>
-            )}
-            {needsCheck ? (
-              <span
-                className="ml-auto shrink-0 text-[11px] font-bold"
-                style={{ color: "#fbbf24" }}
+              <div
+                className="vis-live-track mt-2 h-1.5 w-full overflow-hidden rounded-full"
+                role="progressbar"
+                aria-valuenow={progress.pct}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-label={`${name}の「${entry.title}」の進捗 ${progress.pct}%${progress.estimated ? "（目安）" : ""}`}
               >
-                ⚠ 確認が必要
-              </span>
-            ) : (
-              <span
-                className="ml-auto shrink-0 text-[11px] font-bold"
-                style={{ color: "#dff0c2" }}
-              >
-                作業中{updateLabel ? `・${updateLabel}` : ""}
-              </span>
+                <div
+                  className="vis-live-fill vis-fill-shine block h-full rounded-full"
+                  style={{ width: `${progress.pct}%` }}
+                />
+              </div>
             )}
           </div>
-          {progress && (
-            <div
-              className="vis-live-track mt-2 h-1.5 w-full overflow-hidden rounded-full"
-              role="progressbar"
-              aria-valuenow={progress.pct}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-label={`${name}の「${entry.title}」の進捗 ${progress.pct}%${progress.estimated ? "（目安）" : ""}`}
-            >
-              <div
-                className="vis-live-fill vis-fill-shine block h-full rounded-full"
-                style={{ width: `${progress.pct}%` }}
-              />
-            </div>
-          )}
-        </div>
+        )}
       </li>
     );
   };
@@ -2142,6 +2518,31 @@ export function PeopleStrip({
         ? storedByAssignment.get(`${name}#${assignment.itemId}`)
         : stored.get(name);
       const shown = assignment?.activity ?? activityMap.get(name) ?? "待機中";
+      // 名簿行の更新時刻もタイルと同じ出どころにする（subtask 2114、
+      // 解決は resolveTileUpdateAt に共通化。sub 2177 のレビュー修正）：
+      // 割り当てがある行はタイルと同じ解決を使い、保存分が無い新規
+      // live 作業でも lead の updated_at を見る。割り当てが無い行
+      // （待機中の汎用行）は従来どおり汎用保存分を見る。
+      const leadSub =
+        assignment != null
+          ? latestStartedLiveSub(assignment.liveSubs)
+          : null;
+      const metaAt =
+        assignment != null
+          ? resolveTileUpdateAt(
+              shown,
+              entry,
+              leadSub,
+              assignment.presenceHeartbeatAt,
+              assignment.activityStale,
+            )
+          : null;
+      const metaEntry =
+        assignment != null
+          ? metaAt != null
+            ? { updated_at: metaAt }
+            : undefined
+          : entry;
       return isEditing(target)
         ? renderEditForm(target, entry != null, assignment?.title)
         : <>
@@ -2150,7 +2551,7 @@ export function PeopleStrip({
               {shown}
               {assignment && subPeopleNote([...assignment.secondaryNames])}
             </span>
-            {renderMeta(target, shown, entry, assignment?.title)}
+            {renderMeta(target, shown, metaEntry, assignment?.title)}
           </>;
     };
     // タイル本体（展開時も同じものを内側グリッドの1セルに置く）。
@@ -2195,7 +2596,7 @@ export function PeopleStrip({
                 className={`inline-block h-2 w-2 shrink-0 rounded-full ${idle ? "" : "live-dot"}`}
                 style={{ background: personStateColor(state) }}
               />
-              {renderKindChips(name, assignments.flatMap((assignment) => assignment.routes))}
+              {renderKindChips(name, assignments.flatMap((assignment) => assignment.channels))}
               <span className="text-xs font-bold" style={{ color: personStateColor(state) }}>
                 {personStateLabel(state)}
               </span>
@@ -2882,7 +3283,21 @@ function QueueSkeleton() {
 }
 
 /* ---- サブタスクの進捗バー ----
-   キュー行、作業中タイル、詳細は subtaskProgress の値を表示する。
+   土台の仕様は progress_bar_spec_20261118.md（Codex先生レビュー
+   反映版、item 97）。subtask 2328（2026-12-05 本人指示「どの
+   タスクでも進捗状況を何らかで推定してプログレスバー出して
+   ほしい」、設計・実装は Codex先生）で、キュー行・作業中タイル・
+   詳細のすべてが共通関数 subtaskProgress の値を表示する形へ
+   統一した。進捗率の決め方（優先順位）：
+   - 完了は 100%。
+   - 件数方式で全個数（progress_total_count）が確定している場合
+     は done/total から導出する（分母が増えれば割合は下がるのが
+     正）。表示にも「4/8件」を併記する。
+   - それ以外は記録済み progress_pct を使う。
+   - どちらも無い場合は、そのサブタスク自身の目安：未着手は
+     0%、着手済みは最低5%、est_minutes があれば中断を除いた
+     実働時間の割合で最大79%まで。目安には UI で「約」を添える。
+   - 未完了の間は 100% にせず、最大99%に留める。
    開始済み（実績の開始が現在以前）で est_minutes がある行には
    「推定 約○分」も併記する。
    バーの色は手入力せず表示側で自動判定する。優先順位は厳密に
@@ -2899,7 +3314,9 @@ function QueueSkeleton() {
    行うので、進捗の再取得がなくても開いたまま時間が進めば
    切り替わる。
    詳細では、記録済みの％を使う場合に淡い時間の目安も出せる
-   （subtaskTimeGuideTip、2026-11-19、item 97）。 */
+   （subtaskTimeGuideTip、2026-11-19、item 97）：濃い部分と％数字
+   は実績のまま一切動かさず、先端にだけ淡い部分が時間経過で
+   伸びる。淡い部分の色は状態色と同じ色相を薄くしたもの。 */
 type SubtaskProgressInput = Pick<
   Subtask,
   | "progress_pct"
@@ -2912,10 +3329,17 @@ type SubtaskProgressInput = Pick<
   | "worked_seconds"
 > & Partial<Pick<Subtask, "done">>; // live_subtasks は未完了だけを含む。
 
-type SubtaskProgressFields = SubtaskProgressInput & Pick<
-  Subtask,
-  "is_returned" | "updated_at" | "content_updated_at"
->;
+type SubtaskProgressFields = SubtaskProgressInput &
+  Pick<
+    Subtask,
+    | "done"
+    | "people"
+    | "progress_anchor_at"
+    | "route"
+    | "is_returned"
+    | "updated_at"
+    | "content_updated_at"
+  >;
 
 // タイムラインと同じく、オフセットなしの保存日時は日本時間として扱う。
 function subtaskProgressStarted(startAt: string | null, now: Date): boolean {
@@ -2977,9 +3401,13 @@ function incompleteProgressPct(pct: number): number {
 
 const TIME_PROGRESS_CAP_PCT = 79;
 
-/** 完了、分母が確定した件数、記録済み％、そのサブタスクの実働目安の順。
+/** 共通の進捗計算（subtask 2328）。完了、分母が確定した件数、
+    記録済み％、そのサブタスク自身の実働目安の順に決める。
     目安は未着手なら 0%、着手済みならバーが見える 5% からとし、
-    見積もりがあるときだけ実働に応じて従来の時間目安の上限 79% まで伸ばす。 */
+    見積もりがあるときだけ実働に応じて時間目安の上限 79% まで
+    伸ばす。estimated は目安で出した値かどうか（UI で「約」を
+    添える）。旧 subtaskProgressPct（詳細用）と tileProgressPct
+    （タイル用・不明は null）はこの関数へ統一した。 */
 export function subtaskProgress(
   s: SubtaskProgressInput,
   now: Date,
@@ -3011,11 +3439,10 @@ export function subtaskProgress(
     （2026-11-19、item 97）。濃い部分と％数字は担当が記録した
     実績（progress_pct）のまま一切動かさず、先端にだけ、稼働
     経過から推定した淡い部分を付ける。
-    計算は実行経路で分岐させず一本化した（2026-11-19 の修正）：
     先端 ＝ min（稼働合計（分） ÷ est_minutes × 100、79）。
     稼働合計は subtaskWorkedElapsedSec（中断時間を除いた実働）
-    を使う。先端が実績（progress_pct、未記録は0として扱う）を
-    超える場合だけ先端値を返し、それ以外は null を返す。
+    を使う。先端が実績（呼び出し側が渡す recorded）を超える場合
+    だけ先端値を返し、それ以外は null を返す。
     推定時間を過ぎても淡い部分は消さず、79% で飽和して残り
     続ける（80%以上は従来どおり担当の記録でのみ付く）。
     出す条件（すべて満たす時だけ）：
@@ -3029,7 +3456,9 @@ export function subtaskProgress(
     （独自タイマーは持たない）。
     なおサーバー側の progress_anchor_at は維持ルール・payload
     とも従来どおり残るが、この表示計算ではもう使わない
-    （2026-11-19 の一本化で稼働経過ベースに切り替えた）。 */
+    （2026-11-19 の一本化で稼働経過ベースに切り替えた）。
+    subtask 2328 で、進捗が目安（estimated）の時は呼び出し側が
+    出さない形にし、recorded は引数で受ける形へ変えた。 */
 function subtaskTimeGuideTip(
   s: SubtaskProgressFields,
   now: Date,
@@ -3077,8 +3506,15 @@ function formatEstMinutes(min: number): string {
   return Number.isInteger(min) ? String(min) : String(Math.round(min));
 }
 
-/** サブタスク詳細の進捗バー。推定した進捗率には「約」を添える。
-    件数、状態の理由、見積もり時間は従来のラベル欄に表示する。
+/** サブタスク詳細の進捗バー。共通関数 subtaskProgress の値を
+    出し、推定した進捗率には「約」を添える。件数、状態の理由、
+    見積もり時間は従来のラベル欄に表示する。完全な Subtask でも、
+    キューの折りたたみ行が使う最小形（live_subtasks）でも渡せる
+    よう、必要な項目だけの形で受ける。
+    旧仕様（2026-11-19、subtask 516）では本人担当（people に
+    「ひろむ」を含む）サブタスクはバー自体を描画しなかったが、
+    subtask 2328（2026-12-05 本人指示）で担当に関わらず出す形に
+    変えた。
     レイアウト（2026-11-19、subtask 517）：バーは行の幅いっぱい
     （block・w-full）に固定し、％・件数・理由文言・中断中・
     確認が必要・推定のラベル群はバーの下段に置く。従来はバーと
@@ -3130,7 +3566,7 @@ function SubtaskProgress({
             AnimatedBarFill で遷移し、実績フィルには光の流れ
             （段7-C-1 の 7C-2）も重ねる。%の数値表示は下の span
             が AnimatedNumber で受信値までカウントアップする
-            （目安は数字には出さない）。 */}
+            （進捗自体が目安の時は数字にも「約」を添える）。 */}
         {guideTip != null && (
           <AnimatedBarFill
             pct={guideTip}
@@ -5982,16 +6418,6 @@ type WaitingResponseProps = {
   // 完了表示の「閉じる」に使う。詳細側は戻る導線があるため
   // 渡さない）。
   onCollapse?: () => void;
-  // 【item 69 subtask 1882、W4：回答バーの固定化】詳細側だけが
-  // 渡す。true のとき、質問なし依頼の済／やり直しボタン行を
-  // カード内の並びから外し、下部タブ（章レール）のすぐ上に固定
-  // した回答バー（52px・角丸12px・間隔12px・文字16px・幅
-  // やり直し4：済み6）として出し、タップで開くコメント欄は
-  // 下から出る小さいシート（ActionSheet）にする。一覧カードは
-  // 渡さないため従来のインラインの並び（44px・均等幅・丸ピル）
-  // のまま。構造化質問つき依頼では固定バーは出さない（質問
-  // フォームが回答の主役のため）。
-  answerBarFixed?: boolean;
 };
 
 /* 対応待ちタブ専用：本人の「済み」「やり直し」応答ボタン。
@@ -6737,6 +7163,128 @@ function WaitingQuestionsForm({
   );
 }
 
+/* 送れなかった応答の控えをカード上にも出す（item 139 subtask
+   1869、2026-11-30：sub 1816 の調査 方針5）。
+   stale-request／closed-by-other／comment-unrecorded の預かりは、
+   従来は Home のライブ欄と確認タブのバナー
+   （PendingWaitingBannerDisplay）にしか出ず、応答したカード自体
+   には何も出なかったため、本人には「押したのに消えた」に見えて
+   いた。カード上（対応待ちタブ・一覧・詳細）に、バナーと同じ内
+   容（種別・コメント・コピー・破棄）と、差し替えられた場合の送り
+   直し導線を出す。pending／grace の預かりはカード側の既存の同
+   期待ち・猶予表示が担うため、ここでは扱わない。移行未完了の控
+   えのうち、預かり一覧に無い表示専用のものもここで拾う（預かり
+   一覧にある移行未完了の控えは、停止状態のときに状態表示の代わ
+   りに移行の案内を出す）。 */
+function WaitingUndeliveredOpNotice({
+  item,
+  respondRequestId,
+  onRespond,
+}: {
+  item: SummaryItem;
+  // 差し替え先の新しい依頼の request_id。stale-request の預か
+  // りで、新しい依頼が開いていて onRespond が渡されているとき
+  // だけ「新しい依頼に答える」ボタンを出す。カードに
+  // WaitingResponseActions が無い場合（waitingResponse なし）
+  // は null のままで、送り直しは確認タブのカード側に任せる。
+  respondRequestId: string | null;
+  onRespond?: (op: PendingWaitingOp) => void;
+}) {
+  const ops = usePendingWaitingOps();
+  const migrationIncomplete = useMigrationIncompleteOps();
+  const migrationIncompleteIds = new Set(
+    migrationIncomplete.map((op) => op.operationId),
+  );
+  const undelivered: PendingWaitingOp[] = [];
+  for (const op of ops) {
+    if (op.itemId !== item.id) continue;
+    if (
+      op.state === "stale-request" ||
+      op.state === "closed-by-other" ||
+      op.state === "comment-unrecorded"
+    ) {
+      undelivered.push(op);
+    }
+  }
+  // 表示専用の移行未完了の控え（従来キーから消えた後に残るもの）
+  // は預かり一覧には無いため、別に拾う。
+  for (const op of migrationIncomplete) {
+    if (op.itemId !== item.id) continue;
+    if (undelivered.some((row) => row.operationId === op.operationId))
+      continue;
+    undelivered.push(op);
+  }
+  undelivered.sort((a, b) => a.createdAt - b.createdAt);
+  if (undelivered.length === 0) return null;
+  return (
+    <div className="mb-2 space-y-2">
+      {undelivered.map((op) => (
+        <div key={op.operationId}>
+          <p className="text-sm font-bold text-[var(--text)]" role="status">
+            送信できなかった「{op.kind === "done" ? "済み" : "やり直し"}」の応答があります
+          </p>
+          {op.comment && (
+            <div className="mt-0.5 flex flex-wrap items-start gap-2">
+              <p className="min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere] text-sm text-[var(--dim)]">
+                {op.comment}
+              </p>
+              <CopyButton
+                text={op.comment}
+                label="コピー"
+                ariaLabel="未送信のコメントをコピーする"
+              />
+            </div>
+          )}
+          <div className="mt-1 flex flex-wrap items-center gap-2">
+            <span
+              className="text-sm font-bold"
+              style={{ color: "var(--waiting-text)" }}
+              role="status"
+            >
+              {migrationIncompleteIds.has(op.operationId)
+                ? "保存先の移行が完了していません。このページを閉じると控えが失われる場合があります。コメントをコピーして、旧バージョンのタブを閉じてください。"
+                : op.state === "stale-request"
+                  ? "依頼が更新されたため未送信です。内容は端末に残っています"
+                  : op.state === "closed-by-other"
+                    ? "この依頼は別の応答で終了しました。内容は端末に残っています"
+                    : "応答は確定したがコメントは未記録です。コメントは端末に残っています"}
+            </span>
+            {op.state === "stale-request" &&
+              onRespond &&
+              respondRequestId != null &&
+              respondRequestId !== op.requestId && (
+                <button
+                  type="button"
+                  aria-label={`「${item.title}」の新しい依頼に答える`}
+                  onClick={() => onRespond(op)}
+                  className="rounded-full border border-[var(--border)] px-3 py-1.5 text-xs font-bold text-[var(--text)]"
+                >
+                  新しい依頼に答える
+                </button>
+              )}
+            {op.state === "stale-request" &&
+              !onRespond &&
+              item.waiting_request != null &&
+              item.waiting_request.request_id !== op.requestId && (
+                <span className="text-xs font-bold text-[var(--dim)]">
+                  確認タブで新しい依頼に答えられます
+                </span>
+              )}
+            <button
+              type="button"
+              aria-label={`「${item.title}」の未送信の応答控えを破棄する`}
+              onClick={() => removePendingWaitingOp(op.operationId)}
+              className="rounded-full border border-[var(--border)] px-3 py-1.5 text-xs font-bold text-[var(--dim)]"
+            >
+              破棄
+            </button>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function WaitingResponseActions({
   item,
   latestItem,
@@ -6745,7 +7293,6 @@ function WaitingResponseActions({
   expanded = true,
   onExpand,
   onCollapse,
-  answerBarFixed = false,
 }: WaitingResponseProps & { item: SummaryItem }) {
   // 【item 69 subtask 2045 fix4、くろにゃん再レビュー指摘(d)後半】
   // この部品の item は、呼び出し側が渡す表示版（編集中ピンで凍結
@@ -6787,6 +7334,28 @@ function WaitingResponseActions({
   const hasPendingOp =
     !demoMode &&
     pendingOps.some((o) => o.itemId === item.id && o.state === "pending");
+  // 同期待ちの預かりの保存先（item 139 subtask 1869）：端末への
+  // 保存ができない環境では、IndexedDB の退避ストアへ逃がした控
+  // え（evacPersisted）と、退避もできずメモリ保持だけの控えで
+  // 文言を分ける。退避済みならページを閉じても控えは残る。
+  const pendingMemoryUnpersisted =
+    !demoMode &&
+    pendingOps.some(
+      (o) =>
+        o.itemId === item.id &&
+        o.state === "pending" &&
+        o.memoryOnly &&
+        !o.evacPersisted,
+    );
+  const pendingMemoryPersisted =
+    !demoMode &&
+    pendingOps.some(
+      (o) =>
+        o.itemId === item.id &&
+        o.state === "pending" &&
+        o.memoryOnly &&
+        o.evacPersisted,
+    );
   // 「済」の送信猶予（grace）中の預かり（段7-C-2、仕様
   // §10.11(a)）：猶予の間はまだ送信されていないため、ボタンは
   // 同期待ちと同じく無効化するが、表示は同期待ちの文言ではな
@@ -6930,47 +7499,6 @@ function WaitingResponseActions({
   const [draftStorageFailed, setDraftStorageFailed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const panelOpen = confirmingDone || redoOpen;
-  // 【item 69 subtask 1882、W4】固定回答バーの表示条件。
-  // 「方式」と「可視」を分けて持つ（sub 2217、あいすたん
-  // レビュー指摘1の修正。旧形は showFixedBar 1つに畳んで
-  // おり、カードが画面外に出た瞬間にインライン行が挿入
-  // されて高さが変わりガタつくうえ、入力中の ActionSheet
-  // がアンマウントされて消えた）。
-  // 方式（useFixedBar）：詳細側・質問なしのときだけ固定バー
-  // 方式を使う。画面外に出てもインラインへは戻さない。
-  // 可視（answerDetailVisible）：詳細コンテナが画面内に
-  // 見えている間だけバーを出す。見えていない間はバーだけ
-  // 非表示にする（描かない）。
-  // 既知の仕様上の限界（sub 2217 で整理・許容）：詳細は
-  // 複数同時に展開できるため、広い画面で2件の詳細が同時に
-  // 画面内にあると、両方の固定バーが同じ位置に出て重なる。
-  // 1つだけ出すには詳細同士の調整（共有ストア）が要る大が
-  // かりな変更になるため、今回は許容する。狭い画面では詳細
-  // が縦に長く、2件のバーが同時に見えることはまず無い。
-  // くろにゃんレビュー／W5 実機検品への申し送りとする。
-  const rootRef = useRef<HTMLDivElement | null>(null);
-  const [answerDetailVisible, setAnswerDetailVisible] = useState(true);
-  useEffect(() => {
-    if (!answerBarFixed || hasQuestions) return;
-    // 監視対象は確認カード単体ではなく詳細コンテナ全体
-    // （sub 2217、レビュー指摘2の修正）。カードの下には
-    // 「編集」ボタン行や末尾スペーサーがあるため、カード
-    // だけを見ていると詳細の後半までスクロールしたときに
-    // バーが消えてしまう。詳細のどこかが見えている間は
-    // バーを残す。
-    const detail = rootRef.current?.closest("[data-queue-detail]");
-    if (!detail || typeof IntersectionObserver === "undefined") return;
-    const observer = new IntersectionObserver(
-      ([entry]) => setAnswerDetailVisible(entry?.isIntersecting ?? true),
-      { threshold: 0 },
-    );
-    observer.observe(detail);
-    return () => observer.disconnect();
-  }, [answerBarFixed, hasQuestions]);
-  // 固定バー方式を使うか（可視とは分離）。
-  const useFixedBar = answerBarFixed && !hasQuestions;
-  // 固定バーを今表示するか（方式×可視）。
-  const showFixedBar = useFixedBar && answerDetailVisible;
   // 済みコメントの入力ハンドラ（【fix7】確認パネルの欄とカー
   // ド内「コメントを添える」の欄で共用）：state（doneComment）
   // と下書き保存を必ず共有し、どちらで書いても同じ文面になる。
@@ -7223,21 +7751,10 @@ function WaitingResponseActions({
     requestWaitingSwitchToLatest(item.id, ownerId);
   };
 
-  // 【item 69 subtask 2217、W4レビュー指摘の修正】祝
-  // 福アニメーション中（celebrating）は閉じ操作を弾く。
-  // 確定ボタンと「キャンセル」は celebrating 中に無効化
-  // 済みだが、ActionSheet の onClose（背景タップ・×・
-  // 下スワイプ）と Escape は直接 closePanel を呼ぶため、
-  // ここで弾かないと再生中の祝福が途中で切れる。閉じは
-  // 祝福タイマー（confirmDone 側）が行う。タイマーが握る
-  // closePanel は celebrating が false の時点のクロージャ
-  // のため、ガードに引っかからず閉じられる。
-  const [celebrating, setCelebrating] = useState(false);
   const closePanel = useCallback(() => {
-    if (celebrating) return;
     setOpened(null);
     setEditing(item.id, false);
-  }, [item.id, setEditing, celebrating]);
+  }, [item.id, setEditing]);
 
   // パネル状態の最新値を effect から読むための ref（フォーム
   // 側の panelOpenRef と同じ理由：クリーンアップや購読が作
@@ -7361,8 +7878,7 @@ function WaitingResponseActions({
      入力保持になる。動きを減らす設定では祝福を省いて即時に
      閉じる。 */
   const reducedMotion = usePrefersReducedMotion();
-  // 祝福アニメーションのタイマー（宣言は closePanel より前の
-  // celebrating の側へ移した。sub 2217）。
+  const [celebrating, setCelebrating] = useState(false);
   const celebrateTimer = useRef<number | null>(null);
   useEffect(
     () => () => {
@@ -7536,6 +8052,13 @@ function WaitingResponseActions({
   // い依頼へその場で引き継ぐ導線の表示条件に使う。
   const panelStale =
     requestChanged || instructionChanged || answerScopeChanged;
+  // 送れなかった応答の送り直し先（item 139 subtask 1869）：新
+  // しい依頼が開いていて、応答ボタンが有効なときだけ、カード上
+  // の未送信の控えから「新しい依頼に答える」ボタンを出す。
+  const staleRespondRequestId =
+    latestRequest != null && latestRequest.published
+      ? latestRequestId
+      : null;
 
   // エラーの告知。パネルが開いている間はパネル内に、閉じている間は
   // ボタン行の上に出す（同じ告知を二重にマウントしない）。
@@ -7655,11 +8178,11 @@ function WaitingResponseActions({
       {hasPendingOp && (
         <div className="mb-2 flex flex-wrap items-center gap-2">
           <p className="text-sm font-bold" style={{ color: "var(--waiting-text)" }} role="status">
-            {pendingOps.some(
-              (o) => o.itemId === item.id && o.state === "pending" && o.memoryOnly,
-            )
+            {pendingMemoryUnpersisted
               ? "この応答は同期待ちです。端末への保存ができない環境のため、このページを開いている間に自動で送信します（画面上部のバナーでも状態を確認できます）。"
-              : "この応答は端末に保存済み・同期待ちです。通信が戻り次第、自動で送信します（画面上部のバナーでも状態を確認できます）。"}
+              : pendingMemoryPersisted
+                ? "この応答は端末に控えを保存済み・同期待ちです。通信が戻り次第、自動で送信します（画面上部のバナーでも状態を確認できます）。"
+                : "この応答は端末に保存済み・同期待ちです。通信が戻り次第、自動で送信します（画面上部のバナーでも状態を確認できます）。"}
           </p>
           {/* 手動の再送ボタン（subtask 660）：本人が見ているカードの
               同期待ち表示からも、その場で再送を試みられるようにする。
@@ -7723,6 +8246,15 @@ function WaitingResponseActions({
           <p className="text-sm font-bold" style={{ color: "var(--waiting-text)" }} role="status">
             済みにしました。送信まであと{graceSecondsLeft}秒（取り消せます）
           </p>
+          {/* 押した直後に分かる表示（item 139 subtask 1869）：端末
+              への保存も退避ストアへの逃がしもできず、メモリ保持だ
+              けの「済」は、このページを閉じると失われる。猶予の間
+              にその場で知らせる（退避が確認できたら文言は消える）。 */}
+          {graceOp.memoryOnly && !graceOp.evacPersisted && (
+            <p className="w-full text-sm font-bold" style={{ color: "var(--waiting-text)" }} role="alert">
+              端末への保存ができない環境のため、このページを閉じるとこの応答は失われます。送信されるまでページを開いたままにしてください。
+            </p>
+          )}
           <button
             type="button"
             aria-label={`「${item.title}」の済みを取り消す`}
@@ -7733,243 +8265,26 @@ function WaitingResponseActions({
           </button>
         </div>
       )}
-    </>
-  );
-  // 【item 69 subtask 1882、W4】確認パネル（済／やり直し）の
-  // 中身。置き場で包み方が変わる：一覧・インライン時は従来の
-  // CollapsibleRegion、詳細の固定バー時は下から出る小さい
-  // シート（ActionSheet）。中身（お知らせ・完了する確認の表示・
-  // コメント欄＋確定ボタン）は両方で同じにする。コメントは済み
-  // が任意・やり直しが必須のまま（2026-11-18 の本人決定と
-  // 2045 統合案の扱いを維持。W4 の「コメント任意」はシートの
-  // 欄が任意入力であること＝済み側の扱いで、やり直しの必須を
-  // 緩めるものではない）。
-  const panelBody = (
-    <>
-    {notices}
-    {confirmingDone && (
-      <>
-        {/* 確定前に実際の対象を表示する（item 139 subtask
-            1330、Codex先生の再々々レビュー指摘・高1）：この
-            「済み」で完了する確認のタイトルを、パネルを開い
-            た時点の表示そのままに出す。照合値もこの表示から
-            作っているため、ここに出ている範囲と応答範囲は一
-            致する。 */}
-        {opened && (
-          <p className="mb-2 text-sm text-[var(--text)]">
-            <span className="font-bold">完了する確認：</span>
-            {opened.scopeTitles.length > 0
-              ? opened.scopeTitles.join("、")
-              : "なし（依頼だけが解決されます）"}
-          </p>
-        )}
-        <p className="mb-2 text-sm text-[var(--text)]">
-          {item.status === "対応待ち"
-            ? "この対応を「済み」にしますか？（確認系のサブタスクが完了になり、キュー内に戻ります）"
-            : "この対応を「済み」にしますか？（確認系のサブタスクが完了になります）"}
-        </p>
-        {/* 済みコメント（INBOX ステージ3、subtask 1632 の本体）：
-            任意入力で、空のままでも済みにできる。グローが出た／
-            出なかった等の結果を済みと一緒に残すための欄。
-            入力は下書きとして端末に保存される（subtask 1818）：
-            パネルを閉じても・再描画されても、次に開いたときに
-            復元される。消えるのは確定送信が保存できたときだけ。 */}
-        <label
-          className="mb-1 block text-sm font-bold text-[var(--text)]"
-          htmlFor={`done-comment-${item.id}-${instanceSuffix}`}
-        >
-          コメント（任意）
-        </label>
-        <textarea
-          id={`done-comment-${item.id}-${instanceSuffix}`}
-          value={doneComment}
-          onChange={(e) => handleDoneCommentChange(e.target.value)}
-          rows={3}
-          placeholder="例：グローは出ませんでした"
-          className="vis-input w-full rounded-xl border px-3 py-2 text-base"
-        />
-        <div className="mt-2 flex gap-2">
-          {/* 確定ボタンは主ボタンと同じ vis-done-btn に揃える
-              （item 139 subtask 1780）。完了の意味色（--done、
-              暖灰）を背景に使うと、押せるのにグレーアウトして
-              押せないように見えた。高さも段5-2で主ボタンと
-              同じ 50px に統一した。 */}
-          <button
-            type="button"
-            aria-label={`「${item.title}」を済みとして確定する`}
-            disabled={!confirmingDone || submitDisabled || celebrating}
-            onClick={confirmDone}
-            className="vis-done-btn relative min-h-[50px] flex-1 overflow-hidden rounded-full px-3 text-base font-extrabold disabled:opacity-50"
-          >
-            {celebrating ? (
-              <>
-                {/* 祝福（段7-C-1、7C-1）：円形フィルが広がり、
-                    チェックが描画される。再生後にパネルが
-                    閉じる（confirmDone 側のタイマー）。 */}
-                <span
-                  aria-hidden="true"
-                  className="vis-done-fill absolute inset-0"
-                  style={{ background: "var(--text)" }}
-                />
-                <svg
-                  aria-hidden="true"
-                  viewBox="0 0 24 24"
-                  className="relative mx-auto block h-6 w-6"
-                  fill="none"
-                >
-                  <path
-                    className="vis-done-check-path"
-                    pathLength={1}
-                    d="M4 12.5l5 5L20 6.5"
-                    stroke="var(--surface)"
-                    strokeWidth={2.6}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </svg>
-              </>
-            ) : (
-              "済みにする"
-            )}
-          </button>
-          <button
-            type="button"
-            aria-label="済みの確認をやめる"
-            disabled={celebrating}
-            onClick={closePanel}
-            className="min-h-11 flex-1 rounded-full border border-[var(--border)] px-3 text-base font-bold text-[var(--dim)] disabled:opacity-50"
-          >
-            キャンセル
-          </button>
-        </div>
-      </>
-    )}
-    {redoOpen && (
-      <>
-        {otherDrafts.length > 0 && (
-          <details className="mb-2 text-sm">
-            <summary>別の依頼・旧版の下書き</summary>
-            {otherDrafts.map((other) => (
-              <div key={other.key} className="mt-2 rounded-lg border border-[var(--border)] p-2">
-                <p className="whitespace-pre-wrap break-words">{other.comment}</p>
-                <CopyButton
-                  text={() => other.comment}
-                  label="下書きをコピー"
-                  ariaLabel={other.legacy ? "旧版の下書きをコピー" : "別の依頼の下書きをコピー"}
-                />
-              </div>
-            ))}
-          </details>
-        )}
-        <label
-          className="mb-1 block text-sm font-bold text-[var(--text)]"
-          htmlFor={`redo-comment-${item.id}-${instanceSuffix}`}
-        >
-          やり直しの内容（何をどう直してほしいか）
-        </label>
-        <textarea
-          id={`redo-comment-${item.id}-${instanceSuffix}`}
-          value={comment}
-          onChange={(e) => {
-            if (!openedRequestId || !redoOpen) return;
-            const text = e.target.value;
-            if (text === "") {
-              setDraft(null);
-              if (draft) setDraftStorageFailed(!clearRedoDraft(item.id, openedRequestId, draft.revision));
-              return;
-            }
-            const next = { comment: text, revision: newOperationId() };
-            setDraft(next);
-            setDraftStorageFailed(!saveRedoDraft(item.id, openedRequestId, next));
-          }}
-          rows={3}
-          placeholder="例：吹き出しがまだ右端で潰れます"
-          className="vis-input w-full rounded-xl border px-3 py-2 text-base"
-        />
-        <div className="mt-2 flex gap-2">
-          <button
-            type="button"
-            aria-label={`「${item.title}」のやり直しコメントを送信する`}
-            disabled={!redoOpen || submitDisabled || comment.trim() === ""}
-            onClick={() => savePendingResponse("redo")}
-            className="vis-done-btn min-h-[50px] flex-1 rounded-full px-3 text-base font-extrabold disabled:opacity-50"
-          >
-            送信
-          </button>
-          <button
-            type="button"
-            aria-label="やり直し入力をやめる"
-            onClick={() => {
-              if (!redoOpen) return;
-              if (draft && openedRequestId) {
-                clearRedoDraft(item.id, openedRequestId, draft.revision);
-              }
-              setDraft(null);
-              closePanel();
-            }}
-            className="min-h-11 flex-1 rounded-full border border-[var(--border)] px-3 text-base font-bold text-[var(--dim)] disabled:opacity-50"
-          >
-            キャンセル
-          </button>
-        </div>
-      </>
-    )}
+      {/* 送れなかった応答の控えをカード上にも出す（item 139
+          subtask 1869：sub 1816 の調査 方針5）。バナーにしか出な
+          かった stale／closed-by-other／comment-unrecorded の預
+          かりを、応答したカード自体にも出す。 */}
+      <WaitingUndeliveredOpNotice
+        item={item}
+        respondRequestId={staleRespondRequestId}
+        onRespond={
+          buttonsDisabled
+            ? undefined
+            : (op) => openPanel(op.kind, latestItem ?? item, { force: true })
+        }
+      />
     </>
   );
   // 【subtask 2028、くろにゃん処方④】この上の線が、対応待ち詳細
   // で残す唯一の仕切り線（ボタンの上の1本）。細かい仕切り線は
   // 他に無い。まとまりの間は20px（mt-5）。
-  // 【item 69 subtask 1882、W4】済／やり直しの主ボタン2本。寸法
-  // は置き場で変わる：一覧・インライン時は従来どおり 44px・均
-  // 等幅・丸ピル・15px。詳細の固定バー時は仕様どおり 52px・
-  // 角丸12px・文字16px・幅 やり直し4：済み6。挙動（無効条件・
-  // 開くパネル・aria-label）は両方で同じ。並びは JSX の順＝画面
-  // の順（左＝やり直し、右＝済み）で Tab 順を表示順に合わせる
-  // （subtask 1663、レビュー指摘9）。
-  const answerButtons = (
-    <>
-      {/* 【item 69 subtask 2045 fix8】カード側で差し替えを検知して
-          いる間は主ボタンを無効化する。検知を素通りして最新版の
-          パネルを開き直すと、request_id が変わった場合はカードで
-          書いたコメントが無言で消え、版だけ変わった場合は旧版を
-          見て書いたコメントが新版への承認として警告なしで送れて
-          しまう。告知と切り替えボタンで切り替えを促し、パネル側
-          の requestChanged と同じく「この画面からは送信できない」
-          で止める（openPanel 内の表示＝最新チェックも従来どおり
-          最後の砦として残る）。 */}
-      <button
-        type="button"
-        aria-label={`「${item.title}」のやり直しを依頼する`}
-        disabled={buttonsDisabled || cardRequestChanged}
-        onClick={() => openPanel("redo")}
-        className={
-          useFixedBar
-            ? "vis-redo-btn h-[52px] flex-[4] rounded-xl px-3 text-base font-extrabold disabled:opacity-50"
-            : "vis-redo-btn min-h-[44px] flex-1 rounded-full px-3 text-[15px] font-extrabold disabled:opacity-50"
-        }
-      >
-        ↩ やり直し
-      </button>
-      <button
-        type="button"
-        aria-label={`「${item.title}」を済みにする`}
-        disabled={buttonsDisabled || cardRequestChanged}
-        onClick={() => openPanel("done")}
-        className={
-          useFixedBar
-            ? "vis-done-btn h-[52px] flex-[6] rounded-xl px-3 text-base font-extrabold disabled:opacity-50"
-            : "vis-done-btn min-h-[44px] flex-1 rounded-full px-3 text-[15px] font-extrabold disabled:opacity-50"
-        }
-      >
-        ✓ 済み
-      </button>
-    </>
-  );
   return (
-    <div
-      ref={rootRef}
-      className="mt-5 border-t border-[var(--border)] pt-3"
-    >
+    <div className="mt-5 border-t border-[var(--border)] pt-3">
       {!panelOpen && notices}
       {hasQuestions ? (
         /* 構造化質問はカード内に直置き（item 69 subtask 2045、
@@ -8024,47 +8339,40 @@ function WaitingResponseActions({
               vis-done-btn／vis-redo-btn に統一する。
               【subtask 2007】明るい面のカード（.vis-waiting-card）内
               では確認エリアの面は無効化され、ボタンはカードの面に
-              直接並ぶ（箱の中の箱にしない）。
-              【item 69 subtask 1882、W4】詳細側ではこの行を下部タブ
-              （章レール）のすぐ上に固定した回答バーにする。バーは
-              画面下端に fixed で置き、章レール（52px＋セーフエリア）
-              の上に12pxの間隔を空ける。ボタンはカードの橙グラデー
-              ションと同じ地の浮いた面に並べ、vis-done-btn／
-              vis-redo-btn の見た目（済み＝主色の塗り、やり直し＝
-              枠線）をそのまま保つ。バーが画面に残るのは詳細が
-              見えている間だけ（showFixedBar＝方式×可視）。見え
-              ていない間はバーだけ出さず、インライン行へは戻さ
-              ない（sub 2217、レビュー指摘1の修正。戻すと行の
-              挿入・消滅で高さが変わりガタつく）。 */}
-          {useFixedBar ? (
-            // 固定バー方式のときは、詳細が画面外に出てもインライン
-            // へ戻さない。見えていない間はバーだけ描かない。
-            showFixedBar && (
-              <div
-                className="vis-answerbar pointer-events-none fixed inset-x-0 z-40"
-                style={{
-                  bottom:
-                    "calc(52px + max(12px, env(safe-area-inset-bottom, 0px)) + 12px)",
-                }}
+              直接並ぶ（箱の中の箱にしない）。 */}
+          <div className="vis-confirm-area">
+            <div className="flex gap-2">
+              {/* 【item 69 subtask 2045 fix8】カード側で差し替
+                  えを検知している間は主ボタンを無効化する。検
+                  知を素通りして最新版のパネルを開き直すと、
+                  request_id が変わった場合はカードで書いたコ
+                  メントが無言で消え、版だけ変わった場合は旧版
+                  を見て書いたコメントが新版への承認として警告
+                  なしで送れてしまう。告知と切り替えボタンで切
+                  り替えを促し、パネル側の requestChanged と同
+                  じく「この画面からは送信できない」で止める
+                  （openPanel 内の表示＝最新チェックも従来どお
+                  り最後の砦として残る）。 */}
+              <button
+                type="button"
+                aria-label={`「${item.title}」のやり直しを依頼する`}
+                disabled={buttonsDisabled || cardRequestChanged}
+                onClick={() => openPanel("redo")}
+                className="vis-redo-btn min-h-[44px] flex-1 rounded-full px-3 text-[15px] font-extrabold disabled:opacity-50"
               >
-                <div className="pointer-events-auto mx-auto max-w-3xl px-4">
-                  <div
-                    className="flex gap-3 rounded-xl p-2"
-                    style={{
-                      background: "var(--waiting-grad)",
-                      boxShadow: "var(--sheet-shadow)",
-                    }}
-                  >
-                    {answerButtons}
-                  </div>
-                </div>
-              </div>
-            )
-          ) : (
-            <div className="vis-confirm-area">
-              <div className="flex gap-2">{answerButtons}</div>
+                ↩ やり直し
+              </button>
+              <button
+                type="button"
+                aria-label={`「${item.title}」を済みにする`}
+                disabled={buttonsDisabled || cardRequestChanged}
+                onClick={() => openPanel("done")}
+                className="vis-done-btn min-h-[44px] flex-1 rounded-full px-3 text-[15px] font-extrabold disabled:opacity-50"
+              >
+                ✓ 済み
+              </button>
             </div>
-          )}
+          </div>
           {/* 【fix7、ディベート統合案の質問なし仕様】「コメント
               を添える」を、済／やり直しの主ボタンより控えめな
               独立した導線として確認エリアの下に置く。押した時
@@ -8105,45 +8413,178 @@ function WaitingResponseActions({
           </CollapsibleRegion>
         </>
       )}
-      {useFixedBar ? (
-        /* 【item 69 subtask 1882、W4】固定バーのタップでは、
-           コメント欄をカード内のインライン展開ではなく下から
-           出る小さいシートで受ける（約3行のコメント欄＋確定
-           ボタン）。シートの閉じ方（×・下スワイプ・外側タップ・
-           Escape）は ActionSheet の共通仕様。
-           【sub 2217、レビュー指摘1の修正】分岐は可視
-           （showFixedBar）ではなく方式（useFixedBar）で行う。
-           シートが開いている間（panelOpen）は詳細が画面外に
-           出ても ActionSheet をアンマウントしない（入力中の
-           シートが消えて CollapsibleRegion へ移る事故を防ぐ）。
-           ActionSheet 自体が open で開閉を担うため、方式が
-           固定の間はこの分岐は変わらない。 */
-        <ActionSheet
-          open={panelOpen}
-          onClose={closePanel}
-          ariaLabel={`「${item.title}」の回答`}
-          header={
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-[15px] font-bold leading-snug text-[var(--text)]">
-                {opened?.kind === "done"
-                  ? "済みにする"
-                  : opened?.kind === "redo"
-                    ? "やり直しを依頼する"
-                    : "回答する"}
-              </span>
-              <span className="block truncate text-xs text-[var(--dim)]">
-                {item.title}
-              </span>
-            </span>
-          }
-        >
-          {panelBody}
-        </ActionSheet>
-      ) : (
-        <CollapsibleRegion open={panelOpen} speed="fast">
-          <div className="pt-3">{panelBody}</div>
-        </CollapsibleRegion>
-      )}
+      <CollapsibleRegion open={panelOpen} speed="fast">
+        <div className="pt-3">
+          {notices}
+          {confirmingDone && (
+            <>
+              {/* 確定前に実際の対象を表示する（item 139 subtask
+                  1330、Codex先生の再々々レビュー指摘・高1）：この
+                  「済み」で完了する確認のタイトルを、パネルを開い
+                  た時点の表示そのままに出す。照合値もこの表示から
+                  作っているため、ここに出ている範囲と応答範囲は一
+                  致する。 */}
+              {opened && (
+                <p className="mb-2 text-sm text-[var(--text)]">
+                  <span className="font-bold">完了する確認：</span>
+                  {opened.scopeTitles.length > 0
+                    ? opened.scopeTitles.join("、")
+                    : "なし（依頼だけが解決されます）"}
+                </p>
+              )}
+              <p className="mb-2 text-sm text-[var(--text)]">
+                {item.status === "対応待ち"
+                  ? "この対応を「済み」にしますか？（確認系のサブタスクが完了になり、キュー内に戻ります）"
+                  : "この対応を「済み」にしますか？（確認系のサブタスクが完了になります）"}
+              </p>
+              {/* 済みコメント（INBOX ステージ3、subtask 1632 の本体）：
+                  任意入力で、空のままでも済みにできる。グローが出た／
+                  出なかった等の結果を済みと一緒に残すための欄。
+                  入力は下書きとして端末に保存される（subtask 1818）：
+                  パネルを閉じても・再描画されても、次に開いたときに
+                  復元される。消えるのは確定送信が保存できたときだけ。 */}
+              <label
+                className="mb-1 block text-sm font-bold text-[var(--text)]"
+                htmlFor={`done-comment-${item.id}-${instanceSuffix}`}
+              >
+                コメント（任意）
+              </label>
+              <textarea
+                id={`done-comment-${item.id}-${instanceSuffix}`}
+                value={doneComment}
+                onChange={(e) => handleDoneCommentChange(e.target.value)}
+                rows={3}
+                placeholder="例：グローは出ませんでした"
+                className="vis-input w-full rounded-xl border px-3 py-2 text-base"
+              />
+              <div className="mt-2 flex gap-2">
+                {/* 確定ボタンは主ボタンと同じ vis-done-btn に揃える
+                    （item 139 subtask 1780）。完了の意味色（--done、
+                    暖灰）を背景に使うと、押せるのにグレーアウトして
+                    押せないように見えた。高さも段5-2で主ボタンと
+                    同じ 50px に統一した。 */}
+                <button
+                  type="button"
+                  aria-label={`「${item.title}」を済みとして確定する`}
+                  disabled={!confirmingDone || submitDisabled || celebrating}
+                  onClick={confirmDone}
+                  className="vis-done-btn relative min-h-[50px] flex-1 overflow-hidden rounded-full px-3 text-base font-extrabold disabled:opacity-50"
+                >
+                  {celebrating ? (
+                    <>
+                      {/* 祝福（段7-C-1、7C-1）：円形フィルが広がり、
+                          チェックが描画される。再生後にパネルが
+                          閉じる（confirmDone 側のタイマー）。 */}
+                      <span
+                        aria-hidden="true"
+                        className="vis-done-fill absolute inset-0"
+                        style={{ background: "var(--text)" }}
+                      />
+                      <svg
+                        aria-hidden="true"
+                        viewBox="0 0 24 24"
+                        className="relative mx-auto block h-6 w-6"
+                        fill="none"
+                      >
+                        <path
+                          className="vis-done-check-path"
+                          pathLength={1}
+                          d="M4 12.5l5 5L20 6.5"
+                          stroke="var(--surface)"
+                          strokeWidth={2.6}
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                    </>
+                  ) : (
+                    "済みにする"
+                  )}
+                </button>
+                <button
+                  type="button"
+                  aria-label="済みの確認をやめる"
+                  disabled={celebrating}
+                  onClick={closePanel}
+                  className="min-h-11 flex-1 rounded-full border border-[var(--border)] px-3 text-base font-bold text-[var(--dim)] disabled:opacity-50"
+                >
+                  キャンセル
+                </button>
+              </div>
+            </>
+          )}
+          {redoOpen && (
+            <>
+              {otherDrafts.length > 0 && (
+                <details className="mb-2 text-sm">
+                  <summary>別の依頼・旧版の下書き</summary>
+                  {otherDrafts.map((other) => (
+                    <div key={other.key} className="mt-2 rounded-lg border border-[var(--border)] p-2">
+                      <p className="whitespace-pre-wrap break-words">{other.comment}</p>
+                      <CopyButton
+                        text={() => other.comment}
+                        label="下書きをコピー"
+                        ariaLabel={other.legacy ? "旧版の下書きをコピー" : "別の依頼の下書きをコピー"}
+                      />
+                    </div>
+                  ))}
+                </details>
+              )}
+              <label
+                className="mb-1 block text-sm font-bold text-[var(--text)]"
+                htmlFor={`redo-comment-${item.id}-${instanceSuffix}`}
+              >
+                やり直しの内容（何をどう直してほしいか）
+              </label>
+              <textarea
+                id={`redo-comment-${item.id}-${instanceSuffix}`}
+                value={comment}
+                onChange={(e) => {
+                  if (!openedRequestId || !redoOpen) return;
+                  const text = e.target.value;
+                  if (text === "") {
+                    setDraft(null);
+                    if (draft) setDraftStorageFailed(!clearRedoDraft(item.id, openedRequestId, draft.revision));
+                    return;
+                  }
+                  const next = { comment: text, revision: newOperationId() };
+                  setDraft(next);
+                  setDraftStorageFailed(!saveRedoDraft(item.id, openedRequestId, next));
+                }}
+                rows={3}
+                placeholder="例：吹き出しがまだ右端で潰れます"
+                className="vis-input w-full rounded-xl border px-3 py-2 text-base"
+              />
+              <div className="mt-2 flex gap-2">
+                <button
+                  type="button"
+                  aria-label={`「${item.title}」のやり直しコメントを送信する`}
+                  disabled={!redoOpen || submitDisabled || comment.trim() === ""}
+                  onClick={() => savePendingResponse("redo")}
+                  className="vis-done-btn min-h-[50px] flex-1 rounded-full px-3 text-base font-extrabold disabled:opacity-50"
+                >
+                  送信
+                </button>
+                <button
+                  type="button"
+                  aria-label="やり直し入力をやめる"
+                  onClick={() => {
+                    if (!redoOpen) return;
+                    if (draft && openedRequestId) {
+                      clearRedoDraft(item.id, openedRequestId, draft.revision);
+                    }
+                    setDraft(null);
+                    closePanel();
+                  }}
+                  className="min-h-11 flex-1 rounded-full border border-[var(--border)] px-3 text-base font-bold text-[var(--dim)] disabled:opacity-50"
+                >
+                  キャンセル
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      </CollapsibleRegion>
     </div>
   );
 }
@@ -9508,6 +9949,15 @@ export function ItemCard({
   // 非表示からの復帰：状態を「ステータスなし」に戻し、実績の終了を
   // 取り消す（終了日時が残っていると実効ステータスが「完了」に
   // 戻ってしまう）。
+  // キューの「前へ」「後ろへ」（subtask 2161）：押した瞬間にキャッシュ
+  // 内の順位を入れ替える楽観的更新にし、保存は裏で行う。成功後に
+  // ["items"] 全体を invalidate しない（数MB級の全件再取得・再描画が
+  // 応答の遅さの主因だった）。サマリ・全件とも5秒ポーリングがあるため
+  // サーバーの確定値はそちらで追随する。保存に失敗したら元の並びへ
+  // 戻してカード内に知らせる。サーバーが moved:false を返した場合
+  // （端にいる・固定中の案件との入れ替え）は実際には動いていない
+  // ので、エラーにはせず楽観的反映だけを取り消す。
+  const [moveRankError, setMoveRankError] = useState<string | null>(null);
   const moveRank = useMutation({
     mutationFn: async (direction: "up" | "down") =>
       await api.moveItemRank({
@@ -9518,8 +9968,21 @@ export function ItemCard({
         // 送り直すため、試行ごとに生成する。
         operation_id: crypto.randomUUID(),
       }),
-    onSuccess: () =>
-      void queryClient.invalidateQueries({ queryKey: ["items"] }),
+    onMutate: async (direction) => {
+      setMoveRankError(null);
+      return await beginOptimisticMoveRank(queryClient, item.id, direction);
+    },
+    onError: (e, _direction, context) => {
+      rollbackOptimisticMoveRank(queryClient, context);
+      const detail =
+        e instanceof Error ? e.message.replace(/^moveItemRank: /, "") : String(e);
+      setMoveRankError(
+        `並べ替えを保存できませんでした。元の順序に戻しました。${detail ? `（${detail}）` : ""}`,
+      );
+    },
+    onSuccess: (result, _direction, context) => {
+      if (!result.moved) rollbackOptimisticMoveRank(queryClient, context);
+    },
   });
   const restore = useMutation({
     mutationFn: async () =>
@@ -10076,6 +10539,18 @@ export function ItemCard({
           </div>
         </div>
       )}
+      {/* 並べ替えの保存失敗（subtask 2161）：楽観的更新を取り消した
+          ことをカードの先頭で知らせる。押した入口（操作シート／
+          ヘッダーメニュー／▲▼）によらずここへ出す。 */}
+      {moveRankError && (
+        <p
+          className="mb-2 text-xs font-bold"
+          style={{ color: "var(--prio-high)" }}
+          role="alert"
+        >
+          {moveRankError}
+        </p>
+      )}
       <div className="flex items-start gap-2.5">
         {/* 順位数字の大きさ（段6-3、仕様 §9.7）：一覧ではキュー行と
             同じ 52px に統一する。確認依頼カード（ヒーロー）では
@@ -10394,6 +10869,13 @@ export function ItemCard({
                     onCollapse={() => setExpanded(false)}
                   />
                 </div>
+              )}
+              {/* 送れなかった応答の控え（item 139 subtask 1869）：応答
+                  ボタンの無いカード（一覧タブ等）でも、stale 等の預か
+                  りはカード上に直接出す。送り直しは確認タブのカード側
+                  に任せるため、ここでは送り直しボタンは出さない。 */}
+              {!waitingResponse && (
+                <WaitingUndeliveredOpNotice item={item} respondRequestId={null} />
               )}
             </>
           ) : (
@@ -11689,8 +12171,8 @@ function isSubtaskWorking(s: Subtask, now: Date): boolean {
 export type LiveSub = SummaryItem["live_subtasks"][number];
 
 /** 作業中サブタスクのうち最も遅く開始したもの（同時なら ID が小さいもの）。
-    ItemCard の作業中表示、キュー行、作業中タイルで使う。 */
-function latestStartedLiveSub(subs: LiveSub[]): LiveSub | null {
+    ItemCard の作業中表示、キュー行、作業中タイルで同じ物差しを使う。 */
+function latestStartedLiveSub(subs: readonly LiveSub[]): LiveSub | null {
   let best: LiveSub | null = null;
   let bestStart = -Infinity;
   for (const s of subs) {
@@ -11747,6 +12229,29 @@ function sWorkingAssignmentCount(item: SummaryItem): number {
     mains.add(main);
   }
   return mains.size;
+}
+
+// 案件ごとの「開始記録に裏付けられた割り当て数」を、共通状態
+// （workingAssignments）から数える（subtask 2107 のレビュー
+// 修正、2026-12-02、第2ゲーム最終仕様の項目9・8）：
+// sWorkingAssignmentCount は live_subtasks の主担当しか数え
+// ないため、プレゼンス経由で開始記録へ参加している外部AIが
+// キュー側の件数から落ちていた。タイル側（PeopleStrip）と
+// 同じ割り当て一覧から、live なサブタスクを持つ割り当てだけ
+// を案件ごとに数えることで、参加者も含めて両側の件数を揃
+// える。liveSubs を持たない割り当て（プレゼンスだけの所在）
+// は、仕様項目2（開始記録のない稼働は作業中件数に入れない）
+// に従い数えない。その所在のタイル自体は、別枠（「作業記録
+// の確認中」）の実装までは従来どおりライブ面に出る。
+export function linkedAssignmentCountByItem(
+  assignments: readonly WorkingAssignment[],
+): Map<number, number> {
+  const counts = new Map<number, number>();
+  for (const a of assignments) {
+    if (a.liveSubs.length === 0) continue;
+    counts.set(a.itemId, (counts.get(a.itemId) ?? 0) + 1);
+  }
+  return counts;
 }
 
 function sItemRange(item: SummaryItem, now: Date): EffRange {
@@ -12292,9 +12797,11 @@ export function ItemDetailHeader({
                   <InboxStatusLabel status={effStatus} />
                 )}
                 {item.rank_locked && item.rank != null && (
+                  /* subtask 2113：固定まわりは色相を持たせず
+                     --dim の無彩色へ寄せる（--accent は使わない）。 */
                   <span
                     className="text-xs font-bold"
-                    style={{ color: "var(--accent)" }}
+                    style={{ color: "var(--dim)" }}
                   >
                     固定中
                   </span>
@@ -12418,10 +12925,7 @@ export function QueueDetail({
       ? splitWaitingProcedure(detailNextText)
       : { blocks: [], okLine: null };
   return (
-    <div
-      data-queue-detail
-      className="px-5 pb-3 pt-1"
-    >
+    <div className="px-5 pb-3 pt-1">
       {/* 詳細ヘッダー（段7-A-4、仕様 §10.6）：順位・案件名・状態・
           メタ（カテゴリ・担当・期間・締切・更新）はここが担う。
           従来この直下にあった「期間：… ・ 担当：…」の1行は、
@@ -12495,7 +12999,6 @@ export function QueueDetail({
       {displayWaitingItem.waiting_request && (
         <div
           id={itemDetailWaitingAnchorId(item.id)}
-          data-waiting-answer-card
           style={{ scrollMarginTop: 150 }}
           className="vis-waiting-card mt-2.5 rounded-[var(--radius-lg)] px-4 pb-5 pt-3"
         >
@@ -12515,7 +13018,6 @@ export function QueueDetail({
             latestItem={item}
             onEditingChange={setWaitingEditing}
             okLine={detailOkLine}
-            answerBarFixed
           />
         </div>
       )}
@@ -12549,27 +13051,6 @@ export function QueueDetail({
           編集
         </button>
       </div>
-      {/* 【item 69 subtask 1882、W4】固定回答バーの分の下余白。
-          バー（52px）＋間隔12px＋章レール（52px＋セーフエリア）の
-          高さだけ本文末尾を空け、固定バーとタブに末尾の内容が隠れ
-          ないようにする。質問つき依頼では固定バーが出ないため余白
-          も付けない。条件は WaitingResponseActions の
-          hasQuestions（`item.waiting_request?.questions ?? []` の
-          長さ）と同一の定義。片方だけ変えるとバーと余白がズレる
-          ため、変えるときは両方を一緒に変える（sub 2217 で確認）。
-          ここでは item={displayWaitingItem} で渡した側と同じ
-          displayWaitingItem を見ている。 */}
-      {displayWaitingItem.waiting_request &&
-        (displayWaitingItem.waiting_request.questions ?? []).length ===
-          0 && (
-          <div
-            aria-hidden="true"
-            style={{
-              height:
-                "calc(52px + 12px + 52px + max(12px, env(safe-area-inset-bottom, 0px)))",
-            }}
-          />
-        )}
     </div>
   );
 }
@@ -12623,6 +13104,12 @@ type QueueRowProps = {
   /** ワイド詳細列がある幅では、行内の展開詳細を出さず右列の
       詳細ペインに一本化する（同じ詳細を二重に描かない）。 */
   suppressInlineDetail?: boolean;
+  /** 作業中バッジの割り当て件数の上書き（subtask 2107 の
+      レビュー修正、2026-12-02）：共通状態（workingAssignments）
+      から数えた、その案件の開始記録に裏付けられた割り当て数
+      （プレゼンス経由の参加者を含む）。未指定なら従来どおり
+      sWorkingAssignmentCount（live_subtasks の主担当数）で数える。 */
+  workingAssignCountOverride?: number;
   /** キューの1枚シート（段7-A-2、仕様 §10.4）の中の行か。
       true のとき行は面クラス（.vis-row-surface）を付けず、面は
       シート側が持つ。⋯ の入口も浮く円形ボタンではなく flat
@@ -12678,6 +13165,7 @@ export function queueRowPropsEqual(
     prev.moveDownBlockedByLock === next.moveDownBlockedByLock &&
     prev.isNextCandidate === next.isNextCandidate &&
     prev.suppressInlineDetail === next.suppressInlineDetail &&
+    prev.workingAssignCountOverride === next.workingAssignCountOverride &&
     prev.inSheet === next.inSheet &&
     prev.onToggleRankLock === next.onToggleRankLock &&
     prev.onToggleQueueExcluded === next.onToggleQueueExcluded &&
@@ -12774,7 +13262,11 @@ export function firstNextLine(text: string | null | undefined): string | null {
   return null;
 }
 
-/** 畳んだキュー行には代表サブタスクの進捗を細いバーで表示する。 */
+/** 畳んだキュー行には代表サブタスクの進捗を細いバーで表示する。
+    代表は queueRowProgress（作業中は最新着手、無ければ詳細一覧の
+    先頭の未完了）で、進捗は共通の subtaskProgress（記録が無ければ
+    そのサブタスク自身の目安）。数字は出さない。展開時は詳細側の
+    表示が担うため、呼び出し側で出さない。 */
 function QueueRowProgressBar({
   item,
   now,
@@ -12828,6 +13320,7 @@ function QueueRowView({
   moveDownBlockedByLock,
   isNextCandidate,
   suppressInlineDetail,
+  workingAssignCountOverride,
   inSheet,
   onToggleRankLock,
   onToggleQueueExcluded,
@@ -12862,9 +13355,17 @@ function QueueRowView({
     working && workingSubs.some((s) => subtaskNeedsCheck({ ...s, done: false }, now));
   // 作業中バッジの件数は割り当て単位（案件×担当者）で出す
   // （2026-11-19、レビュー指摘1）。1件のときは従来どおりバッジだけ。
+  // 共通状態から数えた上書き（プレゼンス経由の参加者を含む）が
+  // 渡されていればそちらを使う（subtask 2107 のレビュー修正）。
   const workingAssignCount = working
-    ? sWorkingAssignmentCount(item)
+    ? (workingAssignCountOverride ?? sWorkingAssignmentCount(item))
     : 0;
+  // 作業中サブタスク名の主（subtask 2199、item 291 フェーズ2）：
+  // タイル側・行の進捗バーと同じ物差し（最も遅く開始した live
+  // サブタスク）で1件に絞る。行への表示は下の描画側。
+  const leadWorkingSub = working
+    ? latestStartedLiveSub(workingSubs)
+    : null;
   // 行の「次」（C1）：1行だけ出す。未開始サブタスクの先頭
   // （next_title）で、「次に着手」の印が付く行は着手可の先頭
   // （next_startable_title）を優先し、印と「次」が同じタスクを
@@ -13001,9 +13502,11 @@ function QueueRowView({
             並べ替えできる形にした。ドラッグ開始はグリリンの掴み
             操作だけに限定する（行の他の部分はタップ・スクロール
             用で、グリリンは touch-none のためスクロールとも競合
-            しない）。固定中の行は従来どおり掴めないため、グリリン
-            自体を出さない（左列の幅は固定なので、整列用の空
-            スロットは不要）。グリフは文字の「⠿」ではなく SVG の
+            しない）。固定中の行は従来どおり掴めないが、subtask
+            2113（2026-12-01 本人✅承認）でグリリン自体は消さず、
+            --faint 色＋掴めないカーソルの「掴めない見た目」で
+            残す形に変えた（消えたように見せないため。ポインタ
+            操作は付けない）。グリフは文字の「⠿」ではなく SVG の
             グリップ（§8.2）。 */}
         {!detailOpen && (
           <span className="flex w-[70px] shrink-0 flex-col items-center pt-2">
@@ -13040,6 +13543,19 @@ function QueueRowView({
                 onPointerCancel={onHandlePointerCancel}
                 onLostPointerCapture={onHandlePointerCancel}
                 className="flex h-11 w-11 shrink-0 cursor-grab touch-none select-none items-center justify-center text-[var(--dim)] active:cursor-grabbing"
+              >
+                <GripIcon size={20} />
+              </div>
+            )}
+            {draggable && item.rank_locked && (
+              /* subtask 2113（2026-12-01 本人✅承認）：固定行でも
+                 グリリンを消さず、「掴めない見た目」（--faint 色＋
+                 cursor-not-allowed）で残す。ポインタ操作は付けず、
+                 ドラッグ不可の挙動は従来どおり変えない。 */
+              <div
+                aria-hidden="true"
+                title="固定中のため掴めません"
+                className="flex h-11 w-11 shrink-0 cursor-not-allowed select-none items-center justify-center text-[var(--faint)]"
               >
                 <GripIcon size={20} />
               </div>
@@ -13083,11 +13599,14 @@ function QueueRowView({
                 /* C1：稼働状況の印（「次に着手」）はタイトル行へ。
                    メタ行に置くと2段目が増えるため。 */
                 <span className="ml-2 inline-block align-middle">
+                  {/* subtask 2113：「次に着手」バッジの紫（--accent
+                      経由）はやめ、--border の枠＋ --dim の文字で
+                      文字階層だけで表す。 */}
                   <span
                     className="rounded-full border px-1.5 py-px text-[11px] font-bold"
                     style={{
-                      borderColor: "var(--accent)",
-                      color: "var(--accent)",
+                      borderColor: "var(--border)",
+                      color: "var(--dim)",
                     }}
                   >
                     次に着手
@@ -13128,6 +13647,34 @@ function QueueRowView({
                 二重になるため廃止。 */}
             {workingSubs.length > 0 && !detailOpen && (
               <QueueRowWorkingFaces item={item} subs={workingSubs} now={now} />
+            )}
+            {/* 作業中サブタスク名の1行（subtask 2199、item 291
+                フェーズ2、2026-12-02）：畳んだキュー行には「次」
+                しか出ず、いま何を作業中かが行から読めないという
+                本人の指摘への対応。出すのは名前だけで、作業文・
+                進捗数字・推定は subtask 1827 の決定どおり行には
+                出さない（顔アイコンの並びも従来どおり）。複数件
+                作業中の時は、タイル側・行の進捗バーと同じ物差し
+                （最も遅く開始した1件）を主にし、残りは「ほか
+                ◯件」で示す。順位なし行は C1 の従来形を保つため、
+                「次」行・進捗バーと同じく順位あり行だけに出す。 */}
+            {!detailOpen && shownRank != null && leadWorkingSub && (
+              <span className="mt-1 flex min-w-0 items-baseline gap-1 text-xs leading-snug">
+                <span
+                  className="shrink-0 font-bold"
+                  style={{ color: "var(--working)" }}
+                >
+                  作業中：
+                </span>
+                <span className="min-w-0 flex-1 truncate text-[var(--text)]">
+                  {leadWorkingSub.title}
+                </span>
+                {workingSubs.length > 1 && (
+                  <span className="shrink-0 text-[var(--dim)]">
+                    ほか{workingSubs.length - 1}件
+                  </span>
+                )}
+              </span>
             )}
             {/* C1：畳んだキューカード（順位あり）は2段だけ（タイトル行＋
                 「次」1行＋バー）にするため、メタ行は順位なしの行
@@ -13206,7 +13753,9 @@ function QueueRowView({
               </span>
             )}
             {!detailOpen && <QueueCleanupDisplay item={item} />}
-            {/* 畳んだキューカードには代表サブタスクの進捗を出す。 */}
+            {/* キュー行の進捗バー：畳んだキューカードのときだけ
+                出す。順位なしの行には出さない。展開時は詳細側の
+                表示が担う。 */}
             {!detailOpen && shownRank != null && (
               <QueueRowProgressBar item={item} now={now} />
             )}
@@ -13297,7 +13846,9 @@ function QueueRowView({
               icon={
                 <span
                   style={{
-                    color: item.rank_locked ? "var(--accent)" : undefined,
+                    /* subtask 2113：鍵アイコンも固定まわりとして
+                       --dim の無彩色へ寄せる。 */
+                    color: item.rank_locked ? "var(--dim)" : undefined,
                   }}
                 >
                   <RankLockIcon locked={item.rank_locked} size={20} />
@@ -13487,6 +14038,7 @@ function NowNext({
   now,
   onEdit,
   peopleSlot,
+  workingAssignments,
   setQueueMembership,
   toggleQueueExcluded,
   queueOpsBusy,
@@ -13498,6 +14050,12 @@ function NowNext({
   now: Date;
   onEdit: (item: ItemScalars) => void;
   peopleSlot?: ReactNode;
+  // 共通の作業状態（App の workingAssignments、第2ゲーム最終
+  // 仕様の項目9）：キュー側の作業中件数（見出しの合計と行の
+  // バッジ）は、タイル側と同じこの割り当て一覧から数える
+  // （subtask 2107 のレビュー修正）。未指定なら従来どおり
+  // live_subtasks の主担当数（sWorkingAssignmentCount）で数える。
+  workingAssignments?: readonly WorkingAssignment[];
   // 展開行（詳細を開いている案件）の状態は App から受け取る
   // （段7-C-2、仕様 §10.11(b)）：NowNext はタブ切り替えで再
   // マウントされるため、内部 state だとタブ往復で開いていた
@@ -13608,7 +14166,7 @@ function NowNext({
   /* 順位なしの転職活動案件も転職活動欄で扱う（2026-11-20 の
      実画面確認での本人指摘、subtask 743）：guide39 では転職活動欄の
      対象が順位付き案件（rankedCareer）だけだったため、順位なしの
-     転職活動案件が「その他の案件」欄に混入していた。
+     転職活動案件（DAL 等）が「その他の案件」欄に混入していた。
      ここでは、その他欄に出ていたのと同じ条件（順位なし・ステータス
      なし・締切か開始予定日あり）の転職活動案件を転職活動欄側へ
      回す。対応待ちの転職活動案件は従来どおり対応待ち欄で扱い、
@@ -14158,6 +14716,18 @@ function NowNext({
     [],
   );
 
+  // 作業中件数（案件ごと）。rowList が描画時に参照するため、
+  // rowList の定義（と、それを呼ぶ otherRows）より前に初期化
+  // する。後方に置くと、初期化前に rowList 経由で触れて TDZ
+  // （Cannot access before initialization）で画面全体が落ちる。
+  const linkedAssignCountByItem = useMemo(
+    () =>
+      workingAssignments != null
+        ? linkedAssignmentCountByItem(workingAssignments)
+        : null,
+    [workingAssignments],
+  );
+
   const rowList = (list: SummaryItem[]) => (
     <ul className="space-y-2">
       {list.map((item) => (
@@ -14171,6 +14741,7 @@ function NowNext({
           onSetQueueMembership={setQueueMembership}
           queueOpsDisabled={queueOpsBusy}
           suppressInlineDetail={wideDetail}
+          workingAssignCountOverride={linkedAssignCountByItem?.get(item.id)}
         />
       ))}
     </ul>
@@ -14193,8 +14764,18 @@ function NowNext({
   // この件数を使う（再々審査指摘2）：順位付き案件が0件でも、順位
   // なし案件だけが作業中なら見出しに作業中件数を出し、「作業は
   // ありません」とは表示しない。
+  // 数え方（subtask 2107 のレビュー修正、2026-12-02）：共通状態
+  // （workingAssignments）が渡されていれば、案件ごとの件数は
+  // linkedAssignmentCountByItem（開始記録に裏付けられた割り当て
+  // 数、プレゼンス経由の参加者を含む）から引く。共通状態の対象
+  // 外の案件（非表示で人物欄の集計から外れている案件など）は、
+  // 従来どおり sWorkingAssignmentCount で数える。
+  // （linkedAssignCountByItem の実体は rowList の定義前に置く：
+  // rowList が描画時に参照するため。）
+  const assignmentCountFor = (item: SummaryItem): number =>
+    linkedAssignCountByItem?.get(item.id) ?? sWorkingAssignmentCount(item);
   const workingAssignmentTotal = openItems.reduce(
-    (acc, i) => acc + sWorkingAssignmentCount(i),
+    (acc, i) => acc + assignmentCountFor(i),
     0,
   );
 
@@ -14333,17 +14914,27 @@ function NowNext({
               return (
                 <Fragment key={item.id}>
                 {lockBoundary && (
+                  /* subtask 2113（2026-12-01 本人✅承認）：太いピル帯
+                     （--accent の地＋文字）はやめ、1px ヘアライン＋
+                     小さな鍵アイコン＋控えめな注記を地に直接置く形へ。
+                     固定まわりは色相を持たせず --dim 系の無彩色に寄せる。 */
                   <li
                     aria-hidden="true"
-                    className="flex items-center gap-1.5 rounded-lg px-3 py-1 text-[11px] font-bold"
-                    style={{
-                      background:
-                        "color-mix(in srgb, var(--accent) 10%, var(--surface))",
-                      color: "var(--accent)",
-                    }}
+                    className="flex items-center gap-2 px-3 py-0.5"
+                    style={{ color: "var(--dim)" }}
                   >
-                    <RankLockIcon locked size={12} />
-                    固定の境界 — この線はドラッグ／▲▼では越えられません
+                    <span
+                      className="h-px flex-1"
+                      style={{ background: "var(--border)" }}
+                    />
+                    <RankLockIcon locked size={11} />
+                    <span className="text-[10px]">
+                      固定の境界 — この線はドラッグ／▲▼では越えられません
+                    </span>
+                    <span
+                      className="h-px flex-1"
+                      style={{ background: "var(--border)" }}
+                    />
                   </li>
                 )}
                 <QueueRow
@@ -14355,6 +14946,7 @@ function NowNext({
                   displayRank={previewRankById.get(item.id) ?? undefined}
                   isNextCandidate={item.id === nextCandidateId}
                   suppressInlineDetail={wideDetail}
+                  workingAssignCountOverride={linkedAssignCountByItem?.get(item.id)}
                   inSheet
                   draggable
                   isDragging={renderedDrag?.id === item.id}
@@ -21707,8 +22299,9 @@ export function App() {
   // 単位は案件×担当者）。活動文の文面・案件リンクはここでは一切
   // 見ない（活動文は表示専用）。本人（ひろむ）は名簿にも集計にも
   // 入れない（PEOPLE_STRIP_EXCLUDED）。各割り当てには作業中サブ
-  // タスクの経路（route）も集めて載せ、PeopleStrip の種別ラベル
-  // 判定に使う（2026-11-20、subtask 670）。
+  // タスクの経路（route）も集めて載せる（当初は種別ラベルの判定
+  // 材料だったが、subtask 2122 でラベルは役割だけに一本化し、
+  // 経路は channels として別表示に使う）。
   const workingAssignments = useMemo(() => {
     const list: WorkingAssignment[] = [];
     const byKey = new Map<string, WorkingAssignment>();
@@ -21732,6 +22325,9 @@ export function App() {
         const existing = byKey.get(key);
         if (existing) {
           existing.routes.push(s.route);
+          const ch = channelFromRoute(s.route);
+          if (ch != null && !existing.channels.includes(ch))
+            existing.channels.push(ch);
           existing.liveSubs.push(s);
           for (const name of secondaryNames) existing.secondaryNames.add(name);
           continue;
@@ -21741,6 +22337,7 @@ export function App() {
         // 以外は案件名で示す。汎用行や他案件の保存分は、どのカード
         // にも配らない（2026-11-19、レビュー指摘2）。
         const storedEntry = storedByAssignment.get(key);
+        const firstChannel = channelFromRoute(s.route);
         const assignment: WorkingAssignment = {
           name: main,
           itemId: item.id,
@@ -21750,8 +22347,17 @@ export function App() {
               ? storedEntry.activity
               : `「${item.title}」作業中`,
           routes: [s.route],
+          channels: firstChannel != null ? [firstChannel] : [],
           secondaryNames: new Set(secondaryNames),
           liveSubs: [s],
+          // プレゼンスの裏付けは mergeAutoWorkingAssignments が
+          // 取り込む。所在確認中も同関数が立てる。
+          presenceStale: false,
+          presenceHeartbeatAt: null,
+          locating: false,
+          // タイル文は useMemo の末尾で組み立て直す（subtask 2114）。
+          // ここでは仮置きの false。
+          activityStale: false,
         };
         byKey.set(key, assignment);
         list.push(assignment);
@@ -21761,12 +22367,18 @@ export function App() {
     // （ブラウザ経由の外部AI・みゅーちゃんの直接作業など）を、
     // 重ならない範囲で割り当てへ足す。開始記録側が常に正で、
     // プレゼンスは表示の補助に留まる。
-    return mergeAutoWorkingAssignments(
+    const merged = mergeAutoWorkingAssignments(
       list,
       itemsQuery.data?.auto_working ?? [],
       baseItems,
       storedByAssignment,
     );
+    // （subtask 2114、第2ゲーム最終仕様の項目5）プレゼンス行の吸収
+    // が終わった後で、タイル文を live から組み立て直す。組み立て時
+    // に解決することで、1件目 subtask_id: null → 2件目ありの順で
+    // も live のサブタスク名が出る。古い活動文は使わず、更新漏れは
+    // activityStale として残す。
+    return resolveWorkingAssignmentActivities(merged, storedByAssignment);
   }, [baseItems, storedByAssignment, itemsQuery.data?.auto_working]);
 
   // 「いま動いている人」に人物として並ぶのは主担当だけ（2026-11-18）。
@@ -22301,6 +22913,7 @@ export function App() {
                 items={nowNextItems}
                 now={now}
                 onEdit={openEdit}
+                workingAssignments={workingAssignments}
                 setQueueMembership={setQueueMembership}
                 toggleQueueExcluded={toggleQueueExcluded}
                 queueOpsBusy={queueOpsBusy}
