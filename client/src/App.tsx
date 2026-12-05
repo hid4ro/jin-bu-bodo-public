@@ -251,7 +251,7 @@ import {
 // クライアント側のこの定数とサーバー側の CLIENT_BUILD_ID を必ず同じ
 // 値に更新すること。片方だけ変えると、開いている旧版が「新しい版が
 // 公開されています」と誤検知／未検知になる。
-const CLIENT_BUILD_ID = "20261205-progress-2328";
+const CLIENT_BUILD_ID = "20261206-waiting-sync-2245";
 
 export type Item = ApiResponse<typeof api, "listItems">["items"][number];
 // 保存されるステータスは 対応待ち／結果待ち／完了 の3つだけ。
@@ -7999,11 +7999,11 @@ function WaitingResponseActions({
       {hasPendingOp && (
         <div className="mb-2 flex flex-wrap items-center gap-2">
           <p className="text-sm font-bold" style={{ color: "var(--waiting-text)" }} role="status">
-            {pendingOps.some(
-              (o) => o.itemId === item.id && o.state === "pending" && o.memoryOnly,
-            )
-              ? "この応答は同期待ちです。端末への保存ができない環境のため、このページを開いている間に自動で送信します（画面上部のバナーでも状態を確認できます）。"
-              : "この応答は端末に保存済み・同期待ちです。通信が戻り次第、自動で送信します（画面上部のバナーでも状態を確認できます）。"}
+            {pendingOps.some((op) => op.itemId === item.id && op.state === "pending" && op.sendRejected)
+              ? "応答を記録できなかったため、自動再送を停止しました。応答の控えは残っています。"
+              : pendingOps.some((op) => op.itemId === item.id && op.state === "pending" && op.memoryOnly)
+                ? "応答の記録をサーバーで確認できていません。このページを開いている間に再送します。"
+                : "応答の記録をサーバーで確認できていません。応答は端末に保存済みです。"}
           </p>
           {/* 手動の再送ボタン（subtask 660）：本人が見ているカードの
               同期待ち表示からも、その場で再送を試みられるようにする。
@@ -8508,6 +8508,7 @@ type WaitingSyncRun = {
   stopped: boolean;
   resumeAfterStop: boolean;
   expedited: boolean;
+  skipRetryDelay: boolean;
   wakeRetry: (() => void) | null;
 };
 
@@ -8527,7 +8528,8 @@ export function selectWaitingOpsForPeriodicResume(
   runningIds: Pick<ReadonlySet<string>, "has">,
 ): PendingWaitingOp[] {
   return ops.filter(
-    (op) => op.state === "pending" && !runningIds.has(op.operationId),
+    (op) => op.state === "pending" &&
+      !op.sendRejected && !runningIds.has(op.operationId),
   );
 }
 
@@ -8564,7 +8566,11 @@ export function selectWaitingOpsForPeriodicResume(
    も、画面を開いたままなら最大でこの間隔分だけ遅れて新しい予算で
    届け直し続ける。短い再送の予算は各ループが持ち、マウント・
    'online'・再表示・定期再開では停止中の操作だけを始める。
-   手動再送は、短い待機をループごとに1回だけ前倒しできる。 */
+   サーバーが応答を明示的に拒否し、照会でも記録を確認できない
+   場合は控えを残して自動再送を止める。手動再送は同じ操作ID
+   で試み、走行中は短い待機をループごとに1回だけ前倒しする。 */
+type WaitingSyncReceipt = "done" | "stale-request" | "closed-by-other" | "comment-unrecorded";
+
 /* 対応待ち応答の同期エンジン（INBOX ステージ4で PendingWaitingBanner
    から分離）。預かり保存された「済み」「やり直し」応答の自動再送を
    担う。表示は持たず、アプリ全体を包む Provider として常駐する。
@@ -8576,12 +8582,14 @@ export function selectWaitingOpsForPeriodicResume(
    が担い、ライブ欄（InboxLiveActivity の pendingSlot）に収まる。
    成功表示・予算切れ集合・今すぐ再送は PendingWaitingSyncContext
    経由で表示側へ渡す。 */
-function PendingWaitingSyncEngine({
+export function PendingWaitingSyncEngine({
   enabled,
   children,
+  actions = api,
 }: {
   enabled: boolean;
   children: ReactNode;
+  actions?: Pick<typeof api, "getItemWaitingState" | "markWaitingDone" | "requestWaitingRedo">;
 }) {
   const queryClient = useQueryClient();
   const ops = usePendingWaitingOps();
@@ -8602,13 +8610,24 @@ function PendingWaitingSyncEngine({
   );
   const seenRef = useRef<Set<string>>(new Set());
   const noteSeqRef = useRef(0);
+  const noteTimersRef = useRef(new Set<ReturnType<typeof setTimeout>>());
+
+  useEffect(() => {
+    const timers = noteTimersRef.current;
+    return () => {
+      for (const timer of timers) clearTimeout(timer);
+      timers.clear();
+    };
+  }, []);
 
   const noteSuccess = useCallback((title: string) => {
     const key = ++noteSeqRef.current;
     setSuccessNotes((prev) => [...prev, { key, title }]);
-    setTimeout(() => {
+    const timer = setTimeout(() => {
+      noteTimersRef.current.delete(timer);
       setSuccessNotes((prev) => prev.filter((n) => n.key !== key));
     }, 6_000);
+    noteTimersRef.current.add(timer);
   }, []);
 
   const finishSuccess = useCallback(
@@ -8650,33 +8669,28 @@ function PendingWaitingSyncEngine({
     [queryClient, noteSuccess],
   );
 
-  // 1回の同期試行。戻り値：done=成功として預かりを消す /
-  // stale=依頼が更新されていた（自動同期から外す）/ retry=再送する /
-  // comment-mismatch=応答は確定したがコメントが未記録（自動同期から
-  // 外し、コメントを端末に残して案内する）/ paused=一時停止。
   const attemptSync = useCallback(
     async (
       op: PendingWaitingOp,
       canContinue: () => boolean,
-    ): Promise<"done" | "stale" | "retry" | "paused" | "comment-mismatch"> => {
+    ): Promise<WaitingSyncReceipt | "rejected" | "retry" | "paused"> => {
+      const validId = (id: number) => Number.isSafeInteger(id) && id > 0;
+      if (!validId(op.itemId) || !op.operationId) return "rejected";
+      const itemNotFound = (error: unknown) =>
+        error instanceof Error &&
+        !(error instanceof ActionTimeoutError) &&
+        error.message.includes(`getItemWaitingState: item ${op.itemId} not found`);
       const verify = async (): Promise<WaitingState | null> => {
         try {
           return await withActionTimeout(
-            api.getItemWaitingState({
+            actions.getItemWaitingState({
               item_id: op.itemId,
               operation_id: op.operationId,
             }),
             WAITING_VERIFY_TIMEOUT_MS,
           );
-        } catch (e) {
-          // 案件が無い（サーバーが not found を返した）場合は stale。
-          if (
-            e instanceof Error &&
-            !(e instanceof ActionTimeoutError) &&
-            e.message.includes("not found")
-          ) {
-            throw e;
-          }
+        } catch (error) {
+          if (itemNotFound(error)) throw error;
           // タイムアウト・通信エラーは「分からなかった」として null。
           return null;
         }
@@ -8691,12 +8705,12 @@ function PendingWaitingSyncEngine({
             // `?? undefined` で省略に潰すと、サーバーのタイト
             // ル照合が省略され、再開された対象まで完了してし
             // まう。組み立て側で null をそのまま保持する。
-            api.markWaitingDone(buildWaitingDoneSendArgs(op)),
+            actions.markWaitingDone(buildWaitingDoneSendArgs(op)),
             WAITING_ACTION_TIMEOUT_MS,
           );
         } else {
           await withActionTimeout(
-            api.requestWaitingRedo(buildWaitingRedoSendArgs(op)),
+            actions.requestWaitingRedo(buildWaitingRedoSendArgs(op)),
             WAITING_ACTION_TIMEOUT_MS,
           );
         }
@@ -8760,110 +8774,66 @@ function PendingWaitingSyncEngine({
         return false;
       };
 
-      // コメント付き「済み」の受領確認（ステージ7指摘1・高、subtask
-      // 1650）：operation_found だけではコメントが保存されたか分から
-      // ない。旧サーバーはコメントを無視して「済」だけ確定するため、
-      // 種別・依頼ID・コメントの3点が一致して初めて受領済みとする。
-      // 照合そのものは waitingPendingStore の commentReceiptMatches
-      // に切り出してテストで固定する。
-      const commentRecorded = (state: WaitingState): boolean =>
-        commentReceiptMatches(op, {
-          operation_kind: state.operation_kind,
-          operation_request_id: state.operation_request_id,
-          operation_comment: state.operation_comment,
-        });
-      // 書き込み直後の受領確認（同上）：コメント付き「済」は、書き込み
-      // の成功だけでは預かりを消さず、照会で3点一致を確認してから消す。
-      // 照会できない（タイムアウト等）ときは消さずに再送へ回す（書き込
-      // みは操作IDで冪等なため再送しても二重処理にはならない）。
-      const confirmWrite = async (): Promise<
-        "done" | "comment-mismatch" | "retry" | "stale"
-      > => {
-        if (op.kind !== "done" || op.comment == null) return "done";
-        let confirmed: WaitingState | null;
-        try {
-          confirmed = await verify();
-        } catch {
-          // 案件が無い（not found）場合は stale（初回の照会と同じ扱い）。
-          return "stale";
+      const checkState = (state: WaitingState | null): WaitingSyncReceipt | null => {
+        if (!state) return null;
+        if (state.operation_found) {
+          return commentReceiptMatches(op, state) ? "done" : "comment-unrecorded";
         }
-        if (confirmed?.operation_found) {
-          return commentRecorded(confirmed) ? "done" : "comment-mismatch";
+        if (state.open_request_id !== op.requestId) {
+          return state.latest_waiting_response?.request_id === op.requestId
+            ? "closed-by-other"
+            : "stale-request";
         }
-        return "retry";
-      };
-
-      let state: WaitingState | null;
-      try {
-        state = await verify();
-      } catch {
-        return "stale";
-      }
-      if (state?.operation_found) {
-        return commentRecorded(state) ? "done" : "comment-mismatch";
-      }
-      if (state) {
-        // 照会できた：依頼が預けたもの（依頼ID＋対象版）と一致し掲載
-        // 中のときだけ書く（subtask 975：対応待ちステータスではなく
-        // open_request_* で照合する。単独依頼もここで拾える）。
-        // subtask 1324（高1）：依頼文も照合する。預けた後に確認が
-        // 追加・変更されて文面が変わっていたら stale（見ていない
-        // 確認へは応答しない）。null と空文字はサーバーと同じく
-        // 同等として比べる。
         if (
-          state.open_request_id !== op.requestId ||
-          (state.open_request_target_version ?? null) !==
-            (op.targetVersion ?? null) ||
-          (state.open_request_instruction ?? "") !==
-            (op.presentedInstruction ?? "") ||
+          (state.open_request_target_version ?? null) !== (op.targetVersion ?? null) ||
+          (state.open_request_instruction ?? "") !== (op.presentedInstruction ?? "") ||
           scopeStale(state)
         ) {
-          return "stale";
+          return "stale-request";
         }
-        try {
-          const w = await write();
-          if (w === "paused") return "paused";
-          return await confirmWrite();
-        } catch (e) {
-          if (e instanceof ActionTimeoutError) return "retry";
-          // タイムアウト以外の書き込みエラー（依頼が書き込み直前に
-          // 差し替わった等）は、実状態を再確認してから決める。
-          if (!canContinue()) return "paused";
-          let after: WaitingState | null;
-          try {
-            after = await verify();
-          } catch {
-            return "stale";
-          }
-          if (after?.operation_found) {
-            return commentRecorded(after) ? "done" : "comment-mismatch";
-          }
-          if (
-            after &&
-            (after.open_request_id !== op.requestId ||
-              (after.open_request_target_version ?? null) !==
-                (op.targetVersion ?? null) ||
-              (after.open_request_instruction ?? "") !==
-                (op.presentedInstruction ?? "") ||
-              scopeStale(after))
-          ) {
-            return "stale";
-          }
-          return "retry";
-        }
-      }
-      // 照会できなかった（タイムアウト等）：照会の成功を前提にせず、
-      // 冪等な書き込みをそのまま試みる。コメント付き「済」は書き込み
-      // 後にも受領確認を行い、3点一致が取れるまで預かりを消さない。
+        return null;
+      };
+
       try {
-        const w = await write();
-        if (w === "paused") return "paused";
-        return await confirmWrite();
-      } catch {
-        return "retry";
+        const outcome = checkState(await verify());
+        if (outcome) return outcome;
+      } catch (error) {
+        return itemNotFound(error) ? "stale-request" : "retry";
+      }
+      // 古い控えにも送信先の引数制約を適用する。既存の受領は先に確認する。
+      if (
+        !op.requestId ||
+        (op.presentedTargetSubtaskId != null && !validId(op.presentedTargetSubtaskId)) ||
+        (op.kind === "done" && op.presentedConfirmationIds?.some((id) => !validId(id)))
+      ) {
+        return "rejected";
+      }
+
+      // 照会が通信エラーでも、同じ操作IDで送る。タイムアウトした
+      // 書き込みもサーバー側で確定し得るため、送信エラー後は照会する。
+      let rejected = false;
+      try {
+        const written = await write();
+        if (written === "paused") return "paused";
+        if (op.kind !== "done" || op.comment == null) return "done";
+      } catch (error) {
+        // 応答アクションが変更を明示的に拒否した場合だけ、自動再送を
+        // 止める候補にする。通信エラーや確定後のエラーは再照会で拾う。
+        rejected =
+          error instanceof Error &&
+          /(?:markWaitingDone|requestWaitingRedo): /.test(error.message) &&
+          /状態は変更しませんでした|状態は変更していません|応答方式の個別判定が未確定です|operation_id は別の|comment must not be empty|item \d+ not found\b/.test(error.message);
+      }
+
+      if (!canContinue()) return "paused";
+      try {
+        const after = await verify();
+        return checkState(after) ?? (after && rejected ? "rejected" : "retry");
+      } catch (error) {
+        return itemNotFound(error) ? "stale-request" : "retry";
       }
     },
-    [],
+    [actions],
   );
 
   const runSync = useCallback(
@@ -8889,19 +8859,22 @@ function PendingWaitingSyncEngine({
             finishSuccess(fresh);
             return;
           }
-          if (outcome === "stale") {
-            savePendingWaitingOp({ ...fresh, state: "stale-request" });
+          if (outcome === "rejected") {
+            savePendingWaitingOp({ ...fresh, sendRejected: true });
             return;
           }
-          if (outcome === "comment-mismatch") {
-            // 応答は確定したがコメントだけ未記録（ステージ7指摘1・
-            // 高）：預かりは消さず、コメントを端末に残して自動同期
-            // から外す。バナーで「応答は確定したがコメントは未記
-            // 録」と案内し、破棄は本人が行う。
-            savePendingWaitingOp({ ...fresh, state: "comment-unrecorded" });
+          if (outcome !== "retry") {
+            savePendingWaitingOp({ ...fresh, state: outcome });
+            void queryClient.invalidateQueries({ queryKey: ["items"] });
             return;
           }
-          if (waitingSyncOffline()) return;
+          // 拒否済みの控えは手動操作1回につき1回だけ送る。
+          if (fresh.sendRejected || waitingSyncOffline()) return;
+          if (run.skipRetryDelay) {
+            run.skipRetryDelay = false;
+            used += 1;
+            continue;
+          }
           if (used >= WAITING_RESEND_DELAYS_MS.length) {
             setExhaustedIds((prev) => {
               if (prev.has(id)) return prev;
@@ -8931,22 +8904,23 @@ function PendingWaitingSyncEngine({
         if (run.resumeAfterStop) kickWaitingSync(id);
       }
     },
-    [attemptSync, finishSuccess],
+    [attemptSync, finishSuccess, queryClient],
   );
 
   const startOp = useCallback(
     (op: PendingWaitingOp, manual = false) => {
       if (!enabled) return;
-      if (op.state !== "pending" || waitingSyncOffline()) return;
+      if (op.state !== "pending" || waitingSyncOffline() || (op.sendRejected && !manual)) return;
       const id = op.operationId;
       const running = waitingSyncRuns.get(id);
       if (running) {
         if (running.stopped) {
           running.resumeAfterStop = true;
-        } else if (manual && running.wakeRetry && !running.expedited) {
-          // 送信中の操作には触らず、待機中だけ既存ループを前倒しする。
+        } else if (manual && !running.expedited) {
+          // 照会・送信中に押した場合も、次の再送待ちを1回前倒しする。
           running.expedited = true;
-          running.wakeRetry();
+          if (running.wakeRetry) running.wakeRetry();
+          else running.skipRetryDelay = true;
         }
         return;
       }
@@ -8956,6 +8930,7 @@ function PendingWaitingSyncEngine({
         stopped: false,
         resumeAfterStop: false,
         expedited: false,
+        skipRetryDelay: false,
         wakeRetry: null,
       };
       waitingSyncRuns.set(id, run);
@@ -9022,7 +8997,7 @@ function PendingWaitingSyncEngine({
   // 再開しない（復帰は 'online' イベント等が担い、ここで予算だけ
   // リセットして「間隔をあけて再送」の表示を消さないため）。
   // pending が無くなったらタイマー自体を止める。
-  const hasPendingOps = ops.some((op) => op.state === "pending");
+  const hasPendingOps = ops.some((op) => op.state === "pending" && !op.sendRejected);
   useEffect(() => {
     if (!enabled || !hasPendingOps) return;
     const timer = setInterval(() => {

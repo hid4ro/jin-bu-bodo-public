@@ -20,6 +20,20 @@ const EVAC_DB_NAME = "jin-bu-bodo";
 const EVAC_STORE_NAME = "waiting-pending-evac";
 const EVAC_DB_VERSION = 1;
 
+function opStateRank(op: PendingWaitingOp): number {
+  if (op.state === "grace") return 0;
+  if (op.state === "pending") return op.sendRejected === true ? 2 : 1;
+  return 3;
+}
+
+// 古い控えと合流しても自動再送の停止を維持する。同順位なら新しい方を使う。
+export function preferAdvancedOp(
+  op: PendingWaitingOp,
+  other: PendingWaitingOp | null | undefined,
+): PendingWaitingOp {
+  return other && opStateRank(other) >= opStateRank(op) ? other : op;
+}
+
 // 退避ストアの入出力口。既定は IndexedDB。テストでは
 // setWaitingEvacBackendForTest で差し替える（bun のテスト環境
 // には indexedDB が無いため）。
@@ -99,7 +113,7 @@ const indexedDbBackend: WaitingEvacBackend = {
         const current: unknown = request.result;
         if (existingOnly && !isValidEvacOp(current)) return;
         // 別タブから古い従来キーを退避しても、再送停止を取り消さない。
-        if (isValidEvacOp(current) && current.state !== "pending" && op.state === "pending") return;
+        if (isValidEvacOp(current) && preferAdvancedOp(current, op) === current) return;
         store.put(serializable);
       };
       await done;
