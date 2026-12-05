@@ -41,7 +41,8 @@ import {
    桁数連動にしないと3桁・4桁がセル幅に収まらない。
    【段7-B-1、仕様 §10.14 の 7B-1、差分 H-1】2桁以下の段だけ
    モックのスケール（68px 級）へ上げた：上限は例外トークン
-   --hero-band-num（68px）と同値、vw はモックの設計幅（360px）
+   --hero-band-num（subtask 2312 で 81px。7B-1 当初は 68px）
+   と同値、vw はモックの設計幅（360px）
    で上限近辺に届く 19 にした。3セル化（subtask 1789）後の
    セル幅は 320px でも約82px あるため、320px で 60.8px の
    2桁（占有幅 約75px）でも収まる。3桁以上の段は、狭幅で
@@ -64,10 +65,30 @@ import {
    フィット優先の縮小が効くと実効サイズが値の大小と逆転する
    （108件が38px級まで縮み、3件が50px級のまま残る）ため、
    実効段はより大きい値の実効段を超えないよう抑える
-   （bandEffectiveSpec）。 */
+   （bandEffectiveSpec）。
+   【subtask 2309、2026-12-05 本人＋くろこ先生で決定】数字下の
+   色バーは全廃し、空いた分で数字を拡大する。拡大は最大段の
+   上限で 81px まで（subtask 2312：旧 68px にバー撤去で空いた
+   13px＝mt-2 8px＋バー高さ 5px を足した値で、約1.19倍。あいす
+   たんレビュー P1-2 の指摘で 88px（約1.3倍）は 400px 以上で
+   帯の高さが +7px 増えると分かり、「帯の高さは上げない」を
+   優先して 81px へ抑えた。2番目・3番目の段は 65／49px の
+   まま。帯の高さを決めるのは最大の数字のため、最大段だけが
+   天井になる）。ただし vw は横幅の
+   フィットが上限になる：320px 幅でも2桁がセル幅（約82px）に
+   収まるよう 20.5vw に抑える（390px 幅では約80px になり、
+   3桁×3でも1行に収まる範囲。3桁以上のフィット段は 320px の
+   保守見積もり（約55px）で既に上限のため据え置く）。帯の
+   高さは上げない。バーの代替は SummaryCell 側（タップ時の
+   色フィードバック／マス間の薄い縦線／0マスの淡色化）と、
+   確認依頼が1件以上のときだけの暖色の面（従来どおり）。 */
 export const BAND_DIGIT_EM = 0.616;
+/* 0件セルの淡色化の強さ（subtask 2309、バーの代替③）。旧バー
+   の0件時 opacity（0.55）と数字の淡色（--zero）に合わせた値で、
+   マス全体へ掛けるため少し弱める。 */
+export const BAND_ZERO_CELL_OPACITY = 0.65;
 const BAND_NUMBER_SIZES = [
-  { minPx: 30, vw: 19, maxPx: 68 }, // 2桁以下（段7-B-1 でモック級へ）
+  { minPx: 34, vw: 20.5, maxPx: 81 }, // 2桁以下（subtask 2309 で拡大、2312 で 88→81 へ抑制）
   { minPx: 24, vw: 8.75, maxPx: 38 }, // 3桁
   { minPx: 19, vw: 6.6, maxPx: 32 }, // 4桁
   { minPx: 15, vw: 5.3, maxPx: 26 }, // 5桁
@@ -108,14 +129,18 @@ export function bandDigitCount(count: number): number {
   return String(Math.max(0, Math.floor(count))).length;
 }
 
-/* 要約帯の値の順位別の大きさ（subtask 2160→2229）：段は
-   並び位置ではなく件数の「値」で決める。0番目は従来の2桁
-   以下段（モック級 68px）と同じで、異なる値が小さくなる
-   ごとに一段ずつ落とす。同値は必ず同じ段になる。 */
+/* 要約帯の値の順位別の大きさ（subtask 2160→2229→2309）：段は
+   並び位置ではなく件数の「値」で決める。0番目は2桁以下段と
+   同じで、異なる値が小さくなるごとに一段ずつ落とす。同値は
+   必ず同じ段になる。2309 で各段の上限を拡大した（68／50／38px
+   → 88／65／49px）が、2312 で最大段だけ 81px へ抑えた（68px
+   にバー撤去で空いた 13px を足した値。約1.19倍。400px 以上で
+   帯の高さが +7px 増えるのを防ぐため。2番目・3番目の段は
+   65／49px のまま）。 */
 const BAND_RANK_SIZES = [
-  { minPx: 30, vw: 19, maxPx: 68 }, // 最大の値
-  { minPx: 25, vw: 14.5, maxPx: 50 }, // 2番目に大きい値
-  { minPx: 20, vw: 11, maxPx: 38 }, // 3番目に大きい値
+  { minPx: 34, vw: 20.5, maxPx: 81 }, // 最大の値（subtask 2309 で拡大、2312 で 88→81 へ抑制）
+  { minPx: 28, vw: 16, maxPx: 65 }, // 2番目に大きい値
+  { minPx: 22, vw: 12.5, maxPx: 49 }, // 3番目に大きい値
 ] as const;
 
 function bandRankSpec(rank: number): {
@@ -255,13 +280,15 @@ export function bandNumberWidthPx(
 }
 
 /* 要約帯の1セル（見た目ラウンド第2段・段3、仕様 §6.1／R3-1.1）：
-   数字は最大68px 級／800・等幅（tabular-nums。段7-B-1 で
-   モックのスケールへ上げた）。色は意味で
-   付ける（確認依頼＝暖色／作業中＝緑／報告（未読）
-   ＝未読の水色）。0件は数字・バーを淡色（--zero）にする。
+   数字は最大81px 級／800・等幅（tabular-nums。段7-B-1 で
+   モックのスケールへ上げ、subtask 2309 で約1.3倍まで拡大し、
+   subtask 2312 で 81px（約1.19倍）へ抑えた）。
+   色は意味で付ける（確認依頼＝暖色／作業中＝緑／報告（未読）
+   ＝未読の水色）。0件は数字を淡色（--zero）にし、マス全体も
+   少し薄くする（subtask 2309）。
    確認依頼のセルは件数が1以上のときだけ暖色の面を持つ。
    【段7-A-5、仕様 §10.8、subtask 1806】セルは全項目同形
-   （数字＋短いラベル＋色バー）に揃え、セル内に案件名や待ち
+   （数字＋短いラベル）に揃え、セル内に案件名や待ち
    時間は入れない。待ち時間は確認依頼側へ移した（最長は
    確認依頼セクションの見出し、個別は各カード内）。暖色の面は
    意味色の扱いとして残す。
@@ -306,6 +333,24 @@ function SummaryCell({
   children?: ReactNode;
 }) {
   const zero = count === 0;
+  // 【subtask 2309】バーの代替と淡色化の土台：タップ時の色
+  // フィードバック（.vis-band-cell、theme.css）はセルの意味色を
+  // --band-accent で受け取る。0件セルはマスごと少し薄くする
+  // （代替③。旧バーの 0件時 opacity 0.55 と数字の --zero に
+  // 合わせ、やりすぎない 0.65）。
+  // 【subtask 2312、あいすたんレビュー P2-1】タップ時の色
+  // フィードバックの余白は全セル共通にする：padding
+  // "8px 10px"＋負マージン "-8px -4px" で、帯の高さは変えず
+  // に見た目のタップ領域を揃える（従来は暖色の面を持つセル
+  // だけに付いていて、他のセルは 0px で窮屈だった）。
+  // 【subtask 2312、P2-2】0件の淡色化は small 分岐より前に
+  // 決める：全件0の小型表示でも 0.65 と data-band-zero が付く。
+  const cellStyle: Record<string, string | number> = {
+    "--band-accent": zero ? "var(--zero)" : color,
+    padding: "8px 10px",
+    margin: "-8px -4px",
+  };
+  if (zero) cellStyle.opacity = BAND_ZERO_CELL_OPACITY;
   if (small) {
     return (
       <button
@@ -313,7 +358,10 @@ function SummaryCell({
         onClick={onClick}
         disabled={disabled}
         aria-label={ariaLabel}
-        className="vis-pressable flex min-w-0 flex-1 flex-row items-center gap-2 rounded-2xl text-left"
+        data-band-cell="true"
+        data-band-zero={zero ? "true" : undefined}
+        className="vis-pressable vis-band-cell flex min-w-0 flex-1 flex-row items-center gap-2 rounded-2xl text-left"
+        style={cellStyle}
       >
         <span
           className="vis-num font-extrabold leading-none"
@@ -329,7 +377,8 @@ function SummaryCell({
           className="flex items-center gap-1.5 font-semibold"
           style={{
             color: "var(--sub)",
-            fontSize: "clamp(10px, 3.4vw, 12px)",
+            // 【subtask 2309】ラベルは12px未満にしない。
+            fontSize: "12px",
           }}
         >
           {marker}
@@ -339,28 +388,28 @@ function SummaryCell({
       </button>
     );
   }
+  if (surface) {
+    // 確認依頼が1件以上のときだけ暖色の面を持つ（subtask 2309
+    // でも維持する決まり④。呼び出し側が surface を決め、他の
+    // セルには渡らない）。余白は全セル共通の土台（上記）を使う。
+    cellStyle.background =
+      "color-mix(in srgb, var(--waiting) 12%, var(--surface))";
+  }
   return (
     <button
       type="button"
       onClick={onClick}
       disabled={disabled}
       aria-label={ariaLabel}
-      className="vis-pressable flex min-w-0 flex-1 flex-col items-start rounded-2xl text-left"
-      style={
-        surface
-          ? {
-              background:
-                "color-mix(in srgb, var(--waiting) 12%, var(--surface))",
-              padding: "8px 10px",
-              margin: "-8px -4px",
-            }
-          : undefined
-      }
+      data-band-cell="true"
+      data-band-zero={zero ? "true" : undefined}
+      className="vis-pressable vis-band-cell flex min-w-0 flex-1 flex-col items-start rounded-2xl text-left"
+      style={cellStyle}
     >
       <span
         className="vis-num font-extrabold leading-none"
         style={{
-          fontSize: numberFontSize ?? "clamp(30px, 19vw, 68px)",
+          fontSize: numberFontSize ?? "clamp(34px, 20.5vw, 81px)",
           // 字詰めはモック実測の -0.05em（段7-B-1）。
           letterSpacing: "-0.05em",
           color: zero ? "var(--zero)" : color,
@@ -372,24 +421,18 @@ function SummaryCell({
         className="mt-1.5 flex items-center gap-1.5 font-semibold"
         style={{
           color: "var(--sub)",
-          fontSize: "clamp(10px, 3.4vw, 12px)",
+          // 【subtask 2309】ラベルは12px未満にしない。
+          fontSize: "12px",
         }}
       >
         {marker}
         {label}
       </span>
-      <span
-        className="vis-bar-anim mt-2 block h-[5px] rounded-full"
-        style={{
-          // 段7-C-1（差分 H-3）：バーはセル幅いっぱいに敷き、
-          // 伸長は scaleX（.vis-bar-anim）で出す。0件の時だけ
-          // 従来の短いグレー（22px）のままにする。
-          width: zero ? 22 : "100%",
-          background: zero ? "var(--zero)" : color,
-          opacity: zero ? 0.55 : 1,
-        }}
-        aria-hidden="true"
-      />
+      {/* 【subtask 2309】数字下の色バーは全廃した。バーの代替は
+          タップ時の色フィードバック（.vis-band-cell:active）・
+          マス間の薄い縦線（帯側でセル間に挟む独立した線要素。
+          subtask 2312：角丸ボタンへの左罫は線が曲がるため廃止）・
+          0マスの淡色化。 */}
       {children}
     </button>
   );
@@ -799,8 +842,8 @@ export function InboxHome({
         // 要約帯の数字タップはレールと同じジャンプ先に統一する
         // （タブ集約T1・subtask 1975）：確認依頼は第1章「いま」へ
         // スクロールする。全件一覧は第1章の「ほか n件を見る」から。
-        // 【段7-A-5、仕様 §10.8】セルは同形（数字＋ラベル＋色
-        // バー）だけにし、案件名・最長待ちはセル（読み上げ名を
+        // 【段7-A-5、仕様 §10.8】セルは同形（数字＋ラベル
+        // だけ）にし、案件名・最長待ちはセル（読み上げ名を
         // 含む）から外した。最長待ちは確認依頼の見出しへ、個別の
         // 待ちは各カード内へ移した（表示の重複を作らない）。
         return (
@@ -857,7 +900,7 @@ export function InboxHome({
               // 作業中が実在するときだけ付ける。従来は件数に
               // かかわらず常時 live-dot で、0件・誰も作業して
               // いないときも緑ドットが点滅していた。0件では
-              // 数字・バーと同じ淡色（--zero）の静止ドットにし、
+              // 数字と同じ淡色（--zero）の静止ドットにし、
               // レイアウト（ドットの占有幅）は変えない。
               workingCount > 0 ? (
                 <span
@@ -895,7 +938,12 @@ export function InboxHome({
           モックへ寄せた）。
           【subtask 2160、2026-11-29 本人決定の訂正】同じ大きさは
           廃止し、左ほど大きくする（順位別の段＋桁数フィット、
-          bandNumberFontSizeAt）。作業中セルの緑ドットの点滅は
+          bandNumberFontSizeAt）。
+          【subtask 2309、2026-12-05】数字下の色バーは全廃し、
+          数字を拡大した（subtask 2312 で最大 81px・約1.19倍へ
+          抑制。帯の高さは上げない）。代替はタップ時の色
+          フィードバック・マス間の薄い縦線・0マスの淡色化。
+          作業中セルの緑ドットの点滅は
           作業中が実在するときだけ（subtask 2069）。
           確認依頼は暖色の面を持ち、帯の直下の
           カードと合わせて「本人の番」を作る。【段7-A-5、仕様
@@ -928,7 +976,25 @@ export function InboxHome({
         aria-label="概要"
         className="vis-rise mb-4 flex items-stretch gap-3 px-1"
       >
-        {bandOrder.map((key) => renderBandCell(key))}
+        {bandOrder.flatMap((key, index) =>
+          index === 0
+            ? [renderBandCell(key)]
+            : [
+                // 【subtask 2312、あいすたんレビュー P1-1】マス間の
+                // 薄い縦線はセルに borderLeft を付けず、セル間に
+                // 独立した線要素として挟む。角丸（rounded-2xl）の
+                // ボタンへの左罫は線が曲がり・幅が不均等になり・
+                // 0件で薄くなるため。線は flex の子要素として
+                // gap の中に置き、セルの内幅を食わない。
+                <span
+                  key={`band-divider-${key}`}
+                  aria-hidden="true"
+                  data-band-divider="true"
+                  className="my-1 w-px shrink-0 self-stretch bg-[var(--border)]"
+                />,
+                renderBandCell(key),
+              ],
+        )}
       </div>
       {/* 「結果待ち ◯件」チップの行は subtask 1840 で削除した。
           チップ行が担っていた下余白（mb-4）は要約帯側へ移した。 */}

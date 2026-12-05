@@ -191,7 +191,7 @@
      作り直し（subtask 1834、統合案イ）で値を見直した：タイトル
      26px／順位 56px。App.tsx／QueueRow.tsx 側は従来どおりリテラル
      で持ち、この変数は名前と値の置き場（段7-B-1 の運用を維持）。 */
-  --hero-band-num: 68px;
+  --hero-band-num: 81px;
   --hero-ask-title: 25px;
   --hero-detail-title: 26px;
   --hero-detail-rank: 56px;
@@ -1265,22 +1265,21 @@
   animation-play-state: paused;
 }
 
-/* 要約帯のバー（§7：1.1秒で伸びる）。段7-C-1（仕様 §10.15 の
-   7C-4／差分 H-3）で width の伸長から transform: scaleX の伸長へ
-   変更した（モック .sum u と同じ方式。レイアウトを揺らさず、
-   GPU 側で伸ばせる）。要素の width は最終幅（全幅）で固定し、
-   transform-origin は左端。 */
-@keyframes vis-bar-grow {
-  from {
-    transform: scaleX(0);
-  }
-  to {
-    transform: scaleX(1);
-  }
+/* 要約帯のセル（subtask 2309、2026-12-05）：数字下の色バーは
+   全廃した。バーの「押せる」感の代替として、タップした瞬間に
+   マス全体へ意味色（--band-accent、セル側が inline で渡す）を
+   薄く敷くフィードバックにする。inset の影で敷くため、確認
+   依頼セルの面（inline background）の上からでも色が変わる。
+   .vis-pressable の scale と併せて使う。 */
+.vis-band-cell {
+  transition:
+    transform 0.12s ease-out,
+    box-shadow 0.12s ease-out;
 }
-.vis-bar-anim {
-  transform-origin: left center;
-  animation: vis-bar-grow 1.1s cubic-bezier(0.22, 1, 0.36, 1) both;
+.vis-band-cell:active {
+  box-shadow:
+    inset 0 0 0 999px
+    color-mix(in srgb, var(--band-accent, var(--text)) 14%, transparent);
 }
 
 /* ホーム初回表示のスタッガー（§7：0.065s ずらし・0.7s、控えめな
@@ -1300,9 +1299,11 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .vis-avatar-ring,
-  .vis-bar-anim,
   .vis-rise {
     animation: none;
+  }
+  .vis-band-cell {
+    transition: none;
   }
 }
 

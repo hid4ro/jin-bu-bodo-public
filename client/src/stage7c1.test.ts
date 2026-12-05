@@ -10,10 +10,10 @@
 // - 7C-2：進捗数字は AnimatedNumber でカウントアップし、
 //   フィルには光の流れ（.vis-fill-shine）が付く。
 // - 7C-3：肖像のパルスリング（約2.4s）は段7-A-3 で実装済み。
-// - 7C-4：要約バーは scaleX で伸び（セル幅いっぱい）、タブ
-//   画面には入場アニメーション（.vis-screen-enter）、シート
-//   には開閉アニメーション、キューには並べ替え FLIP
-//   （ドラッグ確定時は除外）が付く。
+// - 7C-4：タブ画面には入場アニメーション（.vis-screen-enter）、
+//   シートには開閉アニメーション、キューには並べ替え FLIP
+//   （ドラッグ確定時は除外）が付く。要約バーの scaleX 伸長は
+//   subtask 2309 のバー全廃で廃止した。
 // - prefers-reduced-motion ではこの段の動きを止める。
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -88,10 +88,14 @@ describe("カウントアップと光の流れ（7C-2）", () => {
 });
 
 describe("出現・遷移・シート・並べ替え（7C-4）", () => {
-  test("要約バーは scaleX で伸び、幅はセルいっぱい", () => {
-    expect(themeSource).toContain("transform: scaleX(0)");
-    expect(themeSource).toContain("transform-origin: left center");
-    expect(homeSource).toContain('width: zero ? 22 : "100%"');
+  test("要約バーは subtask 2309 で全廃された（旧 7C-4 のバー伸長は廃止）", () => {
+    // 【subtask 2309、2026-12-05】数字下の色バーは全廃したため、
+    // バーの scaleX 伸長（vis-bar-grow／vis-bar-anim）は残らない。
+    // 代替のタップ時フィードバックは .vis-band-cell が担う。
+    expect(themeSource).not.toContain("vis-bar-grow");
+    expect(themeSource).not.toContain(".vis-bar-anim");
+    expect(homeSource).not.toContain("vis-bar-anim");
+    expect(themeSource).toContain(".vis-band-cell:active");
   });
 
   test("画面遷移の入場クラスがタブ側に付いている", () => {

@@ -33,10 +33,10 @@ describe("bandNumberFontSize（段3fix2、中6）", () => {
 
   test("2桁以下はモック級の clamp（段7-B-1 で 48px→68px 級へ）", () => {
     expect(bandNumberFontSize([5, 3, 0, 12])).toBe(
-      "clamp(30px, 19vw, 68px)",
+      "clamp(34px, 20.5vw, 81px)",
     );
-    expect(bandNumberFontPx([5, 3, 0, 12], 320)).toBeCloseTo(60.8);
-    expect(bandNumberFontPx([5, 3, 0, 12], 1280)).toBe(68);
+    expect(bandNumberFontPx([5, 3, 0, 12], 320)).toBeCloseTo(65.6);
+    expect(bandNumberFontPx([5, 3, 0, 12], 1280)).toBe(81);
   });
 
   test("2桁でも 320px で3セルのセル幅に収まる（段7-B-1）", () => {
@@ -115,8 +115,8 @@ describe("bandNumberFontSize の5桁以上（段3fix3、中6）", () => {
 // 【段3fix3、中6：検出力の穴】要約帯へのフォントサイズ適用だけを
 // 外す変更をしても、従来は該当テストが通ってしまった。InboxHome を
 // 実際に描画し、桁数に応じた clamp が数字の style として出ている
-// ことを確認する。適用を外すとフォールバック（30px/19vw/68px、
-// 段7-B-1 で更新）になってこのテストが失敗する。
+// ことを確認する。適用を外すとフォールバック（34px/20.5vw/81px、
+// subtask 2312 で更新）になってこのテストが失敗する。
 describe("要約帯のフォントサイズ適用（段3fix3、中6：検出力の穴）", () => {
   function renderHome(counts: {
     waiting: number;
@@ -161,15 +161,15 @@ describe("要約帯のフォントサイズ適用（段3fix3、中6：検出力�
 
   test("2桁以下の件数ではモック級の clamp が数字に適用される", () => {
     const html = renderHome({ waiting: 5, working: 3, unread: 0 });
-    expect(html).toContain("clamp(30px, 19vw, 68px)");
+    expect(html).toContain("clamp(34px, 20.5vw, 81px)");
   });
 });
 
 // 【subtask 2160、2026-11-29 本人決定の訂正】要約帯の数字は
 // 「桁数連動で3つとも同じサイズ」を廃止し、左から大きい順に
 // 並べて文字も左ほど大きくする。受け入れ条件：
-// - 値の段は最大の値=68px級、2番目に大きい値=50px級、
-//   3番目に大きい値=38px級。
+// - 値の段は最大の値=81px級、2番目に大きい値=65px級、
+//   3番目に大きい値=49px級。
 // - そのセルの数字が桁数フィットで小さい段になるときは、
 //   フィット側を優先する（3桁なら値の順位にかかわらず38px級）。
 // - 描画では左のセルほど大きい clamp が付く（並びは開いた
@@ -182,17 +182,17 @@ describe("要約帯の数字は値の順位で大きさが決まる（subtask 21
   test("値の段：最大の値・2番目・3番目で一段ずつ小さくなる", () => {
     const counts = [12, 9, 4];
     expect(bandNumberFontSizeAt(12, counts)).toBe(
-      "clamp(30px, 19vw, 68px)",
+      "clamp(34px, 20.5vw, 81px)",
     );
     expect(bandNumberFontSizeAt(9, counts)).toBe(
-      "clamp(25px, 14.5vw, 50px)",
+      "clamp(28px, 16vw, 65px)",
     );
     expect(bandNumberFontSizeAt(4, counts)).toBe(
-      "clamp(20px, 11vw, 38px)",
+      "clamp(22px, 12.5vw, 49px)",
     );
-    expect(bandNumberFontPxAt(12, counts, 1280)).toBe(68);
-    expect(bandNumberFontPxAt(9, counts, 1280)).toBe(50);
-    expect(bandNumberFontPxAt(4, counts, 1280)).toBe(38);
+    expect(bandNumberFontPxAt(12, counts, 1280)).toBe(81);
+    expect(bandNumberFontPxAt(9, counts, 1280)).toBe(65);
+    expect(bandNumberFontPxAt(4, counts, 1280)).toBe(49);
     // 狭幅でも順序は保たれる。
     expect(bandNumberFontPxAt(12, counts, 320)).toBeGreaterThan(
       bandNumberFontPxAt(9, counts, 320),
@@ -214,7 +214,7 @@ describe("要約帯の数字は値の順位で大きさが決まる（subtask 21
     expect(bandNumberWidthPxAt(108, counts, 320)).toBeLessThanOrEqual(55);
     // 2桁以下なら値の段がそのまま効く。
     expect(bandNumberFontSizeAt(12, [12, 9, 4])).toBe(
-      "clamp(30px, 19vw, 68px)",
+      "clamp(34px, 20.5vw, 81px)",
     );
   });
 
@@ -253,16 +253,22 @@ describe("要約帯の数字は値の順位で大きさが決まる（subtask 21
     );
   }
 
-  test("描画では左のセルほど大きい clamp が付く", () => {
+  // 【subtask 2240】題名の注意：大きさは「左ほど」ではなく件数の
+  // 「値」で決まる（subtask 2229）。このテストの件数はマウント時
+  // すでに大きい順（5 → 3 → 1）のため、結果として左ほど大きい
+  // clamp が並ぶ。並びが固定されたまま件数が変わる場合（実機で
+  // 逆転が報告された条件）は HomeBandRerender2240.test.tsx で
+  // 固定する。
+  test("描画では値の大きいセルほど大きい clamp が付く（件数は大きい順に並ぶ場合）", () => {
     // 並びは件数の大きい順：確認依頼5 → 作業中3 → 報告（未読）1。
     const html = renderBand({
       waitingCount: 5,
       workingCount: 3,
       unreadReportCount: 1,
     });
-    const big = html.indexOf("clamp(30px, 19vw, 68px)");
-    const mid = html.indexOf("clamp(25px, 14.5vw, 50px)");
-    const small = html.indexOf("clamp(20px, 11vw, 38px)");
+    const big = html.indexOf("clamp(34px, 20.5vw, 81px)");
+    const mid = html.indexOf("clamp(28px, 16vw, 65px)");
+    const small = html.indexOf("clamp(22px, 12.5vw, 49px)");
     expect(big).toBeGreaterThan(-1);
     expect(mid).toBeGreaterThan(big);
     expect(small).toBeGreaterThan(mid);
@@ -275,9 +281,9 @@ describe("要約帯の数字は値の順位で大きさが決まる（subtask 21
 // - bandValueRank は異なる値の大きい順の順位を返し、同値は
 //   同じ順位になる。
 // - 同値のセルは同じ clamp になり、異なる値の段差は値ベースで
-//   統一される（最大の値=68px級、2番目=50px級、3番目=38px級）。
+//   統一される（最大の値=81px級、2番目=65px級、3番目=49px級）。
 // - 描画では同値のセルに同じ clamp が付き、異なる値の数だけ
-//   段が使われる（10・1・1 なら 38px級は出ない）。
+//   段が使われる（10・1・1 なら 49px級は出ない）。
 // - 【subtask 2231、あいすたん指摘】異なる値が4種類以上あっても
 //   段は3段で頭打ちになる（4番目以降の値は3番目の段）。
 describe("同数なら必ず同じ大きさ（subtask 2229）", () => {
@@ -309,25 +315,25 @@ describe("同数なら必ず同じ大きさ（subtask 2229）", () => {
   });
 
   test("同値のセルは同じ clamp になる", () => {
-    // 10・1・1：10 は最大の値（68px級）、1 は 2番目の値（50px級）。
+    // 10・1・1：10 は最大の値（81px級）、1 は 2番目の値（65px級）。
     expect(bandNumberFontSizeAt(10, [10, 1, 1])).toBe(
-      "clamp(30px, 19vw, 68px)",
+      "clamp(34px, 20.5vw, 81px)",
     );
     expect(bandNumberFontSizeAt(1, [10, 1, 1])).toBe(
-      "clamp(25px, 14.5vw, 50px)",
+      "clamp(28px, 16vw, 65px)",
     );
-    expect(bandNumberFontPxAt(10, [10, 1, 1], 1280)).toBe(68);
-    expect(bandNumberFontPxAt(1, [10, 1, 1], 1280)).toBe(50);
+    expect(bandNumberFontPxAt(10, [10, 1, 1], 1280)).toBe(81);
+    expect(bandNumberFontPxAt(1, [10, 1, 1], 1280)).toBe(65);
     // 全て同値なら全て最大の段。
     expect(bandNumberFontSizeAt(5, [5, 5, 5])).toBe(
-      "clamp(30px, 19vw, 68px)",
+      "clamp(34px, 20.5vw, 81px)",
     );
     // 最大の値が2つあるときは両方とも最大の段。
     expect(bandNumberFontSizeAt(10, [10, 10, 1])).toBe(
-      "clamp(30px, 19vw, 68px)",
+      "clamp(34px, 20.5vw, 81px)",
     );
     expect(bandNumberFontSizeAt(1, [10, 10, 1])).toBe(
-      "clamp(25px, 14.5vw, 50px)",
+      "clamp(28px, 16vw, 65px)",
     );
   });
 
@@ -376,18 +382,18 @@ describe("同数なら必ず同じ大きさ（subtask 2229）", () => {
       workingCount: 1,
       unreadReportCount: 1,
     });
-    // 最大の値 10 は 68px級が1回、1 は 50px級が2回。
-    expect(countOccurrences(html, "clamp(30px, 19vw, 68px)")).toBe(1);
-    expect(countOccurrences(html, "clamp(25px, 14.5vw, 50px)")).toBe(2);
-    // 異なる値は2つだけなので、最小の段（38px級）は出ない。
-    expect(countOccurrences(html, "clamp(20px, 11vw, 38px)")).toBe(0);
+    // 最大の値 10 は 81px級が1回、1 は 65px級が2回。
+    expect(countOccurrences(html, "clamp(34px, 20.5vw, 81px)")).toBe(1);
+    expect(countOccurrences(html, "clamp(28px, 16vw, 65px)")).toBe(2);
+    // 異なる値は2つだけなので、最小の段（49px級）は出ない。
+    expect(countOccurrences(html, "clamp(22px, 12.5vw, 49px)")).toBe(0);
   });
 });
 
 // 【subtask 2232、2026-12-03 くろにゃん指摘＋本人決定】実効
 // サイズの逆転解消。フィット優先の縮小が効くと、基礎段のまま
 // では大きい値が小さく・小さい値が大きく表示される逆転が
-// 起きる（例：[108, 3, 0] では 108 が38px級、3 が50px級）。
+// 起きる（例：[108, 3, 0] では 108 が38px級、3 が65px級）。
 // 受け入れ条件：
 // - 小さい値の実効サイズが、それより大きい値の実効サイズを
 //   どの画面幅でも超えない（同値同サイズは 2229 のまま維持）。
@@ -400,7 +406,7 @@ describe("実効サイズは値の大小と逆転しない（subtask 2232）", (
     expect(bandNumberFontSizeAt(108, counts)).toBe(
       "clamp(24px, 8.75vw, 38px)",
     );
-    // 3 は値の段では50px級だが、108 の実効段以下に抑えられる。
+    // 3 は値の段では65px級だが、108 の実効段以下に抑えられる。
     expect(bandNumberFontSizeAt(3, counts)).toBe(
       "clamp(24px, 8.75vw, 38px)",
     );
@@ -482,9 +488,9 @@ describe("実効サイズは値の大小と逆転しない（subtask 2232）", (
     // 全て同値（0）なので全部0番＝最大の段。
     expect(bandValueRank(0, [0, 0, 0])).toBe(0);
     expect(bandNumberFontSizeAt(0, [0, 0, 0])).toBe(
-      "clamp(30px, 19vw, 68px)",
+      "clamp(34px, 20.5vw, 81px)",
     );
-    expect(bandNumberFontPxAt(0, [0, 0, 0], 1280)).toBe(68);
+    expect(bandNumberFontPxAt(0, [0, 0, 0], 1280)).toBe(81);
     // 描画は全件0の小型表示（固定の clamp）で3セル並ぶ。
     const html = renderBand({
       waitingCount: 0,
@@ -882,7 +888,7 @@ describe("要約帯のフォントサイズ適用（段3fix4、中6：検出力�
     const html = renderHome({ waiting: 5, working: 3, unread: 0 });
     const style = numberSpanStyle(html, 5);
     expect(style).not.toBeNull();
-    expect(style).toContain("font-size:clamp(30px, 19vw, 68px)");
+    expect(style).toContain("font-size:clamp(34px, 20.5vw, 81px)");
   });
 });
 
