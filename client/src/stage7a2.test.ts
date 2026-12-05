@@ -1,23 +1,28 @@
 // 段7-A-2（見た目ラウンド第2段、仕様 §10.4、subtask 1810）の
-// 回帰テスト。
+// 回帰テスト。sub 2017（2026-12-06、2026-11-30 くろにゃん案
+// 回答①）でキューの見た目が変わったため書き換えた。
 //
 // 受け入れ条件：
-// - キューは独立カードの並びではなく1枚の白シート
-//   （.vis-queue-sheet）の中に行が並ぶ。面はシート側が持ち、
-//   行同士はヘアライン（border-top）で分ける。キューの行は
-//   面クラス（.vis-row-surface）を付けない（inSheet）。
+// - キューは大きな1枚シートではなく、行ごとに面を持つ並びになる
+//   （.vis-queue-sheet は行間 8px・背景 #11100F の入れ物で、面は
+//   行ごとに持つ。通常行 #1F1C1A、1位だけ #2A2623、作業中行は
+//   深いオリーブ #222A1C）。行同士のヘアライン（border-top）は
+//   廃止し、面と隙間で分ける。キューの行は面クラス
+//   （.vis-row-surface）を付けない（inSheet）。
 // - 作業中の特大カード（段4の .working-lead／深緑面）は廃止し、
 //   作業中の案件もシート内の1行として扱う。作業中であることは
 //   行内のバッジ・作業中サブタスク名・進捗バーと％で伝える。
-// - キュー行の右端の ⋯ は、シート内では浮いた丸ボタンではなく
+// - キュー行の右端の … は、シート内では浮いた丸ボタンではなく
 //   flat（地に馴染む形）になる（subtask 1819 の合流分）。当たり
-//   判定44px（h-11 w-11）は維持する。
+//   判定44px（h-11 w-11）は維持する。sub 2017 で … は畳んだ行の
+//   右上へ引っ越した（詳細は moreButtonRelocate1837.test.ts）。
 // - ドラッグ並べ替えは当初、常時有効にせず「並べ替えモード」の
-//   中だけハンドルを出す形だった（入口は見出しの ⋯＋操作シート
+//   中だけハンドルを出す形だった（入口は見出しの …＋操作シート
 //   → subtask 1820 で「キュー」の左の点々トグルへ置換）。その後
 //   subtask 1842（2026-11-29 本人指示）でモード自体を廃止し、
-//   行の左列の「…」の下にあるグリップ（グリリン）を直接掴む
-//   モードレスなドラッグへ置き換えた。詳細は
+//   行の左列の順位数字の真下にあるグリップ（グリリン）を直接掴む
+//   モードレスなドラッグへ置き換えた（sub 2017 で左列は順位＋
+//   グリップだけになった）。詳細は
 //   queueGripDirectDrag1842.test.ts で固定する。
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -58,27 +63,57 @@ const nowNextBlock = blockOf(
   "function ReservePoolSheet(",
 );
 
-describe("キューの1枚シート（段7-A-2・§10.4）", () => {
-  test(".vis-queue-sheet が面の定義（背景・階調・角丸・影）を持つ", () => {
+describe("キューの行ごとの面（段7-A-2・§10.4、sub 2017）", () => {
+  test(".vis-queue-sheet は行間8px・背景 #11100F の入れ物になる", () => {
     const rule = cssRuleOf(themeSource, ".vis-queue-sheet");
-    expect(rule).toContain("background: var(--surface)");
-    expect(rule).toContain("background-image: var(--card-grad)");
-    // 角丸は段7-B-1 で面の格「中」のトークンへ統一（旧 18px）。
-    expect(rule).toContain("border-radius: var(--radius-md)");
-    expect(rule).toContain("box-shadow: var(--sheet-shadow)");
+    // 大きな1枚シートの面（背景・階調・角丸・影）は廃止し、行ごと
+    // の面へ分ける。シート自体は flex column・行間 8px・背景
+    // #11100F の入れ物だけになる。
+    expect(rule).toContain("display: flex");
+    expect(rule).toContain("flex-direction: column");
+    expect(rule).toContain("gap: 8px");
+    expect(rule).toContain("background: #11100F");
+    expect(rule).toContain("padding: 0");
+    expect(rule).not.toContain("var(--surface)");
+    expect(rule).not.toContain("var(--card-grad)");
+    expect(rule).not.toContain("border-radius");
+    expect(rule).not.toContain("box-shadow");
   });
 
-  test("行同士はヘアラインで分ける（隣接するキュー行の border-top）", () => {
-    const rule = cssRuleOf(
+  test("行同士は面と隙間で分ける（ヘアラインは廃止）", () => {
+    // 行の面はシート内ルールが持つ。通常行 #1F1C1A、1位だけ一段
+    // 明るい #2A2623、作業中行は深いオリーブ #222A1C。
+    const rowRule = cssRuleOf(
       themeSource,
+      ".vis-queue-sheet > li.vis-queue-row",
+    );
+    expect(rowRule).toContain("background: #1F1C1A");
+    expect(rowRule).toContain("border-radius: var(--radius-md)");
+    expect(rowRule).toContain("box-shadow: none");
+    const topRule = cssRuleOf(
+      themeSource,
+      ".vis-queue-sheet > li.vis-queue-row.queue-row-top",
+    );
+    expect(topRule).toContain("background: #2A2623");
+    const workingRule = cssRuleOf(
+      themeSource,
+      ".vis-queue-sheet > li.vis-queue-row.working-row",
+    );
+    expect(workingRule).toContain("background: #222A1C");
+    expect(workingRule).toContain("box-shadow: none");
+    // ヘアラインの区切り線は廃止した。
+    expect(themeSource).not.toContain(
       ".vis-queue-sheet > li.vis-queue-row + li.vis-queue-row",
     );
-    expect(rule).toContain("border-top: 1px solid var(--border)");
   });
 
-  test("シート内の作業中行は影を落とさない（染みだけ残す）", () => {
-    const rule = cssRuleOf(themeSource, ".vis-queue-sheet .working-row");
+  test("シート内の作業中行は影を落とさない（面はフラットな #222A1C）", () => {
+    const rule = cssRuleOf(
+      themeSource,
+      ".vis-queue-sheet > li.vis-queue-row.working-row",
+    );
     expect(rule).toContain("box-shadow: none");
+    expect(rule).toContain("background: #222A1C");
   });
 
   test("キューの ul は .vis-queue-sheet を使う（カードの間隔は付けない）", () => {
@@ -123,8 +158,11 @@ describe("作業中の特大カードの廃止（段7-A-2・§10.4、本人の�
     expect(appSource).not.toContain("function QueueRowWorkingSub(");
   });
 
-  test("順位数字は全行 size=\"queue\" に統一する", () => {
-    expect(queueRowBlock).toContain('size="queue"');
+  test("順位数字はキュー行だけ size=\"queueRow\"（40px）に統一する", () => {
+    // sub 2017：キュー行の順位数字は 52px から40px へ下げ、幅48
+    // の左列に合わせる。カード側は size="queue"（52px）のまま。
+    expect(queueRowBlock).toContain('size="queueRow"');
+    expect(queueRowBlock).not.toContain('size="queue"');
   });
 });
 
@@ -173,13 +211,14 @@ describe("グリリンの直接ドラッグ（subtask 1842、並べ替えモー�
   });
 
   test("左端の独立ハンドル列と固定行の空スロットは廃止した", () => {
-    // ハンドルは左列の「…」の下のグリップへ一本化したため、
+    // ハンドルは左列の順位数字の真下のグリップへ一本化したため、
     // 行の左端に別立てしていた w-9 のハンドル列と、固定行の
-    // 整列用だった空スロットはもう無い。
+    // 整列用だった空スロットはもう無い。グリップ自体は16pxの
+    // 小さな表示にする（sub 2017）。
     expect(queueRowBlock).not.toContain(
       '<span aria-hidden="true" className="w-9 shrink-0" />',
     );
     expect(queueRowBlock).toContain("draggable && !item.rank_locked");
-    expect(queueRowBlock).toContain("<GripIcon size={20} />");
+    expect(queueRowBlock).toContain("<GripIcon size={16} />");
   });
 });

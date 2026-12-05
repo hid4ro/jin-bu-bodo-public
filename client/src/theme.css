@@ -573,8 +573,11 @@
    人」側に一本化）。subtask 1841（2026-11-29 本人希望「作業中の
    キューは今やってる人と同じ緑にしたい」）で、キュー行の染みは
    廃止し、行のヘッダー部を「いま動いている人」と同じ緑面
-   （.working-face、--live-grad）で塗る形へ変えた。表示の中身
-   （担当アイコン＋作業中バッジだけ）は 1827 のまま変えない。
+   （.working-face、当時は --live-grad）で塗る形へ変えた。表示の
+   中身（担当アイコン＋作業中バッジだけ）は 1827 のまま変えない。
+   sub 2017（2026-11-30 くろにゃん案 回答①）で .working-face
+   は深いオリーブ #222A1C のフラットな面になり、キューの1枚シート
+   自体も行ごとの面へ分かれた（下の .vis-queue-sheet）。
    カード（ItemCard）の .working-card は従来の染みのまま。 */
 /* 行の面（見た目ラウンド第2段・段6-3、仕様 §9.7／§10.1）：
    QueueRow の責務分離として、外観（背景・角丸・影）は行ではなく
@@ -592,36 +595,90 @@
   box-shadow: var(--sheet-shadow);
 }
 .vis-queue-row {
-  /* 面はシート／カード側が担当する（段6-3）。このクラスは
-     キュー行の識別専用で、面の定義は持たない。 */
+  /* 面はシート側が担当する（段6-3）。このクラス自体はキュー行の
+     識別専用で、面の定義は持たない。面の定義は下のシート内ルール
+     （.vis-queue-sheet > li.vis-queue-row、sub 2017）が持つ。 */
 }
-/* キューの1枚シート（見た目ラウンド第2段・段7-A-2、仕様 §10.4）：
-   キュー全体を1枚の白シートに畳む。面（背景・階調・角丸・影）は
-   シート側が持ち、行同士は区切り線（ヘアライン）で分ける。行の
-   左右に余白を置き、線と作業中の染みがシートの縁に触れない
-   入り込みの形にする。ドラッグ中の行は行側のインライン指定で
-   浮き上がる（面はシートのまま）。 */
+/* キューの行ごとの面（2026-11-30 くろにゃん案 回答①、sub 2017）：
+   大きな1枚シートをやめ、行ごとに面を持たせる。行間は 8px。
+   背景 #11100F、通常行 #1F1C1A、1位だけ一段明るい #2A2623、
+   作業中行は深いオリーブ #222A1C。行同士の区切り線（ヘアライン）
+   は廃止し、面と隙間で分ける。行の左右の余白（旧シートの
+   12px）は行ごとに持つ。ドラッグ中の行は行側のインライン指定で
+   浮き上がる（面は行自身が持つ）。 */
 .vis-queue-sheet {
-  background: var(--surface);
-  background-image: var(--card-grad);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: #11100F;
+  padding: 0;
+}
+/* シート内の行の面：通常行 #1F1C1A。 */
+.vis-queue-sheet > li.vis-queue-row {
+  background: #1F1C1A;
   /* 角丸は面の格「中」（段7-B-1、--radius-md）。 */
   border-radius: var(--radius-md);
-  box-shadow: var(--sheet-shadow);
-  padding: 2px 12px;
-}
-.vis-queue-sheet > li.vis-queue-row + li.vis-queue-row {
-  border-top: 1px solid var(--border);
-}
-/* シート内の作業中行：行（li）自身は影を持たない（面はシートが
-   持つため）。緑面は行のヘッダー部（.working-face）が担う。 */
-.vis-queue-sheet .working-row {
   box-shadow: none;
-  /* シート内側の面は格「小」（段7-B-1、--radius-sm）。 */
-  border-radius: var(--radius-sm);
+  padding: 0 12px;
+}
+/* 1位だけ一段明るい #2A2623。作業中行は下の作業中色が勝つ。 */
+.vis-queue-sheet > li.vis-queue-row.queue-row-top {
+  background: #2A2623;
+}
+/* シート内の作業中行：深いオリーブ #222A1C（sub 2017 で緑グラデー
+   ションからフラットへ）。行（li）自身は影を持たない。角丸は
+   他の行と同じ面の格「中」（--radius-md）。 */
+.vis-queue-sheet > li.vis-queue-row.working-row {
+  background: #222A1C;
+  box-shadow: none;
+  border-radius: var(--radius-md);
+}
+/* ライトモードでの文字トークンの寄せ（sub 2017）：行の面は
+   モードを問わず指定の暗色のため、ライトモードの濃い文字
+   トークンのままだと行の文字も展開した詳細本文も読めない。
+   .vis-live-surface／.working-face と同じ方式で、行の範囲
+   だけ文字系トークンをダーク側の値へ寄せる。--bg と --sub
+   は .working-face と同じく上書きしない（状態チップが地
+   （--bg）と文字（--sub）の対で読める形を保つため）。
+   自前の面（--surface）を持つ詳細ヘッダーだけは、面に合わ
+   せてライト側の値へ戻す（下のルール）。操作シートは body
+   直下へポータルされるため、この範囲には入らない。 */
+@media (prefers-color-scheme: light) {
+  .vis-queue-sheet > li.vis-queue-row {
+    --text: #f2f3f7;
+    --ink: #f2f3f7;
+    --dim: #b4b7c6;
+    --faint: #8d91a3;
+    --border: rgba(255, 255, 255, 0.3);
+    --accent: #cdeb9e;
+    --next: #f5f3ff;
+    --prio-mid: #fef3c7;
+    --prio-high: #fff1f2;
+    --working: #c8e37a;
+    --working-ink: #ecfccb;
+  }
+  .vis-queue-sheet .vis-detail-header,
+  .vis-queue-sheet .vis-file-row {
+    --text: #262624;
+    --ink: #17181c;
+    --dim: #6f6d68;
+    --faint: #a39e93;
+    --border: #e5e2dc;
+    --accent: #5046c8;
+    --next: #7c5cd6;
+    --prio-mid: #b45309;
+    --prio-high: #dc2626;
+    --working: #12604a;
+    --working-ink: #12604a;
+  }
 }
 /* 作業中行の緑面（subtask 1841、2026-11-29 本人希望）：キュー行の
    ヘッダー部を、「いま動いている人」の緑面（.vis-live-surface）と
-   同じ --live-grad で塗り、文字色も緑面上で読める白系へ寄せる。
+   同じ色で塗る。sub 2017（2026-11-30 くろにゃん案 回答①）で
+   グラデーション（--live-grad）をやめ、深いオリーブ #222A1C の
+   フラットな面にした（点線とグラデは使わない、という設計書の
+   注意どおり）。--live-grad 自体はライブ面（.vis-live-surface）
+   が使い続けるため変数は残す。文字色は緑面上で読める白系へ寄せる。
    変数の白系への上書きは .vis-hero-card と同じ方式で、面の範囲
    （ヘッダー部）だけに効かせる。展開した詳細（QueueDetail）は
    行の通常面のままにするため、面は li ではなくヘッダー部に付け、
@@ -630,17 +687,16 @@
    文字（--sub）の対で読める形を保つため上書きしない（チップは
    従来の淡い地＋濃い文字のまま緑面の上に乗る）。…（flat）の
    ホバー地だけは下の専用ルールで受ける。
-   コントラスト（白系文字／緑グラデーションの最も明るい端
-   #17715a に対して）：--text・--ink の白は約5.0:1、--dim の
-   0.92 白は約4.9:1、--working-ink（#ecfccb）は約5.3:1、
-   --next（#f5f3ff）・--prio-mid（#fef3c7）・--prio-high
-   （#fff1f2）はいずれも約4.6:1 以上。ダーク側の --live-grad
-   （最も明るい端 #1e7a58）でも全て 4.5:1 以上を保つ。
-   順位数字は tone="ink"（var(--ink)）の統一のまま変えず、この
-   面の範囲では --ink が白になる（.vis-hero-card と同じ扱い。
+   コントラスト（白系文字／#222A1C に対して）：--text・--ink の白は
+   約13:1、--dim の 0.92 白は約12:1、--working-ink（#ecfccb）は
+   約11:1、--next（#f5f3ff）・--prio-mid（#fef3c7）・--prio-high
+   （#fff1f2）はいずれも約11:1 以上。順位数字は作業中の行だけ
+   tone="working"（#9DB86A、約5.2:1）で薄い緑にする（sub 2017）。
+   従来の tone="ink"（var(--ink)）の統一は作業中でない行のまま。
+   この面の範囲では --ink が白になる（.vis-hero-card と同じ扱い。
    状態色へ戻すことはしない）。 */
 .working-face {
-  background: var(--live-grad);
+  background: #222A1C;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
   border-radius: var(--radius-md);
   color: #ffffff;

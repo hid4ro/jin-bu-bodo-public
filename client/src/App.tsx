@@ -104,10 +104,7 @@ import {
   type SubtaskDragGeom,
   type SubtaskReorderPlan,
 } from "./subtaskOrder";
-import {
-  hiddenLockBoundaryAfterIds,
-  queueDisplayItems,
-} from "./queueDisplayOrder";
+import { hiddenLockBoundaryAfterIds } from "./queueDisplayOrder";
 import {
   buildReservePoolRows,
   visibleReservePoolRows,
@@ -251,7 +248,7 @@ import {
 // クライアント側のこの定数とサーバー側の CLIENT_BUILD_ID を必ず同じ
 // 値に更新すること。片方だけ変えると、開いている旧版が「新しい版が
 // 公開されています」と誤検知／未検知になる。
-const CLIENT_BUILD_ID = "20261206-2044-ship-2365";
+const CLIENT_BUILD_ID = "20261206-queue-rows-2017";
 
 export type Item = ApiResponse<typeof api, "listItems">["items"][number];
 // 保存されるステータスは 対応待ち／結果待ち／完了 の3つだけ。
@@ -3141,8 +3138,9 @@ function BoardSkeleton() {
 /* ---- モーション基盤（2026-11-19、UI抜本改修 第3段階：キュー閲覧） ----
    対象は「いま」タブのキュー閲覧だけ（並べ替え＝第4段階には触ら
    ない。行の同一性は item ID の key で保ち、表示順はクライアント側で
-   順位（rank）と作業中かどうかから作る（subtask 964：作業中を先に、
-   その後は消化順位順。rank 自体は書き換えない）。
+   消化順位（rank）どおりに作る（sub 2017 で表示だけの浮上を廃止。
+   旧 subtask 964「作業中を先に、その後は消化順位順」は 2026-11-30
+   の本人決定 20:10 で置き換えた。rank 自体は書き換えない）。
    - ポーリング差分：キュー行（QueueRow）を memo 化し、item の参照
      が同じ・操作コールバックが安定・now が同じ分（締切ラベルと
      時間目安は分粒度で十分）なら再描画しない。React Query の構造
@@ -3578,36 +3576,65 @@ function QueueRowWorkingFaces({
   item,
   subs,
   now,
+  showBar,
 }: {
   item: SummaryItem;
   subs: LiveSub[];
   now: Date;
+  /** 順位あり行だけバーを出す。順位なし行は顔だけ（C1 の従来形）。 */
+  showBar: boolean;
 }) {
   const itemMain = parsePeople(item.people).main;
-  // 担当名 → その担当に「確認が必要」なサブタスクがあるか。
-  const faces = new Map<string, boolean>();
+  // 担当名 → その担当の作業中サブタスク一覧。担当の帰属は
+  // sWorkingAssignmentCount と同じ規則（担当なしは案件の主担当へ
+  // 寄せ、ひろむは出さない）。
+  const byName = new Map<string, LiveSub[]>();
   for (const s of subs) {
     const main = parsePeople(s.people).main ?? itemMain;
     if (!main || main === PEOPLE_STRIP_EXCLUDED) continue;
-    const nc = subtaskNeedsCheck({ ...s, done: false }, now);
-    faces.set(main, (faces.get(main) ?? false) || nc);
+    const list = byName.get(main) ?? [];
+    list.push(s);
+    byName.set(main, list);
   }
-  if (faces.size === 0) return null;
+  // sub 2017（2026-11-30 くろにゃん案 回答①）：作業中の行だけ、
+  // 最下段の左端に32の肖像タイル、その右に進捗バーを伸ばす。
+  // 複数人が別サブタスクをやる場合は1人1段、表示は2段までで
+  // 残りは「+N」で畳む。各段のバーはその担当の最も遅く開始した
+  // 1件（latestStartedLiveSub）の進捗で、タイル側の進捗表示と
+  // 同じ物差し・同じ値になる。顔だけの並び（1827 の形）は
+  // この段の形へ置き換える。
+  const rows = [...byName.entries()].map(([name, list]) => {
+    const lead = latestStartedLiveSub(list) ?? list[0]!;
+    const needsCheck = list.some((sub) =>
+      subtaskNeedsCheck({ ...sub, done: false }, now),
+    );
+    return { name, needsCheck, lead };
+  });
+  if (rows.length === 0) return null;
+  const shownRows = rows.slice(0, 2);
+  const restCount = rows.length - shownRows.length;
   return (
     <span
-      className="mt-1.5 flex items-center gap-1.5"
+      className="mt-1.5 flex flex-col gap-1.5"
       role="img"
-      aria-label={`作業中の担当：${[...faces.keys()].join("、")}`}
+      aria-label={`作業中の担当：${rows.map((row) => row.name).join("、")}`}
     >
-      {[...faces.entries()].map(([name, needsCheck]) => (
-        <PersonAvatar
-          key={name}
-          name={name}
-          variant="working"
-          size={32}
-          pulse={!needsCheck}
-        />
+      {shownRows.map(({ name, needsCheck, lead }) => (
+        <span key={name} className="flex items-center gap-2">
+          <PersonAvatar
+            name={name}
+            variant="working"
+            size={32}
+            pulse={!needsCheck}
+          />
+          {showBar && (
+            <QueueRowProgressBar item={item} sub={lead} now={now} />
+          )}
+        </span>
       ))}
+      {restCount > 0 && (
+        <span className="text-xs text-[var(--dim)]">+{restCount}</span>
+      )}
     </span>
   );
 }
@@ -12008,7 +12035,7 @@ function isSubtaskWorking(s: Subtask, now: Date): boolean {
 export type LiveSub = SummaryItem["live_subtasks"][number];
 
 /** 作業中サブタスクのうち最も遅く開始したもの（同時なら ID が小さいもの）。
-    ItemCard の作業中表示、キュー行、作業中タイルで使う。 */
+    ItemCard の作業中表示、キュー行、作業中タイルで同じ物差しを使う。 */
 function latestStartedLiveSub(subs: readonly LiveSub[]): LiveSub | null {
   let best: LiveSub | null = null;
   let bestStart = -Infinity;
@@ -13093,22 +13120,40 @@ export function firstNextLine(text: string | null | undefined): string | null {
   return null;
 }
 
-/** 畳んだキュー行には代表サブタスクの進捗を細いバーで表示する。 */
+/** 畳んだキュー行には代表サブタスクの進捗を細いバーで表示する。
+    代表は queueRowProgress（作業中は最新着手、無ければ詳細一覧の
+    先頭の未完了）で、進捗は共通の subtaskProgress（記録が無ければ
+    そのサブタスク自身の目安）。数字は出さない。展開時は詳細側の
+    表示が担うため、呼び出し側で出さない。
+    sub 2017（2026-11-30 くろにゃん案 回答①）：太さ6の角丸、
+    進んだ分は落ち着いたオリーブ #9DB86A、残り #38422D。
+    グラデーションは使わない。更新時は300msで滑らかに伸ばす。
+    バーは顔（32px）の中央の高さにそろえて右端まで伸ばすため、
+    呼び出し側（QueueRowWorkingFaces）の1人1段の行の中で
+    flex-1 として置く。sub を渡すとそのサブタスク1件の進捗を
+    出す（担当ごとの段用）。渡さなければ従来どおり
+    queueRowProgress(item, now) の代表を使う。待ち行にはバーを
+    出さない（呼び出し側が作業中行だけに絞る）。 */
 function QueueRowProgressBar({
   item,
   now,
+  sub,
 }: {
   item: SummaryItem;
   now: Date;
+  sub?: LiveSub;
 }) {
-  const progress = queueRowProgress(item, now);
+  const progress =
+    sub != null
+      ? { ...subtaskProgress(sub, now), label: "作業中のサブタスクの進捗" }
+      : queueRowProgress(item, now);
   if (progress == null) return null;
   const { pct, estimated, label } = progress;
   const description = `${label} ${pct}%${estimated ? "（目安）" : ""}`;
   return (
     <span
-      className="relative mt-1.5 block h-1 w-full overflow-hidden rounded-full"
-      style={{ background: "var(--track)" }}
+      className="relative block h-1.5 min-w-0 flex-1 overflow-hidden rounded-full"
+      style={{ background: "#38422D" }}
       role="progressbar"
       aria-valuenow={pct}
       aria-valuemin={0}
@@ -13117,11 +13162,10 @@ function QueueRowProgressBar({
       title={estimated ? description : undefined}
     >
       <span
-        className="absolute inset-y-0 left-0 [transition:width_.5s_ease]"
+        className="absolute inset-y-0 left-0 [transition:width_.3s_ease]"
         style={{
           width: `${pct}%`,
-          background:
-            "linear-gradient(90deg, var(--working), var(--working-2))",
+          background: "#9DB86A",
         }}
       />
     </span>
@@ -13222,7 +13266,8 @@ function QueueRowView({
             : null;
   // 操作シートの入口（…）を出す条件（従来どおり：キュー行は操作が
   // 1つでもある時、キュー外行は出し入れ操作がある時）。
-  // subtask 1837 で置き場所だけを右端の列から順位数字の下へ移した。
+  // sub 2017（2026-11-30 本人決定 20:05）で置き場所は畳んだ行の
+  // 右上へ移した（下の右列側）。左列には置かない。
   const showOps = draggable
     ? hasOps
     : Boolean(onSetQueueMembership) &&
@@ -13236,11 +13281,15 @@ function QueueRowView({
       className={
         [
           "vis-queue-row",
-          // 段7-A-2（§10.4）：シート内の行は面を持たない（面は
-          // .vis-queue-sheet 側が持つ）。キュー外の各欄の行は
-          // 従来どおり .vis-row-surface のカード面を受ける。
+          // sub 2017（2026-11-30 くろにゃん案 回答①）：シート内の
+          // 行も面を持つ（通常行 #1F1C1A、1位 #2A2623、作業中行
+          // #222A1C。theme.css のシート内ルールが担う）。キュー外の
+          // 各欄の行は従来どおり .vis-row-surface のカード面を受ける。
           inSheet ? "" : "vis-row-surface",
           working ? "working-row" : "",
+          // 1位だけ一段明るい面にする（sub 2017）。作業中行は
+          // working-row の色が勝つ（theme.css の並び順で保証）。
+          shownRank === 1 ? "queue-row-top" : "",
           flash ? "working-flash" : "",
           introIndex != null ? "queue-row-enter" : "",
         ]
@@ -13263,13 +13312,18 @@ function QueueRowView({
               position: "relative",
               zIndex: 5,
               // 掴んでいる間は行を1枚の浮いた面として見せる。
-              // 段7-A-2 で作業中の特大カード（深緑面）を廃止した
-              // ため、全行 --surface で統一していたが、subtask
-              // 1841 で作業中行のヘッダー部が緑面（.working-face、
-              // 白文字）になったため、作業中行だけは浮いた面も
-              // 緑グラデーションにして白文字のまま読めるように
-              // する（浮き上がりは boxShadow で表現する）。
-              background: working ? "var(--live-grad)" : "var(--surface)",
+              // sub 2017（2026-11-30 くろにゃん案 回答①）で行は
+              // それぞれ面を持つ形（通常行 #1F1C1A、1位 #2A2623、
+              // 作業中行 #222A1C）に変わったため、浮いた面も行の
+              // 面と同じ色にする。作業中行だけは白文字のまま読める
+              // よう深いオリーブ #222A1C にする（浮き上がりは
+              // boxShadow で表現する）。グラデーションは使わない。
+              background:
+                working
+                  ? "#222A1C"
+                  : shownRank === 1
+                    ? "#2A2623"
+                    : "#1F1C1A",
               borderRadius: 18,
               boxShadow: "0 10px 28px rgba(0, 0, 0, 0.22)",
             }
@@ -13296,81 +13350,86 @@ function QueueRowView({
       <div
         className={`flex items-stretch${working && !detailOpen ? " working-face" : ""}`}
       >
-        {/* 左列（subtask 1837、2026-11-29 本人指示）：順位数字と
-            操作シートの入口（…）を置く。従来は … が
-            行の右端に縦中央の列として浮いていて、タイトル側の横幅を
-            44px 食っていた。本人が「数字の下とかにやって文字の
-            スペース広げよう」と指示したため、左列へ寄せて右端を
-            空け、タイトル・メタに横幅を回す。… は浮く丸ボタン
-            （地・枠・影）をやめ flat（地に馴染む形）に統一する
-            （シート内・シート外とも）。当たり判定44pxと開く先の
-            操作シートは変えない。
+        {/* 左列（sub 2017、2026-11-30 本人決定 20:05、くろにゃん案
+            回答①）：順位数字だけにし、グリップは数字の真下に
+            小さく添える。左の枠全体（幅48・高さ44以上）を掴める
+            よう、ドラッグ開始は左列全体（グリップだけでなく列
+            自体）が担う。操作シートの入口（…）はこの左列から
+            外し、畳んだ行の右上へ引っ越した（下の右列側）。
+            従来の左列3段（…→順位→グリップ、subtask 1887）は
+            この決定で置き換える。グリップの扱いは subtask 1842
+            のまま（掴めばそのままドラッグで並べ替えできる。
+            ドラッグ開始はこの左列の掴み操作だけに限定する。行の
+            他の部分はタップ・スクロール用。列自体が touch-none
+            のため、左列からのスクロール開始は効かない。
+            設計書の指示どおりで受け入れる）。固定中の行は
+            subtask 2113（2026-12-01 本人✅承認）のまま、
+            グリリンを消さず --faint 色＋掴めないカーソルの
+            「掴めない見た目」で残す（ポインタ操作は付けない）。
             展開時（detailOpen）は順位・案件名・状態を詳細ヘッダー
             へ置き換える subtask 1834 の形を維持し、左列自体を
             出さない（… は従来の右端の置き場に残す。下の右列側）。
-            subtask 1842（2026-11-29 本人指示）で、順位の下に
-            ドラッグハンドル（6点グリップ、クリリンの額マーク風。
-            本人の愛称「グリリン」）を常時表示で追加した。
-            subtask 1887（2026-11-29 三者面談で決定、2026-11-30
-            本人指示で実施）で左列の並びを上から「…」→順位→
-            グリリンの順へ入れ替えた。あわせて
-            段7-A-2／subtask 1820 の「並べ替えモード」（見出しの
-            点々トグルで入り、モード中だけ行の左端にハンドルを出す
-            方式）は廃止し、グリリンを掴めばそのままドラッグで
-            並べ替えできる形にした。ドラッグ開始はグリリンの掴み
-            操作だけに限定する（行の他の部分はタップ・スクロール
-            用で、グリリンは touch-none のためスクロールとも競合
-            しない）。固定中の行は従来どおり掴めないため、グリリン
-            自体を出さない（左列の幅は固定なので、整列用の空
-            スロットは不要）。グリフは文字の「⠿」ではなく SVG の
-            グリップ（§8.2）。 */}
+            グリフは文字の「⠿」ではなく SVG のグリップ（§8.2）。 */}
         {!detailOpen && (
-          <span className="flex w-[70px] shrink-0 flex-col items-center pt-2">
-            {showOps && (
-              <span>
-                <IconButton
-                  label={`「${item.title}」の操作を開く`}
-                  expanded={opsOpen}
-                  flat
-                  onClick={() => setOpsOpen(true)}
-                >
-                  <MoreIcon size={20} />
-                </IconButton>
-              </span>
-            )}
+          <div
+            className={`flex w-12 shrink-0 flex-col items-center pt-3.5${
+              draggable && !item.rank_locked
+                ? " cursor-grab touch-none select-none"
+                : ""
+            }`}
+            {...(draggable && !item.rank_locked
+              ? {
+                  role: "button",
+                  "aria-label": `「${item.title}」を掴んで並べ替え`,
+                  title: "掴んで並べ替え",
+                  onPointerDown: (e) =>
+                    onHandlePointerDown?.(e, item.id),
+                  onPointerMove: onHandlePointerMove,
+                  onPointerUp: onHandlePointerUp,
+                  onPointerCancel: onHandlePointerCancel,
+                  onLostPointerCapture: onHandlePointerCancel,
+                }
+              : {})}
+          >
             {shownRank != null ? (
               <InboxRankNumber
                 rank={shownRank}
                 status={eff}
-                size="queue"
-                tone="ink"
+                size="queueRow"
+                tone={working ? "working" : "ink"}
               />
             ) : (
               <InboxStatusDot status={eff} />
             )}
             {draggable && !item.rank_locked && (
               <div
-                role="button"
-                aria-label={`「${item.title}」を掴んで並べ替え`}
-                title="掴んで並べ替え"
-                onPointerDown={(e) => onHandlePointerDown?.(e, item.id)}
-                onPointerMove={onHandlePointerMove}
-                onPointerUp={onHandlePointerUp}
-                onPointerCancel={onHandlePointerCancel}
-                onLostPointerCapture={onHandlePointerCancel}
-                className="flex h-11 w-11 shrink-0 cursor-grab touch-none select-none items-center justify-center text-[var(--dim)] active:cursor-grabbing"
+                aria-hidden="true"
+                className="mt-1 flex h-4 w-4 shrink-0 items-center justify-center text-[var(--dim)]"
               >
-                <GripIcon size={20} />
+                <GripIcon size={16} />
               </div>
             )}
-          </span>
+            {draggable && item.rank_locked && (
+              /* subtask 2113（2026-12-01 本人✅承認）：固定行でも
+                 グリリンを消さず、「掴めない見た目」（--faint 色＋
+                 cursor-not-allowed）で残す。ポインタ操作は付けず、
+                 ドラッグ不可の挙動は従来どおり変えない。 */
+              <div
+                aria-hidden="true"
+                title="固定中のため掴めません"
+                className="mt-1 flex h-4 w-4 shrink-0 cursor-not-allowed select-none items-center justify-center text-[var(--faint)]"
+              >
+                <GripIcon size={16} />
+              </div>
+            )}
+          </div>
         )}
         <button
           type="button"
           aria-expanded={expanded}
           aria-label={`「${item.title}」の詳細を${expanded ? "閉じる" : "開く"}`}
           onClick={() => onToggle(item.id)}
-          className="flex min-w-0 flex-1 flex-col py-2 pr-2 text-left"
+          className="flex min-w-0 flex-1 flex-col py-3.5 pr-2 text-left"
         >
           <span className="flex w-full items-start gap-2.5">
           {/* 展開時の表示の置き換え（subtask 1834、統合案イの共通
@@ -13391,7 +13450,7 @@ function QueueRowView({
                 段7-A-2（§10.4）で先頭の作業中行の特大カード扱い
                 （太さ・ピルの出し分け）は廃止し、全行で同じ階層に
                 統一した。作業中はタイトル横のバッジで伝える。 */}
-            <span className="block break-words text-base font-bold leading-snug text-[var(--text)]">
+            <span className="block break-words text-base font-bold leading-snug text-[var(--text)] line-clamp-2">
               {item.title}
               {working && (
                 <span className="ml-2 inline-block align-middle">
@@ -13439,15 +13498,11 @@ function QueueRowView({
             {expanded ? "▾" : "▸"}
           </span>
           </span>
-            {/* 作業中の担当の顔アイコンだけをタイトル行の真下に
-                並べる（subtask 1827、2026-11-29 本人指示）：作業中
-                表示は色＋アイコンだけに絞り、名前・作業文・進捗は
-                「いま動いている人」側に一本化した。subtask 1824 で
-                入れたタイル同形のブロック（QueueRowWorkingSub）は
-                二重になるため廃止。 */}
-            {workingSubs.length > 0 && !detailOpen && (
-              <QueueRowWorkingFaces item={item} subs={workingSubs} now={now} />
-            )}
+            {/* 作業中の担当の顔アイコン＋進捗バー（sub 2017、2026-11-30
+                くろにゃん案 回答①）：タイトル直下の顔の並び（subtask
+                1827 の形）は廃止し、最下段の1人1段の行（顔＋バー）へ
+                移した。呼び出しは下の最下段（進捗バーのあった場所）
+                にある。 */}
             {/* C1：畳んだキューカード（順位あり）は2段だけ（タイトル行＋
                 「次」1行＋バー）にするため、メタ行は順位なしの行
                 （その他の案件）だけに残す。「次に着手」はタイトル行
@@ -13525,17 +13580,41 @@ function QueueRowView({
               </span>
             )}
             {!detailOpen && <QueueCleanupDisplay item={item} />}
-            {/* 畳んだキューカードには代表サブタスクの進捗を出す。 */}
-            {!detailOpen && shownRank != null && (
-              <QueueRowProgressBar item={item} now={now} />
+            {/* キュー行の最下段（sub 2017、2026-11-30 くろにゃん案
+                回答①）：作業中の行だけ、顔アイコン（32px）と進捗
+                バーを1人1段で出す。待ち行にはバーを出さない。
+                順位なし行は顔だけでバーは出さない（C1 の従来形）。
+                展開時は詳細側の表示が担う。 */}
+            {workingSubs.length > 0 && !detailOpen && (
+              <QueueRowWorkingFaces
+                item={item}
+                subs={workingSubs}
+                now={now}
+                showBar={shownRank != null}
+              />
             )}
           </button>
-        {/* 操作の入口（…）の置き場所（subtask 1837）：通常時は
-            左列の順位数字の下へ移した（上の左列側）。ここに残るのは
-            展開時（detailOpen）だけ：展開時は左列自体を出さず、
-            順位・案件名・状態は詳細ヘッダーが担うため、… の置き場
-            として従来の右端の列を残す（flat で出す。当たり判定
-            44pxと開く先の操作シートは変えない）。 */}
+        {/* 操作の入口（…）の置き場所（sub 2017、2026-11-30 本人決定
+            20:05、くろにゃん案 回答①）：畳んだ行の … は右上へ
+            引っ越した（下の右列側）。左列には置かない（従来の
+            左列3段 subtask 1887 はこの決定で置き換える）。
+            ここに残るのは展開時（detailOpen）だけ：展開時は左列
+            自体を出さず、順位・案件名・状態は詳細ヘッダーが担う
+            ため、… の置き場として従来の右端の列を残す（flat で
+            出す。当たり判定 44pxと開く先の操作シートは変えない）。
+            ▸ は開閉の役目があるため、… は横に並べる形にする。 */}
+        {!detailOpen && showOps && (
+          <span className="flex w-11 shrink-0 flex-col items-start pt-3.5">
+            <IconButton
+              label={`「${item.title}」の操作を開く`}
+              expanded={opsOpen}
+              flat
+              onClick={() => setOpsOpen(true)}
+            >
+              <MoreIcon size={20} />
+            </IconButton>
+          </span>
+        )}
         {detailOpen && showOps && (
           <span className="flex w-11 shrink-0 flex-col items-center justify-center py-2">
             <IconButton
@@ -13782,9 +13861,10 @@ function sameQueueRanks(snapshot: QueueRankSnapshot, items: SummaryItem[]): bool
 /* ---- いま・次にやること ----
    構成は上から：
    1. キュー：キュー入り（順位つき）案件を全て（先頭も含む）同じ行形式で、
-      表示順（作業中を先に、その後は消化順位順。subtask 964）の一列に
-      並べる（subtask 612 で、item 139 ステップ2の「作業中／そのほか」
-      ブロック分けを廃止）。順位（rank）そのものは書き換えず、順位番号
+      消化順位（rank）どおりの一列に並べる（sub 2017 で表示だけの浮上
+      を廃止。旧 subtask 964「作業中を先に、その後は消化順位順」は
+      2026-11-30 の本人決定 20:10 で置き換えた。subtask 612 で、
+      item 139 ステップ2の「作業中／そのほか」ブロック分けを廃止）。順位（rank）そのものは書き換えず、順位番号
       の表示も保存されている rank のまま。作業中かどうかは行の発光と
       「● 作業中」バッジだけで区別する（QueueRow の sIsWorkingNow
       判定）。ハンドル（⠿）を掴んだドラッグと▲▼の並べ替えはキュー全体
@@ -13897,18 +13977,20 @@ function NowNext({
      「転職活動」欄）で表示する。ドラッグ並べ替えや順位プレビューの
      対象は ranked（転職活動を除いた一列）だけになる。転職活動側の
      行は保存済みの順位番号をそのまま表示する。 */
-  /* 表示順と消化順位の分離（2026-11-22、item 139 subtask 964、
-     Codex先生への相談3）：rank は本人が決めた消化順のまま書き換え
-     ない。表示だけ「作業中を先に（作業中同士は消化順位順）、その
-     後は消化順位順」にする。順位番号の表示は保存されている rank の
-     まま。作業が終われば isWorking が false になり、表示は元の消化
-     順位に戻る。ドラッグ・▲▼・保存もこの表示順で動く：手動の並べ
+  /* 表示順と消化順位の一致（sub 2017、2026-11-30 本人決定 20:10、
+     くろにゃん案 回答①）：rank は本人が決めた消化順のまま書き換え
+     ない。表示もその消化順位どおりの一列にする。作業中の行は順位の
+     場所のまま緑になる（行はその順位の場所で緑になる。表示だけ
+     先頭へ上げるのは廃止）。本人の真意は「作業するなら順位を上げ
+     なさいという話」「というか上のものからやりなさいという話。
+     キューなんだから！」＝最終形は「上から順に消化する（作業中の
+     ものは先頭側に実在する）＋行はその順位の場所で緑になる」。
+     従来の表示だけの浮上（2026-11-22、item 139 subtask 964）は
+     この決定で廃止し、queueDisplayOrder.ts の浮上ロジックも
+     削除した。ドラッグ・▲▼・保存はこの表示順で動く：手動の並べ
      替えは消化順位そのものを変更するので、保存は表示順どおりに
      rank を振り直す。 */
-  const ranked = queueDisplayItems(
-    rankedAll.filter((i) => i.category !== "転職活動"),
-    sIsWorkingNow,
-  );
+  const ranked = rankedAll.filter((i) => i.category !== "転職活動");
   const rankedCareer = rankedAll.filter((i) => i.category === "転職活動");
   /* メイン列に出ない固定行による境界（2026-11-21、再レビュー指摘
      対応）：転職活動の案件はメイン列（ranked）から除かれるため、
@@ -13916,10 +13998,9 @@ function NowNext({
      の側では固定の境界が存在し、保存時にサーバーが拒否する。境界
      帯の表示・▲▼の可否・ドラッグの可動域は、この隠れた境界も
      含めて操作前に判定する。値は「その行の直下に隠れた固定境界が
-     ある」メイン列の行 id の集合。表示順が作業中を先にした並びに
-     なっても、固定行の直前にあるメイン案件の顔ぶれは変わらない
-     ため、境界は表示順の k 番目の行の直後に置く（queueDisplayOrder
-     の hiddenLockBoundaryAfterIds。subtask 964）。 */
+     ある」メイン列の行 id の集合。表示は消化順位どおりの一列
+     （sub 2017）のため、境界は表示順の k 番目の行の直後に置く
+     （queueDisplayOrder の hiddenLockBoundaryAfterIds。subtask 964）。 */
   const hiddenLockBoundaryAfter = hiddenLockBoundaryAfterIds(
     ranked,
     rankedAll,
@@ -14591,7 +14672,7 @@ function NowNext({
                 "順位の上から順に取りかかる並びです。",
                 "行をタップすると詳細が開きます。",
                 "前へ／後ろへ・固定・待避・キューから外すは、行の「…」の操作シートからできます。",
-                "ドラッグでの並べ替えは、行の左端の点々（グリップ）を掴んでそのまま動かせます。",
+                "ドラッグでの並べ替えは、行の左端（順位の列）を掴んでそのまま動かせます。",
                 "行の進捗バーは代表サブタスクの進み具合です。件数や進捗の記録がないときは、着手や実働時間をもとにした目安を表示します。",
               ]}
             />

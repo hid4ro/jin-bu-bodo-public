@@ -25,8 +25,11 @@ export function InboxLiveActivity({
   homeworkSlot?: ReactNode;
   pendingSlot: ReactNode;
 }) {
+  // sub 2017（2026-11-30 くろにゃん案 回答①）：「いま作業中の
+  // 人はいません」から「全N件」までの間隔を半分くらいに締める
+  // ため、ライブ欄の下余白は mb-3（12px）にする。
   return (
-    <section aria-label="ライブアクティビティ" className="mb-6">
+    <section aria-label="ライブアクティビティ" className="mb-3">
       {/* 【見出し整理・subtask 2005／2007、2026-11-30 本人訂正】
           小見出し（旧「動いている」）は付けない。本人の決定で、
           見出しラベルの重複を無くし、区切りは余白と面で分かる

@@ -25,6 +25,10 @@
 //    作業中表示は色＋担当アイコンだけに絞った（QueueRowWorkingSub
 //    は廃止）。現在の受け入れ条件は
 //    queueWorkingColorOnly1827.test.ts 側で固定する。
+//    【sub 2017（2026-12-06、2026-11-30 くろにゃん案 回答①）で
+//    置き換え】作業中行の最下段は顔＋バーの1人1段の行になり、
+//    バーは太さ6・角丸・#9DB86A／#38422D のフラットな色へ変わった。
+//    待ち行にはバーを出さない（下の「キュー行の進捗バー」で固定）。
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -161,18 +165,31 @@ describe("キュー行の進捗バー（代表サブタスク自身の進捗）"
     "function QueueRowView(",
   );
 
-  test("行は畳んだキューカードのときだけ QueueRowProgressBar を出す", () => {
+  test("行は畳んだ作業中行の最下段だけ QueueRowProgressBar を出す", () => {
+    // sub 2017：バーは QueueRowWorkingFaces の中の1人1段の行へ
+    // 移り、担当ごとの代表サブタスク（sub）で出す。代表の決定
+    // （queueRowProgress）は sub 未指定時の fallback として残る。
     expect(progressBarBlock).toContain("queueRowProgress(item, now)");
-    expect(queueRowBlock).toContain("<QueueRowProgressBar item={item} now={now}");
-    expect(queueRowBlock).toContain("{!detailOpen && shownRank != null && (");
+    expect(workingFacesBlock).toContain(
+      "<QueueRowProgressBar item={item} sub={lead} now={now}",
+    );
+    // キュー行は最下段の顔＋バーを作業中行だけに出す。待ち行には
+    // バーを出さない（旧来の直接呼び出しは廃止）。
+    expect(queueRowBlock).toContain("<QueueRowWorkingFaces");
+    expect(queueRowBlock).toContain("workingSubs.length > 0 && !detailOpen");
+    expect(queueRowBlock).not.toContain(
+      "<QueueRowProgressBar item={item} now={now}",
+    );
   });
 
-  test("完了率は出さない（h-1 の細さと progressbar ロールは維持）", () => {
-    expect(progressBarBlock).toContain("h-1");
+  test("完了率は出さない（h-1.5 の太さと progressbar ロールは維持）", () => {
+    // sub 2017：バーは太さ6（h-1.5）の角丸、進んだ分は落ち着いた
+    // オリーブ #9DB86A、残り #38422D。グラデーションは使わない。
+    expect(progressBarBlock).toContain("h-1.5");
+    expect(progressBarBlock).toContain("#9DB86A");
+    expect(progressBarBlock).toContain("#38422D");
+    expect(progressBarBlock).not.toContain("linear-gradient");
     expect(progressBarBlock).toContain('role="progressbar"');
-    expect(progressBarBlock).toContain(
-      "linear-gradient(90deg, var(--working), var(--working-2))",
-    );
     // 完了率（done/total）は廃止。件数の算出も無い。
     expect(progressBarBlock).not.toContain("item.subtask_count");
     expect(progressBarBlock).not.toContain("item.subtask_done_count");
