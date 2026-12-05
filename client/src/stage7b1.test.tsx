@@ -2,10 +2,11 @@
 // subtask 1812）の回帰テスト：数字スケールと角丸・影。
 //
 // 受け入れ条件：
-// - 要約帯の数字はモック級（clamp 上限 68px＝例外トークン
-//   --hero-band-num と同値）になる。桁数連動と3セル一律は維持
+// - 要約帯の数字はモック級（clamp 上限 81px＝例外トークン
+//   --hero-band-num と同値。subtask 2312 で 68px→81px）になる。
+//   桁数連動と3セル一律は維持
 //   （数値の検証は inbox/Home.test.tsx 側）。
-// - ヒーロー級の大きな文字（68px／25px／26px／56px。詳細系は
+// - ヒーロー級の大きな文字（81px／25px／26px／56px。詳細系は
 //   subtask 1834 の統合案イで 27px／112px から見直し）は、通常
 //   の見出し階梯とは別の例外トークン（--hero-*）として名前を
 //   付け、使用箇所はトークン参照にする。
@@ -42,8 +43,10 @@ describe("例外トークンと角丸トークン（段7-B-1・定義）", () =>
     expect(themeSource).toContain("--radius-sm: 16px");
   });
 
-  test("theme.css にヒーロー級の例外トークン（68／25／26／56）が定義されている", () => {
-    expect(themeSource).toContain("--hero-band-num: 68px");
+  test("theme.css にヒーロー級の例外トークン（81／25／26／56）が定義されている", () => {
+    // 【subtask 2309→2312】要約帯の数字拡大に合わせ 68px → 88px
+    // としたが、2312 で帯の高さが増えないよう 81px へ抑制した。
+    expect(themeSource).toContain("--hero-band-num: 81px");
     expect(themeSource).toContain("--hero-ask-title: 25px");
     // 詳細ヘッダーの値は subtask 1834（統合案イ）で 26px／56px に
     // 見直した（旧 27px／112px）。

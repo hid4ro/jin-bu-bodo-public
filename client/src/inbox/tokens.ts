@@ -88,8 +88,9 @@ export const INBOX_TYPE = {
   /** ヒーロー級の大きな文字（段7-B-1、仕様 §10.14 の 7B-1）：
       通常の見出し階梯（title／heading 等）とは別の例外トークン。
       値の正は theme.css の --hero-*。bandNum は要約帯の数字の
-      clamp 上限の名前で、実際の clamp は桁数連動のため
-      Home.tsx の BAND_NUMBER_SIZES が数値で持つ（同値に保つ）。
+      clamp 上限の名前で、実際の clamp は順位と桁数で決めるため
+      Home.tsx の BAND_RANK_SIZES／BAND_NUMBER_SIZES が数値で
+      持つ（最大段の 81px と同値に保つ。subtask 2160→2309→2312）。
       detailTitle／detailRank は詳細ヘッダーの作り直し相談中
       （subtask 1821）のため定義だけ置き、適用は見送っている。 */
   heroBandNum: "var(--hero-band-num)",
