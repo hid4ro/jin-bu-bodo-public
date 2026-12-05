@@ -97,7 +97,11 @@ describe("作業中キュー行の緑面（subtask 1841）", () => {
   });
 
   test("作業中行のヘッダー部にだけ .working-face が付く", () => {
-    expect(queueRowBlock).toContain('working ? " working-face" : ""');
+    // subtask 2327：展開時（detailOpen）は帯に緑面を付けない
+    // 条件が加わった（畳んだ作業中行の緑面は従来どおり）。
+    expect(queueRowBlock).toContain(
+      'working && !detailOpen ? " working-face" : ""',
+    );
     // 行（li）の識別クラスと面の分離は維持する。
     expect(queueRowBlock).toContain('working ? "working-row" : ""');
     expect(queueRowBlock).toContain('inSheet ? "" : "vis-row-surface"');

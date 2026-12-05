@@ -260,6 +260,97 @@ describe("subtaskProgress（実績優先・未記録は作業状況から推定�
   });
 });
 
+// sub 2328 のあいすたんレビュー裏取り（2026-12-05）で追加した境界の
+// 固定。あいすたん提示のテストチェックリストのうち、従来テストで
+// 固定されていなかった分（done の絶対優先の件数版、total が 0・
+// NaN のときの件数方式スキップ、負の記録%のクランプ、est が 0・
+// 負値のときの目安、worked_seconds のみで start_at が無いケース、
+// worked_seconds の負値ガード）。
+describe("subtaskProgress（2328 レビュー裏取り：境界の追加固定）", () => {
+  const fields = (
+    overrides: Partial<Parameters<typeof subtaskProgress>[0]> = {},
+  ) => ({ ...workingSub({ progress_pct: null }), ...overrides });
+
+  test("完了は件数方式の途中でも絶対優先で 100%", () => {
+    expect(
+      subtaskProgress(
+        fields({ done: true, progress_done_count: 1, progress_total_count: 4 }),
+        NOW,
+      ),
+    ).toEqual({ pct: 100, estimated: false });
+  });
+
+  test("total が 0・NaN なら件数方式に入らず記録%へ落ちる", () => {
+    expect(
+      subtaskProgress(
+        fields({
+          progress_done_count: 0,
+          progress_total_count: 0,
+          progress_pct: 40,
+        }),
+        NOW,
+      ),
+    ).toEqual({ pct: 40, estimated: false });
+    expect(
+      subtaskProgress(
+        fields({
+          progress_done_count: 1,
+          progress_total_count: Number.NaN,
+          progress_pct: 40,
+        }),
+        NOW,
+      ),
+    ).toEqual({ pct: 40, estimated: false });
+  });
+
+  test("負の progress_pct は 0% にクランプする（記録値なので目安ではない）", () => {
+    expect(subtaskProgress(fields({ progress_pct: -20 }), NOW)).toEqual({
+      pct: 0,
+      estimated: false,
+    });
+  });
+
+  test("est_minutes が 0・負値なら実働率を使わず目安 5%", () => {
+    expect(subtaskProgress(fields({ est_minutes: 0 }), NOW)).toEqual({
+      pct: 5,
+      estimated: true,
+    });
+    expect(subtaskProgress(fields({ est_minutes: -30 }), NOW)).toEqual({
+      pct: 5,
+      estimated: true,
+    });
+  });
+
+  test("worked_seconds の蓄積だけ（start_at 無し）でも着手済みとして目安を出す", () => {
+    // あいすたんの論点判断「妥当」を固定する：実働が積まれている
+    // のに未着手 0% と出す方が実態と矛盾する。
+    expect(
+      subtaskProgress(fields({ start_at: null, worked_seconds: 3600 }), NOW),
+    ).toEqual({ pct: 5, estimated: true });
+    expect(
+      subtaskProgress(
+        fields({ start_at: null, worked_seconds: 1800, est_minutes: 60 }),
+        NOW,
+      ),
+    ).toEqual({ pct: 50, estimated: true });
+  });
+
+  test("worked_seconds が負値でも実働は 0 として扱う（負に引っ張られない）", () => {
+    expect(
+      subtaskProgress(fields({ start_at: null, worked_seconds: -500 }), NOW),
+    ).toEqual({ pct: 0, estimated: true });
+  });
+
+  test("極小の稼働（1秒）でも目安は最低 5%", () => {
+    expect(
+      subtaskProgress(
+        fields({ start_at: null, worked_seconds: 1, est_minutes: 600 }),
+        NOW,
+      ),
+    ).toEqual({ pct: 5, estimated: true });
+  });
+});
+
 describe("queueRowProgress（代表サブタスク自身の進捗）", () => {
   const progress = (
     live_subtasks: LiveSub[],
@@ -446,6 +537,14 @@ describe("畳んだキューカードの最終形（C1）", () => {
               title: item.title,
               activity: primary.title,
               routes: [null],
+              // 稼働版の WorkingAssignment が持つ項目（第2ゲームの
+              // プレゼンス形状）。公開用コピーの fixture には無い
+              // ため、移植時に既定値で補った。
+              channels: [],
+              presenceStale: false,
+              presenceHeartbeatAt: null,
+              locating: false,
+              activityStale: false,
               secondaryNames: new Set<string>(),
               liveSubs,
             },

@@ -611,8 +611,13 @@ describe("ライブタイルの進捗バー下詰め（sub 1978）", () => {
       title: "テスト案件",
       activity: "テスト作業中",
       routes: [null],
+      channels: [],
       secondaryNames: new Set(),
       liveSubs,
+      presenceStale: false,
+      presenceHeartbeatAt: null,
+      locating: false,
+      activityStale: false,
     };
   }
 
