@@ -102,9 +102,17 @@ describe("ライブの緑面化（段7-A-3・§10.5）", () => {
     expect(fill).toContain("linear-gradient(90deg, #93b34a, #d5ea83)");
   });
 
+  // subtask 2114（項目5）：代表サブタスクは手動順の先頭では
+  // なく最も遅く開始したもの（latestStartedLiveSub）。
+  // subtask 2328：進捗％は共通の subtaskProgress で決める
+  // （記録が無い場合はそのサブタスク自身の目安を出す）。
   test("進捗％は最新に着手した代表サブタスクの subtaskProgress で決める", () => {
-    expect(renderCardBlock).toContain("latestStartedLiveSub(entry.liveSubs)");
-    expect(renderCardBlock).toContain("subtaskProgress(leadSub, now)");
+    expect(renderCardBlock).toContain(
+      "latestStartedLiveSub(entry.liveSubs)",
+    );
+    expect(renderCardBlock).toContain(
+      "subtaskProgress(leadSub, now)",
+    );
   });
 
   test("確認が必要は subtaskNeedsCheck を全 liveSubs に当て、パルスを止める", () => {

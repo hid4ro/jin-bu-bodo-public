@@ -104,6 +104,16 @@ describe("ライブのタイル仕上げ（subtask 1838・比較モックのタ�
 
   test("作業中判定・集計のロジックには触らない", () => {
     expect(appSource).toContain("existing.liveSubs.push(s)");
+    // subtask 2328：タイルの進捗は共通の subtaskProgress で読む
+    // （記録が無い場合はそのサブタスク自身の目安）。集計の単位
+    // （liveSubs）自体は変えていない。代表サブタスクは最も遅く
+    // 開始したもの（latestStartedLiveSub、項目5）。
+    expect(renderCardBlock).toContain(
+      "subtaskProgress(leadSub, now)",
+    );
+    expect(renderCardBlock).toContain(
+      "latestStartedLiveSub(entry.liveSubs)",
+    );
     expect(renderCardBlock).toContain("pulse={!needsCheck}");
   });
 });

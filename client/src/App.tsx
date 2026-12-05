@@ -251,7 +251,7 @@ import {
 // クライアント側のこの定数とサーバー側の CLIENT_BUILD_ID を必ず同じ
 // 値に更新すること。片方だけ変えると、開いている旧版が「新しい版が
 // 公開されています」と誤検知／未検知になる。
-const CLIENT_BUILD_ID = "20261205-band-ship-2321";
+const CLIENT_BUILD_ID = "20261205-progress-2328";
 
 export type Item = ApiResponse<typeof api, "listItems">["items"][number];
 // 保存されるステータスは 対応待ち／結果待ち／完了 の3つだけ。
@@ -12656,7 +12656,7 @@ type QueueRowProps = {
     が保たれるので参照比較で足りる。畳んだ行は同じ分の中では進捗率
     が変わった時だけ描画を更新する。展開中の詳細は各サブタスクの
     進捗を揃えるため、ルートと同じ5秒単位で更新する。 */
-function queueRowPropsEqual(
+export function queueRowPropsEqual(
   prev: QueueRowProps,
   next: QueueRowProps,
 ): boolean {
@@ -12739,13 +12739,20 @@ function RankLockIcon({
 }
 
 /** キュー行の代表を先に決めてから、その1件の進捗を計算する。
-    作業中は最新着手、作業中がなければ詳細一覧の先頭。 */
+    作業中は最新着手、作業中がなければ詳細一覧の先頭の未完了
+    （全件完了なら先頭の完了済み）。完了済みを代表にすると、
+    未完了が残っていてもバーが100%満タンに見えてしまうため、
+    未完了が1件でもあれば完了済みは代表にしない（subtask 2328
+    のあいすたんレビュー指摘で明示化。subtasksInOrder も完了
+    済みを後ろへ送るが、この前提だけに依存させない）。 */
 export function queueRowProgress(
   item: Pick<SummaryItem, "live_subtasks" | "subtasks">,
   now: Date,
 ) {
   const working = latestStartedLiveSub(item.live_subtasks);
-  const primary = working ?? subtasksInOrder(item.subtasks ?? [])[0];
+  const ordered = subtasksInOrder(item.subtasks ?? []);
+  const primary =
+    working ?? ordered.find((s) => s.done !== true) ?? ordered[0];
   if (primary == null) return null;
   return {
     ...subtaskProgress(primary, now),
@@ -12958,9 +12965,17 @@ function QueueRowView({
           を白系へ寄せる。面を li ではなくこのヘッダー部に付ける
           のは、展開した詳細（QueueDetail）を通常面のままにする
           ため。表示の中身（担当アイコン＋作業中バッジだけ）は
-          subtask 1827 の決定のまま変えない。 */}
+          subtask 1827 の決定のまま変えない。
+          subtask 2327（2026-12-05 本人実機指摘）：展開時
+          （detailOpen）は帯の中身（左列・タイトル・顔・「次」・
+          掃除表示・進捗バー）がすべて詳細側へ移って帯には ▾ と
+          … しか残らないため、緑面を付けたままだと「中身の無い
+          緑の帯＝謎の空間」に見える。subtask 1844 の受け入れ
+          条件（詳細側に緑面を持ち込まない）に合わせ、展開時は
+          緑面自体を付けない（▾ と … は通常面に残す）。畳んだ
+          作業中行の緑面（subtask 1841）は従来どおり。 */}
       <div
-        className={`flex items-stretch${working ? " working-face" : ""}`}
+        className={`flex items-stretch${working && !detailOpen ? " working-face" : ""}`}
       >
         {/* 左列（subtask 1837、2026-11-29 本人指示）：順位数字と
             操作シートの入口（…）を置く。従来は … が
