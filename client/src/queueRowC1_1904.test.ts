@@ -4,7 +4,7 @@
 // 畳んだキューカードは2段だけにする：
 // - 1段目：タイトル＋作業中表示＋顔（＋未回答の確認依頼がある時
 //   だけタイトル横に小さな「確認待ち」の印、＋「次に着手」の印）
-// - 2段目：「次：」＋1行＋作業中サブタスクの進捗バー（細いバー）
+// - 2段目：「次：」＋1行＋代表サブタスクの進捗バー（細いバー）
 // 外したもの（行き先は展開時の詳細へ）：「応答を取り消す」ボタン、
 // 確認依頼の状態行、「キュー内」チップ、サブタスクの N/M 数字、
 // 締切・固定中・「⚠ 確認が必要」のメタ行。
@@ -18,10 +18,13 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  PeopleStrip,
   QueueRow,
+  SubtaskList,
   firstNextLine,
-  queueRowWorkingProgress,
-  workingSubtaskRecordedPct,
+  queueRowProgress,
+  subtaskProgress,
+  type Item,
   type LiveSub,
   type SummaryItem,
 } from "./App";
@@ -79,21 +82,35 @@ function makeItem(overrides: Partial<SummaryItem> = {}): SummaryItem {
 
 // 作業中サブタスクの fixture。NOW の30分前に開始、10分前に更新
 // されたため「確認が必要」にはならない（3時間ルール）。
-function workingSub(overrides: object = {}): LiveSub {
+function workingSub(overrides: Partial<LiveSub> = {}): LiveSub {
   return {
     id: 11,
     title: "作業中のサブタスク",
     people: "はなちゃん",
     start_at: "2026-12-01T03:00:00+09:00",
+    end_at: null,
     progress_pct: 40,
+    est_minutes: null,
     progress_done_count: null,
     progress_total_count: null,
-    done: false,
+    progress_anchor_at: null,
+    route: null,
+    first_pass: null,
+    is_returned: false,
     paused_at: null,
+    active_since: null,
+    worked_seconds: 0,
     content_updated_at: "2026-12-01T03:20:00+09:00",
     updated_at: "2026-12-01T03:20:00+09:00",
     ...overrides,
-  } as unknown as LiveSub;
+  };
+}
+
+function detailSub(
+  live: LiveSub,
+  overrides: Partial<SummaryItem["subtasks"][number]> = {},
+): SummaryItem["subtasks"][number] {
+  return { ...live, done: false, ...overrides } as SummaryItem["subtasks"][number];
 }
 
 // 確認依頼の fixture（描画に必要な欄だけを持つ）。
@@ -139,94 +156,158 @@ function renderQueueRow(item: SummaryItem, extra: object = {}) {
   );
 }
 
-describe("workingSubtaskRecordedPct（記録済み進捗だけ・未記録は null）", () => {
-  const fields = (overrides: object = {}) =>
-    ({
-      done: false,
-      people: "はなちゃん",
-      progress_pct: null,
-      est_minutes: null,
-      progress_done_count: null,
-      progress_total_count: null,
-      progress_anchor_at: null,
-      route: "direct",
-      start_at: null,
-      paused_at: null,
-      ...overrides,
-    }) as unknown as Parameters<typeof workingSubtaskRecordedPct>[0];
+describe("subtaskProgress（実績優先・未記録は作業状況から推定）", () => {
+  const fields = (
+    overrides: Partial<Parameters<typeof subtaskProgress>[0]> = {},
+  ) => ({ ...workingSub({ progress_pct: null }), ...overrides });
 
   test("progress_pct をそのまま返す", () => {
-    expect(workingSubtaskRecordedPct(fields({ progress_pct: 40 }))).toBe(40);
-  });
-
-  test("件数方式は done/total から", () => {
+    expect(subtaskProgress(fields({ progress_pct: 40 }), NOW)).toEqual({
+      pct: 40,
+      estimated: false,
+    });
+    // 明示された 0% も記録値なので、実働率より優先する。
     expect(
-      workingSubtaskRecordedPct(
-        fields({ progress_done_count: 3, progress_total_count: 4 }),
-      ),
-    ).toBe(75);
+      subtaskProgress(fields({ progress_pct: 0, est_minutes: 60 }), NOW),
+    ).toEqual({ pct: 0, estimated: false });
   });
 
-  test("未記録は null（0% としない）", () => {
-    expect(workingSubtaskRecordedPct(fields({}))).toBeNull();
-  });
-
-  test("done なら 100", () => {
-    expect(workingSubtaskRecordedPct(fields({ done: true }))).toBe(100);
-  });
-
-  test("100 を超えたらクランプ", () => {
-    expect(workingSubtaskRecordedPct(fields({ progress_pct: 150 }))).toBe(
-      100,
-    );
+  test("有効な全個数があれば progress_pct より件数を優先する", () => {
     expect(
-      workingSubtaskRecordedPct(
-        fields({ progress_done_count: 5, progress_total_count: 4 }),
+      subtaskProgress(
+        fields({
+          progress_done_count: 3,
+          progress_total_count: 4,
+          progress_pct: 40,
+        }),
+        NOW,
       ),
-    ).toBe(100);
+    ).toEqual({ pct: 75, estimated: false });
+  });
+
+  test("全個数が未確定なら保存済み%、なければ実働の推定を使う", () => {
+    const partialCount = { progress_done_count: 3, est_minutes: 60 };
+    expect(
+      subtaskProgress(fields({ ...partialCount, progress_pct: 40 }), NOW),
+    ).toEqual({ pct: 40, estimated: false });
+    expect(subtaskProgress(fields(partialCount), NOW)).toEqual({
+      pct: 50,
+      estimated: true,
+    });
+  });
+
+  test("未完了の記録値は 99% まで、完了した時点で 100% にする", () => {
+    expect(subtaskProgress(fields({ progress_pct: 150 }), NOW)).toEqual({
+      pct: 99,
+      estimated: false,
+    });
+    expect(
+      subtaskProgress(
+        fields({ progress_done_count: 999, progress_total_count: 1000 }),
+        NOW,
+      ),
+    ).toEqual({ pct: 99, estimated: false });
+    expect(
+      subtaskProgress(fields({ done: true, progress_pct: 20 }), NOW),
+    ).toEqual({ pct: 100, estimated: false });
   });
 
   // 再レビュー指摘の推奨修正：負の件数は 0 にクランプする。
-  test("done が負なら 0%（負数ガード）", () => {
+  test("消化済み件数が負なら 0% にクランプする", () => {
     expect(
-      workingSubtaskRecordedPct(
+      subtaskProgress(
         fields({ progress_done_count: -2, progress_total_count: 4 }),
+        NOW,
       ),
-    ).toBe(0);
+    ).toEqual({ pct: 0, estimated: false });
+  });
+
+  test("着手済みで見積もりがなければ 5%、実働率の上限は 79%", () => {
+    expect(subtaskProgress(fields(), NOW)).toEqual({ pct: 5, estimated: true });
+    expect(subtaskProgress(fields({ est_minutes: 5 }), NOW)).toEqual({
+      pct: 79,
+      estimated: true,
+    });
+  });
+
+  test("着手前は見積もりがあっても 0%", () => {
+    expect(
+      subtaskProgress(fields({ start_at: null, est_minutes: 60 }), NOW),
+    ).toEqual({ pct: 0, estimated: true });
+    expect(
+      subtaskProgress(
+        fields({ start_at: "2026-12-01T04:00:00+09:00", est_minutes: 60 }),
+        NOW,
+      ),
+    ).toEqual({ pct: 0, estimated: true });
+  });
+
+  test("中断中は実働を加算せず、再開後は今回の稼働時間を足す", () => {
+    const firstInterval = { est_minutes: 60, worked_seconds: 600 };
+    expect(
+      subtaskProgress(
+        fields({ ...firstInterval, paused_at: "2026-12-01T03:10:00+09:00" }),
+        NOW,
+      ),
+    ).toEqual({ pct: 17, estimated: true });
+    expect(
+      subtaskProgress(
+        // オフセットなしの保存時刻も日本時間として扱う。
+        fields({ ...firstInterval, active_since: "2026-12-01T03:25:00" }),
+        NOW,
+      ),
+    ).toEqual({ pct: 25, estimated: true });
   });
 });
 
-describe("queueRowWorkingProgress（主担当＝最も遅く開始したもの）", () => {
-  const sub = (overrides: object = {}) => workingSub(overrides);
+describe("queueRowProgress（代表サブタスク自身の進捗）", () => {
+  const progress = (
+    live_subtasks: LiveSub[],
+    subtasks: SummaryItem["subtasks"] = [],
+  ) => queueRowProgress({ live_subtasks, subtasks }, NOW);
 
-  test("作業中サブタスクが1件ならその進捗", () => {
-    expect(queueRowWorkingProgress([sub({ progress_pct: 40 })])).toBe(40);
-  });
-
-  test("複数なら最も遅く開始したものの進捗", () => {
+  test("作業中が複数なら最も遅い開始時刻を選び、同時刻は小さい ID を選ぶ", () => {
     expect(
-      queueRowWorkingProgress([
-        sub({ id: 1, start_at: "2026-12-01T03:00:00+09:00", progress_pct: 20 }),
-        sub({ id: 2, start_at: "2026-12-01T03:10:00+09:00", progress_pct: 60 }),
+      progress([
+        workingSub({ id: 3, start_at: "2026-12-01T03:10:00+09:00", progress_pct: 80 }),
+        workingSub({ id: 1, progress_pct: 20 }),
+        workingSub({ id: 2, start_at: "2026-12-01T03:10:00+09:00", progress_pct: 60 }),
       ]),
-    ).toBe(60);
+    ).toMatchObject({ pct: 60, estimated: false });
   });
 
-  test("主担当の進捗が未記録なら null（他の作業中の進捗で代用しない）", () => {
+  test("主の進捗が未記録なら主の実働で推定する", () => {
+    // 未記録で非表示にする旧仕様を変更し、他のサブタスクで代用しない規則は残す。
     expect(
-      queueRowWorkingProgress([
-        sub({ id: 1, start_at: "2026-12-01T03:00:00+09:00", progress_pct: 20 }),
-        sub({
+      progress([
+        workingSub({ id: 1, progress_pct: 20 }),
+        workingSub({
           id: 2,
           start_at: "2026-12-01T03:10:00+09:00",
           progress_pct: null,
+          est_minutes: 40,
         }),
       ]),
-    ).toBeNull();
+    ).toMatchObject({ pct: 50, estimated: true });
   });
 
-  test("作業中サブタスク無しなら null", () => {
-    expect(queueRowWorkingProgress([])).toBeNull();
+  test("作業中がなければ表示順で最初の未完了、全件完了なら完了したサブタスク", () => {
+    const done = detailSub(workingSub({ id: 1 }), { done: true });
+    const later = detailSub(workingSub({ id: 2, start_at: null, progress_pct: 20 }), {
+      sort_order: 2,
+    });
+    const first = detailSub(workingSub({ id: 3, start_at: null, progress_pct: null }), {
+      sort_order: 1,
+    });
+    expect(progress([], [later, done, first])).toMatchObject({
+      pct: 0,
+      estimated: true,
+    });
+    expect(progress([], [done])).toMatchObject({ pct: 100, estimated: false });
+  });
+
+  test("サブタスク自体がなければ null", () => {
+    expect(progress([])).toBeNull();
   });
 });
 
@@ -317,16 +398,88 @@ describe("畳んだキューカードの最終形（C1）", () => {
     expect(withoutRequest).not.toContain("確認待ち");
   });
 
-  test("作業中でない行にバーが出ない", () => {
+  test("サブタスクが存在しない行にバーが出ない", () => {
     const html = renderQueueRow(makeItem({}));
     expect(html).not.toContain('role="progressbar"');
   });
 
-  test("作業中でも進捗が未記録ならバーが出ない", () => {
+  test("進捗未記録・見積もりなしでも作業中なら目安のバーが出る", () => {
+    // 未記録でも着手済みだと分かるため、旧仕様の非表示を 5% の目安に変更。
     const html = renderQueueRow(
       makeItem({ live_subtasks: [workingSub({ progress_pct: null })] }),
     );
-    expect(html).not.toContain('role="progressbar"');
+    expect(html).toContain('role="progressbar"');
+    expect(html).toContain('aria-label="作業中のサブタスクの進捗 5%（目安）"');
+    expect(html).toContain("width:5%");
+    expect(html).toContain("working-row");
+  });
+
+  test("同じサブタスクの目安はキュー行・タイル・詳細で一致する", () => {
+    const earlier = workingSub({ id: 1, progress_pct: 20 });
+    const primary = workingSub({
+      id: 2,
+      title: "目安を出すサブタスク",
+      start_at: "2026-12-01T03:10:00",
+      progress_pct: null,
+      est_minutes: 40,
+    });
+    const liveSubs = [earlier, primary];
+    const item = makeItem({
+      live_subtasks: liveSubs,
+      subtasks: liveSubs.map((live) => detailSub(live)),
+    });
+    const queue = renderQueueRow(item);
+    const tile = renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client: spaceQueryClient },
+        createElement(PeopleStrip, {
+          people: ["はなちゃん"],
+          activityMap: new Map(),
+          stored: new Map(),
+          storedByAssignment: new Map(),
+          now: NOW,
+          workingAssignments: [
+            {
+              name: "はなちゃん",
+              itemId: item.id,
+              title: item.title,
+              activity: primary.title,
+              routes: [null],
+              secondaryNames: new Set<string>(),
+              liveSubs,
+            },
+          ],
+        }),
+      ),
+    );
+    const detail = renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client: spaceQueryClient },
+        createElement(SubtaskList, {
+          item: item as unknown as Item,
+          activityMap: new Map(),
+          now: NOW,
+          hideAggregateHeader: true,
+        }),
+      ),
+    );
+    for (const html of [queue, tile, detail]) {
+      expect(html).toContain('aria-valuenow="50"');
+      expect(html).toContain("50%（目安）");
+    }
+    expect(tile).not.toContain('aria-valuenow="20"');
+    expect(detail).toContain(
+      'aria-label="サブタスク「目安を出すサブタスク」の進捗 50%（目安）"',
+    );
+  });
+
+  test("未着手のサブタスクにも 0% のバーが出る", () => {
+    const sub = detailSub(workingSub({ start_at: null, progress_pct: null }));
+    const html = renderQueueRow(makeItem({ subtasks: [sub] }));
+    expect(html).toContain('role="progressbar"');
+    expect(html).toContain('aria-valuenow="0"');
   });
 
   test("展開時の「応答を取り消す」は畳んだ行に出ない", () => {

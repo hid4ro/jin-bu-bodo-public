@@ -104,9 +104,6 @@ describe("ライブのタイル仕上げ（subtask 1838・比較モックのタ�
 
   test("作業中判定・集計のロジックには触らない", () => {
     expect(appSource).toContain("existing.liveSubs.push(s)");
-    expect(renderCardBlock).toContain(
-      "subtaskProgressPct({ ...leadSub, done: false })",
-    );
     expect(renderCardBlock).toContain("pulse={!needsCheck}");
   });
 });

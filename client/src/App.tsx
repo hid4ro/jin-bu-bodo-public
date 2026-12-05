@@ -1294,8 +1294,8 @@ export type WorkingAssignment = {
   // 仕様 §10.5）：この割り当てに含まれる作業中サブタスク
   // （live_subtasks の最小形）すべて。同じ案件×同じ担当の作業中
   // サブタスクが複数あっても割り当ては1件のまま（件数の数え方は
-  // 変えない）で、ここには全件を集める。進捗％は代表（先頭1件）の
-  // subtaskProgressPct、「確認が必要」は subtaskNeedsCheck を
+  // 変えない）で、ここには全件を集める。進捗％は代表（最新着手）の
+  // subtaskProgress、「確認が必要」は subtaskNeedsCheck を
   // 全件に当てた判定で、どちらもキューの折りたたみ行と同じ物差し。
   // 作業中判定・件数集計には一切使わない表示専用の材料。
   // ライブタイルではこの進捗ブロックをタイル下端に固定する
@@ -2002,7 +2002,7 @@ export function PeopleStrip({
   // 作業ログ（「（自動）」・保存時刻の生
   // 表示）は初期表示に出さず、更新時刻だけを「○分前に更新」の形
   // で状態行に残す。
-  // 進捗％は代表サブタスク（liveSubs の先頭）の subtaskProgressPct、
+  // 進捗％は割り当ての中で最後に着手したサブタスクの subtaskProgress、
   // 「確認が必要」は subtaskNeedsCheck を全 liveSubs に当てた判定
   // （どちらもキューの折りたたみ行と同じ物差し、表示専用）。
   // 確認が必要な割り当てはパルスを止めて区別する（§10.5）。
@@ -2019,11 +2019,8 @@ export function PeopleStrip({
       isStored && !Number.isNaN(storedAt)
         ? updatedLabel(storedAt, now)
         : null;
-    const leadSub = entry.liveSubs[0];
-    const pct =
-      leadSub != null
-        ? subtaskProgressPct({ ...leadSub, done: false })
-        : null;
+    const leadSub = latestStartedLiveSub(entry.liveSubs);
+    const progress = leadSub == null ? null : subtaskProgress(leadSub, now);
     const needsCheck = entry.liveSubs.some((s) =>
       subtaskNeedsCheck({ ...s, done: false }, now),
     );
@@ -2082,46 +2079,43 @@ export function PeopleStrip({
             タイルで揃える）。 */}
         <div className="mt-auto pt-2">
           <div className="flex items-end justify-between gap-2">
-            {pct != null ? (
+            {progress && (
               <span className="vis-num text-[28px] font-extrabold leading-none text-[var(--text)]">
+                {progress.estimated && <span className="mr-0.5 text-[11px]">約</span>}
                 {/* 数字はカウントアップ（段7-C-1、7C-2）。
                     aria 側（下の progressbar）は受信値のまま。 */}
-                <AnimatedNumber value={pct} />
+                <AnimatedNumber value={progress.pct} />
                 <span className="ml-0.5 text-[13px] font-bold">%</span>
-              </span>
-            ) : (
-              <span className="text-[11px] font-bold text-[var(--dim)]">
-                件数未確定
               </span>
             )}
             {needsCheck ? (
               <span
-                className="shrink-0 text-[11px] font-bold"
+                className="ml-auto shrink-0 text-[11px] font-bold"
                 style={{ color: "#fbbf24" }}
               >
                 ⚠ 確認が必要
               </span>
             ) : (
               <span
-                className="shrink-0 text-[11px] font-bold"
+                className="ml-auto shrink-0 text-[11px] font-bold"
                 style={{ color: "#dff0c2" }}
               >
                 作業中{updateLabel ? `・${updateLabel}` : ""}
               </span>
             )}
           </div>
-          {pct != null && (
+          {progress && (
             <div
               className="vis-live-track mt-2 h-1.5 w-full overflow-hidden rounded-full"
               role="progressbar"
-              aria-valuenow={pct}
+              aria-valuenow={progress.pct}
               aria-valuemin={0}
               aria-valuemax={100}
-              aria-label={`${name}の「${entry.title}」の進捗 ${pct}%`}
+              aria-label={`${name}の「${entry.title}」の進捗 ${progress.pct}%${progress.estimated ? "（目安）" : ""}`}
             >
               <div
                 className="vis-live-fill vis-fill-shine block h-full rounded-full"
-                style={{ width: `${pct}%` }}
+                style={{ width: `${progress.pct}%` }}
               />
             </div>
           )}
@@ -2887,17 +2881,8 @@ function QueueSkeleton() {
   );
 }
 
-/* ---- サブタスクの進捗バー（2026-11-18、item 97） ----
-   仕様の正は progress_bar_spec_20261118.md（Codex先生レビュー反映版）。
-   進捗率の決め方：
-   - 件数方式（progress_done_count / progress_total_count のどちらか
-     が設定されている行）：割合は progress_pct の保存値ではなく
-     done/total から導出する（分母が増えれば割合は下がるのが正）。
-     表示にも「4/8件」を併記する。全個数が未確定（total が null）
-     または 0 の間は割合を出さず、バーも割合なしで「件数未確定」。
-   - それ以外：progress_pct が設定されていればその値、未設定なら
-     未着手=0%。
-   - 完了はどちらの方式でも 100%。
+/* ---- サブタスクの進捗バー ----
+   キュー行、作業中タイル、詳細は subtaskProgress の値を表示する。
    開始済み（実績の開始が現在以前）で est_minutes がある行には
    「推定 約○分」も併記する。
    バーの色は手入力せず表示側で自動判定する。優先順位は厳密に
@@ -2913,37 +2898,36 @@ function QueueSkeleton() {
    色判定は now（ルートが5秒ごとに進める現在時刻）に対して毎回
    行うので、進捗の再取得がなくても開いたまま時間が進めば
    切り替わる。
-   時間目安（2026-11-19、item 97）：濃い部分と％数字は実績の
-   まま一切動かさず、先端にだけ淡い部分が時間経過で伸びる
-   （subtaskTimeGuideTip が先端位置を計算する。条件・上限は
-   そちらのコメントが正）。淡い部分の色は状態色と同じ色相を
-   薄くしたもの。キューの折りたたみ行（live_subtasks）と詳細
-   （subtasks）のどちらもこの SubtaskProgress を使うため、
-   計算・見え方は全箇所で共通になる。 */
-type SubtaskProgressFields = Pick<
+   詳細では、記録済みの％を使う場合に淡い時間の目安も出せる
+   （subtaskTimeGuideTip、2026-11-19、item 97）。 */
+type SubtaskProgressInput = Pick<
   Subtask,
-  | "done"
-  | "people"
   | "progress_pct"
   | "est_minutes"
   | "progress_done_count"
   | "progress_total_count"
-  | "progress_anchor_at"
-  | "route"
   | "start_at"
   | "paused_at"
   | "active_since"
   | "worked_seconds"
-  | "is_returned"
-  | "updated_at"
-  | "content_updated_at"
+> & Partial<Pick<Subtask, "done">>; // live_subtasks は未完了だけを含む。
+
+type SubtaskProgressFields = SubtaskProgressInput & Pick<
+  Subtask,
+  "is_returned" | "updated_at" | "content_updated_at"
 >;
+
+// タイムラインと同じく、オフセットなしの保存日時は日本時間として扱う。
+function subtaskProgressStarted(startAt: string | null, now: Date): boolean {
+  const start = timelinePoint(startAt);
+  return start != null && start.ms <= timelineClock(now).getTime();
+}
 
 /** 計画的な中断中かどうか（2026-11-19、item 97）：開始済み・
     未完了で paused_at が記録されている行。中断中は「作業中」
     （点灯）に数えず、進捗バーと記録済みの進捗％はそのまま出す。 */
 function subtaskIsPaused(s: SubtaskProgressFields, now: Date): boolean {
-  return !s.done && s.paused_at != null && startedOnly(s.start_at, now);
+  return !s.done && s.paused_at != null && subtaskProgressStarted(s.start_at, now);
 }
 
 /** 稼働時間の合計（秒）：中断時間を除いた実働。完了済み区間の
@@ -2951,15 +2935,17 @@ function subtaskIsPaused(s: SubtaskProgressFields, now: Date): boolean {
     now −（active_since ?? start_at））を加えたもの。推定超過の
     黄・赤判定は壁時計の経過ではなくこの合計で判定する。 */
 function subtaskWorkedElapsedSec(
-  s: SubtaskProgressFields,
+  s: SubtaskProgressInput,
   now: Date,
 ): number {
-  const base = s.worked_seconds ?? 0;
+  const saved = s.worked_seconds ?? 0;
+  const base = Number.isFinite(saved) ? Math.max(0, saved) : 0;
   if (s.done || s.paused_at != null) return base;
-  const sinceIso = s.active_since ?? s.start_at;
-  const since = sinceIso ? parseDeadline(sinceIso) : null;
-  if (!since) return base;
-  return base + Math.max(0, (now.getTime() - since.getTime()) / 1000);
+  const nowMs = timelineClock(now).getTime();
+  const start = timelinePoint(s.start_at);
+  if (start == null || start.ms > nowMs) return base;
+  const since = s.active_since == null ? start : timelinePoint(s.active_since);
+  return since == null ? base : base + Math.max(0, (nowMs - since.ms) / 1000);
 }
 
 /** 開始記録の外し忘れチェック（2026-11-18、Codex先生の処方）：
@@ -2985,19 +2971,40 @@ function subtaskIsCountBased(s: SubtaskProgressFields): boolean {
   return s.progress_done_count != null || s.progress_total_count != null;
 }
 
-/** 表示する進捗率。割合を出せない場合（件数方式で全個数が未確定・
-    0）は null を返し、呼び出し側は「件数未確定」と表示する。 */
-function subtaskProgressPct(s: SubtaskProgressFields): number | null {
-  if (s.done) return 100;
-  if (subtaskIsCountBased(s)) {
-    const total = s.progress_total_count;
-    if (total == null || total <= 0) return null;
-    const doneCount = Math.min(s.progress_done_count ?? 0, total);
-    return Math.round((doneCount / total) * 100);
+function incompleteProgressPct(pct: number): number {
+  return Math.min(99, Math.max(0, Math.round(pct)));
+}
+
+const TIME_PROGRESS_CAP_PCT = 79;
+
+/** 完了、分母が確定した件数、記録済み％、そのサブタスクの実働目安の順。
+    目安は未着手なら 0%、着手済みならバーが見える 5% からとし、
+    見積もりがあるときだけ実働に応じて従来の時間目安の上限 79% まで伸ばす。 */
+export function subtaskProgress(
+  s: SubtaskProgressInput,
+  now: Date,
+): { pct: number; estimated: boolean } {
+  if (s.done) return { pct: 100, estimated: false };
+  const total = s.progress_total_count;
+  if (total != null && Number.isFinite(total) && total > 0) {
+    const count = s.progress_done_count ?? 0;
+    const pct = Number.isFinite(count) ? (count / total) * 100 : 0;
+    return { pct: incompleteProgressPct(pct), estimated: false };
   }
-  if (s.progress_pct != null)
-    return Math.min(100, Math.max(0, Math.round(s.progress_pct)));
-  return 0;
+  const recorded = s.progress_pct;
+  if (recorded != null && Number.isFinite(recorded)) {
+    return { pct: incompleteProgressPct(recorded), estimated: false };
+  }
+  const worked = subtaskWorkedElapsedSec(s, now);
+  if (worked === 0 && !subtaskProgressStarted(s.start_at, now)) {
+    return { pct: 0, estimated: true };
+  }
+  const estimate = s.est_minutes;
+  const pct =
+    estimate != null && Number.isFinite(estimate) && estimate > 0
+      ? Math.min(TIME_PROGRESS_CAP_PCT, Math.max(5, Math.round((worked / 60 / estimate) * 100)))
+      : 5;
+  return { pct, estimated: true };
 }
 
 /** 淡い「時間目安」の先端位置（%）。出さない場合は null
@@ -3026,20 +3033,17 @@ function subtaskProgressPct(s: SubtaskProgressFields): number | null {
 function subtaskTimeGuideTip(
   s: SubtaskProgressFields,
   now: Date,
+  recorded: number,
 ): number | null {
   if (s.done) return null;
-  if (!startedOnly(s.start_at, now)) return null;
+  if (!subtaskProgressStarted(s.start_at, now)) return null;
   if (subtaskIsCountBased(s)) return null;
-  const recorded = Math.min(
-    100,
-    Math.max(0, Math.round(s.progress_pct ?? 0)),
-  );
   if (s.est_minutes == null || s.est_minutes <= 0) return null;
   if (s.paused_at != null) return null;
   if (s.is_returned) return null;
   if (subtaskNeedsCheck(s, now)) return null;
   const workedMin = subtaskWorkedElapsedSec(s, now) / 60;
-  const tip = Math.min((workedMin / s.est_minutes) * 100, 79);
+  const tip = Math.min((workedMin / s.est_minutes) * 100, TIME_PROGRESS_CAP_PCT);
   return tip > recorded ? tip : null;
 }
 
@@ -3054,7 +3058,7 @@ function subtaskProgressState(
   if (s.done) return { color: "var(--working)", reason: null };
   if (s.is_returned)
     return { color: "var(--prio-high)", reason: "差し戻し" };
-  if (s.est_minutes != null && startedOnly(s.start_at, now)) {
+  if (s.est_minutes != null && subtaskProgressStarted(s.start_at, now)) {
     // 経過時間は壁時計（now − start_at）ではなく稼働合計（中断
     // 時間を除いた実働）で測る（2026-11-19、計画的な中断）。
     // 閾値（黄は推定の1.5倍超・赤は2倍超）は従来どおり。
@@ -3073,17 +3077,8 @@ function formatEstMinutes(min: number): string {
   return Number.isInteger(min) ? String(min) : String(Math.round(min));
 }
 
-/** サブタスク行共通の進捗バー：細いバー＋「○%」（件数方式は
-    「○/○件」も併記、割合が出せない間は「件数未確定」）＋理由文言
-    ＋（開始済みで推定があれば）「推定 約○分」。サブタスク行が
-    出る全箇所でこれを使う。完全な Subtask でも、キューの
-    折りたたみ行が使う最小形（live_subtasks）でも渡せるよう、
-    必要な項目だけの形で受ける。
-    本人担当はバーを出さない（2026-11-19、subtask 516）：担当
-    （people）に「ひろむ」を含むサブタスクは、未完了・完了を
-    問わずバー自体を描画しない。本人が手作業で進める作業に自動
-    進捗は合わないためで、進捗データの記録・集計には一切触ら
-    ない（表示だけのルール）。
+/** サブタスク詳細の進捗バー。推定した進捗率には「約」を添える。
+    件数、状態の理由、見積もり時間は従来のラベル欄に表示する。
     レイアウト（2026-11-19、subtask 517）：バーは行の幅いっぱい
     （block・w-full）に固定し、％・件数・理由文言・中断中・
     確認が必要・推定のラベル群はバーの下段に置く。従来はバーと
@@ -3096,9 +3091,7 @@ function SubtaskProgress({
   s: SubtaskProgressFields & { title: string };
   now: Date;
 }) {
-  // 本人担当（ひろむ）は進捗バーを出さない（subtask 516）。
-  if (s.people != null && s.people.includes("ひろむ")) return null;
-  const pct = subtaskProgressPct(s);
+  const { pct, estimated } = subtaskProgress(s, now);
   const { color, reason } = subtaskProgressState(s, now);
   // 通常・完了のフィルは緑のグラデーション（Z-16）。状態の意味色
   // （差し戻し＝赤、推定超過＝黄）は単色のままキャプションと揃える。
@@ -3109,34 +3102,28 @@ function SubtaskProgress({
   // 淡い「時間目安」の先端（2026-11-19、item 97）：濃い部分と
   // ％数字は実績のまま動かさず、先端の淡い部分だけが時間経過で
   // 伸びる。色は現在の状態色と同じ色相を薄くしたもの。
-  const guideTip = subtaskTimeGuideTip(s, now);
+  const guideTip = estimated ? null : subtaskTimeGuideTip(s, now, pct);
   const guideColor = `color-mix(in srgb, ${color} 35%, transparent)`;
   const needsCheck = subtaskNeedsCheck(s, now);
   const paused = subtaskIsPaused(s, now);
   const showEst =
-    !s.done && s.est_minutes != null && startedOnly(s.start_at, now);
-  const countText =
-    !s.done &&
-    subtaskIsCountBased(s) &&
-    s.progress_total_count != null &&
-    s.progress_total_count > 0
-      ? `${Math.min(s.progress_done_count ?? 0, s.progress_total_count)}/${s.progress_total_count}件`
-      : null;
+    !s.done && s.est_minutes != null && subtaskProgressStarted(s.start_at, now);
+  const total = s.progress_total_count;
+  const countText = !s.done && subtaskIsCountBased(s)
+    ? total != null && Number.isFinite(total) && total > 0
+      ? `${Math.min(Math.max(0, s.progress_done_count ?? 0), total)}/${total}件`
+      : "件数未確定"
+    : null;
   return (
     <span className="mt-1 block" style={{ textDecoration: "none" }}>
       <span
         className="relative block h-1.5 w-full overflow-hidden rounded-full"
         style={{ background: "var(--track)" }}
         role="progressbar"
-        aria-valuenow={pct ?? undefined}
+        aria-valuenow={pct}
         aria-valuemin={0}
         aria-valuemax={100}
-        aria-valuetext={pct == null ? "件数未確定" : undefined}
-        aria-label={
-          pct == null
-            ? `サブタスク「${s.title}」の進捗（件数未確定）`
-            : `サブタスク「${s.title}」の進捗 ${pct}%`
-        }
+        aria-label={`サブタスク「${s.title}」の進捗 ${pct}%${estimated ? "（目安）" : ""}`}
       >
         {/* 淡い時間目安は濃い実績の下に敷く：先端位置まで薄く
             伸ばし、濃い部分がその上を実績分だけ覆う。幅は
@@ -3144,7 +3131,7 @@ function SubtaskProgress({
             （段7-C-1 の 7C-2）も重ねる。%の数値表示は下の span
             が AnimatedNumber で受信値までカウントアップする
             （目安は数字には出さない）。 */}
-        {guideTip != null && pct != null && (
+        {guideTip != null && (
           <AnimatedBarFill
             pct={guideTip}
             background={guideColor}
@@ -3152,7 +3139,7 @@ function SubtaskProgress({
           />
         )}
         <AnimatedBarFill
-          pct={pct ?? 0}
+          pct={pct}
           background={fillBackground}
           className="relative block h-full rounded-full"
           shine
@@ -3161,15 +3148,10 @@ function SubtaskProgress({
       <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
         <span
           className="vis-num vis-progress-pct shrink-0 text-[11px] font-bold"
-          style={{ color: pct == null ? "var(--dim)" : color }}
+          style={{ color }}
         >
-          {pct == null ? (
-            "件数未確定"
-          ) : (
-            <>
-              <AnimatedNumber value={pct} />%
-            </>
-          )}
+          {estimated && "約"}
+          <AnimatedNumber value={pct} />%
         </span>
         {countText && (
           <span className="shrink-0 text-[11px] tabular-nums text-[var(--dim)]">
@@ -3183,7 +3165,7 @@ function SubtaskProgress({
             使わない（凡例の説明はキューの見出しの ⓘ へ移した。
             キュー行の作業中表示は subtask 1827 で色＋担当アイコン
             だけに絞った）。 */}
-        {guideTip != null && pct != null && (
+        {guideTip != null && (
           <span className="shrink-0 text-[11px] text-[var(--dim)]">
             濃い帯＝進捗（実績）・薄い帯＝経過の目安
           </span>
@@ -11706,14 +11688,14 @@ function isSubtaskWorking(s: Subtask, now: Date): boolean {
    live_subtasks はサーバーが作業中として絞り込んだサブタスク。 */
 export type LiveSub = SummaryItem["live_subtasks"][number];
 
-/** 作業中サブタスクのうち最も遅く開始したもの（「今のサブタスク」）。
-    ItemCard の作業中表示とキュー行のバーで同じ物差しを使う。 */
+/** 作業中サブタスクのうち最も遅く開始したもの（同時なら ID が小さいもの）。
+    ItemCard の作業中表示、キュー行、作業中タイルで使う。 */
 function latestStartedLiveSub(subs: LiveSub[]): LiveSub | null {
   let best: LiveSub | null = null;
   let bestStart = -Infinity;
   for (const s of subs) {
-    const st = s.start_at ? (parseDeadline(s.start_at)?.getTime() ?? 0) : 0;
-    if (st > bestStart) {
+    const st = timelinePoint(s.start_at)?.ms ?? -Infinity;
+    if (best == null || st > bestStart || (st === bestStart && s.id < best.id)) {
       bestStart = st;
       best = s;
     }
@@ -12671,15 +12653,14 @@ type QueueRowProps = {
 
 /** QueueRow の再描画が要るのは「その行の見た目が変わり得る差分」が
     ある時だけ。item は React Query の構造共有で内容が同じなら参照
-    が保たれるので参照比較で足りる。now は 5 秒ごとに進むが、この
-    行の時刻依存表示（締切の「あと○分」、進捗の時間目安、作業中の
-    開始判定）は分粒度で十分なため、同じ分なら同一とみなす（分の
-    境界を跨いだら通常どおり再描画する）。 */
+    が保たれるので参照比較で足りる。畳んだ行は同じ分の中では進捗率
+    が変わった時だけ描画を更新する。展開中の詳細は各サブタスクの
+    進捗を揃えるため、ルートと同じ5秒単位で更新する。 */
 function queueRowPropsEqual(
   prev: QueueRowProps,
   next: QueueRowProps,
 ): boolean {
-  return (
+  if (!(
     prev.item === next.item &&
     prev.expanded === next.expanded &&
     prev.displayRank === next.displayRank &&
@@ -12706,9 +12687,18 @@ function queueRowPropsEqual(
     prev.onHandlePointerMove === next.onHandlePointerMove &&
     prev.onHandlePointerUp === next.onHandlePointerUp &&
     prev.onHandlePointerCancel === next.onHandlePointerCancel &&
-    prev.rowRef === next.rowRef &&
-    Math.floor(prev.now.getTime() / 60_000) ===
-      Math.floor(next.now.getTime() / 60_000)
+    prev.rowRef === next.rowRef
+  )) return false;
+
+  const prevMs = prev.now.getTime();
+  const nextMs = next.now.getTime();
+  if (prevMs === nextMs) return true;
+  if (prev.expanded && !prev.suppressInlineDetail) return false;
+  if (Math.floor(prevMs / 60_000) !== Math.floor(nextMs / 60_000)) return false;
+  return (
+    (prev.displayRank ?? prev.item.rank) == null ||
+    queueRowProgress(prev.item, prev.now)?.pct ===
+      queueRowProgress(next.item, next.now)?.pct
   );
 }
 
@@ -12748,36 +12738,21 @@ function RankLockIcon({
   );
 }
 
-/** 作業中サブタスクの記録済み進捗（C1）。件数方式は done/total から、
-    それ以外は担当が記録した progress_pct を使う。どちらも無けれ
-    ば null（未記録）で、呼び出し側はバーを出さない。経過時間から
-    の推定で伸ばすことはしない（ウソのバーになるため、2026-11-30
-    くろにゃん相談）。subtaskProgressPct と違い、未記録を 0% と
-    して返さない点に注意。 */
-export function workingSubtaskRecordedPct(
-  s: SubtaskProgressFields,
-): number | null {
-  if (s.done) return 100;
-  if (subtaskIsCountBased(s)) {
-    const total = s.progress_total_count;
-    if (total == null || total <= 0) return null;
-    const doneCount = Math.min(Math.max(0, s.progress_done_count ?? 0), total);
-    return Math.round((doneCount / total) * 100);
-  }
-  if (s.progress_pct != null)
-    return Math.min(100, Math.max(0, Math.round(s.progress_pct)));
-  return null;
-}
-
-/** キュー行のバーが示す作業中サブタスクの進捗（C1）。対象は
-    sWorkingSubtask と同じ「最も遅く開始したもの」（ItemCard の
-    作業中表示と同じ物差し）で、進捗が未記録なら null を返す。 */
-export function queueRowWorkingProgress(
-  workingSubs: LiveSub[],
-): number | null {
-  const primary = latestStartedLiveSub(workingSubs);
+/** キュー行の代表を先に決めてから、その1件の進捗を計算する。
+    作業中は最新着手、作業中がなければ詳細一覧の先頭。 */
+export function queueRowProgress(
+  item: Pick<SummaryItem, "live_subtasks" | "subtasks">,
+  now: Date,
+) {
+  const working = latestStartedLiveSub(item.live_subtasks);
+  const primary = working ?? subtasksInOrder(item.subtasks ?? [])[0];
   if (primary == null) return null;
-  return workingSubtaskRecordedPct({ ...primary, done: false });
+  return {
+    ...subtaskProgress(primary, now),
+    label: working
+      ? "作業中のサブタスクの進捗"
+      : `サブタスク「${primary.title}」の進捗`,
+  };
 }
 
 /** 「次」の1行表示用の先頭行（C1）。複数行の次ステップ文は先頭
@@ -12792,20 +12767,18 @@ export function firstNextLine(text: string | null | undefined): string | null {
   return null;
 }
 
-/** キュー行の細い進捗バー（C1＋2026-11-30 本人決定）：畳んだ行に
-    作業中サブタスクの進捗だけを出す。完了率（done/total）は出さ
-    ない（完了率バーは廃止）。作業中サブタスクが無い時、または
-    進捗が未記録の時はバー自体を出さない（0% の空バーや経過時間
-    からの推定で伸ばすことはしない）。数字は出さない。展開時は
-    詳細上部の集計バー（ItemDetailProgress）が担うため、呼び出し
-    側で出さない。 */
+/** 畳んだキュー行には代表サブタスクの進捗を細いバーで表示する。 */
 function QueueRowProgressBar({
-  workingSubs,
+  item,
+  now,
 }: {
-  workingSubs: LiveSub[];
+  item: SummaryItem;
+  now: Date;
 }) {
-  const pct = queueRowWorkingProgress(workingSubs);
-  if (pct == null) return null;
+  const progress = queueRowProgress(item, now);
+  if (progress == null) return null;
+  const { pct, estimated, label } = progress;
+  const description = `${label} ${pct}%${estimated ? "（目安）" : ""}`;
   return (
     <span
       className="relative mt-1.5 block h-1 w-full overflow-hidden rounded-full"
@@ -12814,7 +12787,8 @@ function QueueRowProgressBar({
       aria-valuenow={pct}
       aria-valuemin={0}
       aria-valuemax={100}
-      aria-label={`作業中のサブタスクの進捗 ${pct}%`}
+      aria-label={description}
+      title={estimated ? description : undefined}
     >
       <span
         className="absolute inset-y-0 left-0 [transition:width_.5s_ease]"
@@ -13217,11 +13191,9 @@ function QueueRowView({
               </span>
             )}
             {!detailOpen && <QueueCleanupDisplay item={item} />}
-            {/* キュー行の進捗バー（C1）：畳んだキューカードのとき
-                だけ出す。順位なしの行には出さない。展開時は詳細
-                上部の集計バー（ItemDetailProgress）が担う。 */}
+            {/* 畳んだキューカードには代表サブタスクの進捗を出す。 */}
             {!detailOpen && shownRank != null && (
-              <QueueRowProgressBar workingSubs={workingSubs} />
+              <QueueRowProgressBar item={item} now={now} />
             )}
           </button>
         {/* 操作の入口（…）の置き場所（subtask 1837）：通常時は
@@ -14286,7 +14258,7 @@ function NowNext({
                 "行をタップすると詳細が開きます。",
                 "前へ／後ろへ・固定・待避・キューから外すは、行の「…」の操作シートからできます。",
                 "ドラッグでの並べ替えは、行の左端の点々（グリップ）を掴んでそのまま動かせます。",
-                "作業中行の進捗バーは、濃い帯＝進捗（実績）・薄い帯＝経過の目安です（subtask 1824 で行の常時表示から移設）。",
+                "行の進捗バーは代表サブタスクの進み具合です。件数や進捗の記録がないときは、着手や実働時間をもとにした目安を表示します。",
               ]}
             />
           </div>

@@ -657,19 +657,28 @@ describe("ライブタイルの進捗バー下詰め（sub 1978）", () => {
     expect(tail!.trim()).toBe("</div>");
   });
 
-  test("進捗が未確定なら「件数未確定」を出しバーは出さない", () => {
-    // 件数方式で全個数が未確定の行だけが null を返す（それ以外は
-    // progress_pct 未記録でも 0% になる。subtaskProgressPct の規則）。
+  test("全個数が未確定でも作業中タイルに本人の実働の目安が出る", () => {
+    // 旧仕様では全個数が未確定だとバーを消していた。新仕様では
+    // そのサブタスクの実働と見積もりがあれば目安のバーを出す。
     const html = renderPeopleStrip([
       assignment([
         liveSub({
           progress_pct: null,
           progress_done_count: 3,
           progress_total_count: null,
+          start_at: "2026-11-28T00:30:00+09:00",
+          est_minutes: 60,
         }),
       ]),
     ]);
-    expect(html).toContain("件数未確定");
+    expect(html).toContain('role="progressbar"');
+    expect(html).toContain('aria-valuenow="50"');
+    expect(html).toContain("50%（目安）");
+  });
+
+  test("プレゼンスだけでサブタスクがないタイルにはバーも件数未確定も出さない", () => {
+    const html = renderPeopleStrip([assignment([])]);
     expect(html).not.toContain('role="progressbar"');
+    expect(html).not.toContain("件数未確定");
   });
 });

@@ -10,7 +10,7 @@
 //   ※ グラデーションと数値の一部は subtask 1838 で比較モックの
 //   タイル維持版の値へ更新した（肖像48px・作業名15px・進捗数字
 //   28px。詳細は liveTileFinish1838.test.ts）。
-// - 進捗％は代表サブタスクの subtaskProgressPct、「確認が必要」
+// - 進捗％は代表サブタスクの subtaskProgress、「確認が必要」
 //   は subtaskNeedsCheck を全 liveSubs に当てた判定（キューの
 //   折りたたみ行と同じ物差し）。確認が必要な割り当てはパルスを
 //   止めて区別する。パルスの周期は約2.4秒。
@@ -102,11 +102,9 @@ describe("ライブの緑面化（段7-A-3・§10.5）", () => {
     expect(fill).toContain("linear-gradient(90deg, #93b34a, #d5ea83)");
   });
 
-  test("進捗％は代表サブタスクの subtaskProgressPct で決める", () => {
-    expect(renderCardBlock).toContain("entry.liveSubs[0]");
-    expect(renderCardBlock).toContain(
-      "subtaskProgressPct({ ...leadSub, done: false })",
-    );
+  test("進捗％は最新に着手した代表サブタスクの subtaskProgress で決める", () => {
+    expect(renderCardBlock).toContain("latestStartedLiveSub(entry.liveSubs)");
+    expect(renderCardBlock).toContain("subtaskProgress(leadSub, now)");
   });
 
   test("確認が必要は subtaskNeedsCheck を全 liveSubs に当て、パルスを止める", () => {
