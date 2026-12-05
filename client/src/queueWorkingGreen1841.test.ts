@@ -1,17 +1,23 @@
 // subtask 1841（2026-11-29 本人希望「作業中のキューは今やってる人
-// と同じ緑にしたい」）の回帰テスト。
+// と同じ緑にしたい」）の回帰テスト。sub 2017（2026-12-06、
+// 2026-11-30 くろにゃん案 回答①）で緑面が変わったため書き換えた。
 //
 // 受け入れ条件：
-// - キュー内の作業中行のヘッダー部を、「いま動いている人」の緑面
-//   （.vis-live-surface）と同じ --live-grad で塗る（.working-face）。
-//   subtask 1824／1827 の薄い染み（.working-row の地）は廃止する。
+// - キュー内の作業中行のヘッダー部は、深いオリーブ #222A1C の
+//   フラットな面にする（.working-face）。グラデーションは使わない。
+//   旧形の --live-grad（ライブ面と同じ緑グラデーション）は sub 2017
+//   で廃止した。--live-grad 変数自体はライブ面（.vis-live-surface）
+//   が使い続けるため残す。subtask 1824／1827 の薄い染み
+//   （.working-row の地）は廃止済み。
 // - 文字色は緑面上で読める白系へ寄せる（--text／--ink は白、
 //   --dim は 0.92 白、--working-ink／--next／--prio-* は淡色）。
-//   順位数字は tone="ink" の統一のまま（状態色へ戻さない）。
+//   順位数字は作業中の行だけ薄い緑（tone="working"、#9DB86A）で、
+//   それ以外は tone="ink" の統一のまま（状態色へ戻さない）。
 // - 情報量は増やさない：作業中表示は担当アイコン＋作業中バッジ
 //   だけ（subtask 1827 の決定を維持。名前・作業文・進捗は戻さない）。
 // - 面は li ではなくヘッダー部に付け、展開した詳細（QueueDetail）
-//   は通常面のままにする。非作業中行・1枚シート構造は変えない。
+//   は通常面のままにする。行ごとの面（通常行 #1F1C1A、1位 #2A2623、
+//   作業中行 #222A1C）は sub 2017 の行の面のテスト（stage7a2）で見る。
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -48,11 +54,16 @@ const facesBlock = blockOf(
 );
 
 describe("作業中キュー行の緑面（subtask 1841）", () => {
-  test(".working-face がライブ面と同じ --live-grad で塗られる", () => {
+  test(".working-face が深いオリーブ #222A1C のフラットな面になる", () => {
     const rule = cssRuleOf(themeSource, ".working-face");
-    expect(rule).toContain("background: var(--live-grad)");
-    // ライブ面の定義そのものは変えていない（値は subtask 1838 で
-    // 比較モックのタイル維持版に合わせた現行値）。
+    expect(rule).toContain("background: #222A1C");
+    // グラデーションは使わない（点線とグラデは使わない、という
+    // 設計書の注意どおり）。
+    expect(rule).not.toContain("var(--live-grad)");
+    expect(rule).not.toContain("linear-gradient");
+    // --live-grad 変数自体はライブ面（.vis-live-surface）が使い
+    // 続けるため残す（値は subtask 1838 で比較モックのタイル維持版
+    // に合わせた現行値）。
     expect(themeSource).toContain(
       "--live-grad: linear-gradient(160deg, #17705a 0%, #0d4a39 70%, #0a3d30 100%)",
     );
@@ -107,10 +118,13 @@ describe("作業中キュー行の緑面（subtask 1841）", () => {
     expect(queueRowBlock).toContain('inSheet ? "" : "vis-row-surface"');
   });
 
-  test("ドラッグ中の浮いた面も作業中行は緑のまま（白文字が読める）", () => {
-    expect(queueRowBlock).toContain(
-      'background: working ? "var(--live-grad)" : "var(--surface)"',
-    );
+  test("ドラッグ中の浮いた面も作業中行は深いオリーブのまま（白文字が読める）", () => {
+    // 浮いた面は行の面と同じ色（作業中 #222A1C、1位 #2A2623、
+    // それ以外 #1F1C1A）。グラデーションは使わない。
+    expect(queueRowBlock).toContain('? "#222A1C"');
+    expect(queueRowBlock).toContain('? "#2A2623"');
+    expect(queueRowBlock).toContain(': "#1F1C1A"');
+    expect(queueRowBlock).not.toContain("var(--live-grad)");
   });
 
   test("情報量は増やさない（担当アイコン＋作業中バッジのまま）", () => {
@@ -121,7 +135,9 @@ describe("作業中キュー行の緑面（subtask 1841）", () => {
     expect(facesBlock).not.toContain("vis-live-track");
   });
 
-  test("順位数字は tone=\"ink\" の統一のまま（状態色へ戻さない）", () => {
-    expect(queueRowBlock).toContain('tone="ink"');
+  test("順位数字は作業中だけ薄い緑・それ以外は tone=ink の統一", () => {
+    // sub 2017：作業中の行だけ順位数字も薄い緑（#9DB86A）にし、
+    // それ以外は tone="ink" の統一のまま（状態色へ戻さない）。
+    expect(queueRowBlock).toContain('tone={working ? "working" : "ink"}');
   });
 });

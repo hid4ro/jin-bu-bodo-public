@@ -6,6 +6,12 @@
 //    状態の区別はチップ（InboxStatusLabel）と面が担う。詳細
 //    ヘッダー（subtask 1821 で作り直し中）は tone を渡さず、従来の
 //    状態色のまま（この subtask の範囲外）。
+//    sub 2017（2026-12-06、2026-11-30 くろにゃん案 回答①）の例外：
+//    作業中のキュー行だけ順位数字も薄い緑（tone="working"、
+//    #9DB86A）にする。作業中行の地は深いオリーブ #222A1C で、その
+//    範囲では --ink が白になるため tone="ink" では白になってしまう。
+//    キュー行の順位数字は size="queueRow"（40px）に変わった
+//    （カード側は size="queue"＝52px のまま）。
 // 2. ライブ面タイル：名前は省略（truncate）ではなく2行まで
 //    折り返して全文が読める。鉛筆ボタン用の右端予約（pr-10）は
 //    外れている。タイルのタップは subtask 2044 で全文表示の展開
@@ -72,9 +78,29 @@ describe("順位数字の色の統一（残差2）", () => {
     expect(html).toContain("color:var(--waiting)");
   });
 
-  test("キュー系の呼び出し4箇所が tone=ink を渡す", () => {
+  test("キュー系の呼び出し3箇所が tone=ink を渡す（キュー行は条件付き）", () => {
+    // sub 2017：キュー行の呼び出しは tone={working ? "working" : "ink"}
+    // になったため、字面の tone="ink" は一覧カード・操作シート側の
+    // 3箇所だけになる。
     const occurrences = appSource.split('tone="ink"').length - 1;
-    expect(occurrences).toBe(4);
+    expect(occurrences).toBe(3);
+  });
+
+  test("tone=working では薄い緑（#9DB86A）になる", () => {
+    const html = renderToStaticMarkup(
+      <InboxRankNumber rank={1} status="対応待ち" tone="working" />,
+    );
+    expect(html).toContain("color:#9DB86A");
+  });
+
+  test("キュー行の順位数字は size=queueRow（40px・幅48）で、作業中は tone=working を渡す", () => {
+    expect(appSource).toContain('size="queueRow"');
+    expect(appSource).toContain('tone={working ? "working" : "ink"}');
+    const html = renderToStaticMarkup(
+      <InboxRankNumber rank={1} status="対応待ち" size="queueRow" />,
+    );
+    expect(html).toContain("font-size:40px");
+    expect(html).toContain("width:48px");
   });
 
   test("詳細ヘッダーの呼び出しには tone を渡さない（範囲外）", () => {
@@ -83,7 +109,12 @@ describe("順位数字の色の統一（残差2）", () => {
   });
 
   test("QueueRow の実装に tone の分岐がある", () => {
-    expect(queueRowSource).toContain('tone === "ink" ? "var(--ink)"');
+    // sub 2017 で tone="working"（#9DB86A）の分岐が増え、三項が
+    // 複数行になった。分岐の存在は3つの断片で見る。
+    expect(queueRowSource).toContain('tone === "ink"');
+    expect(queueRowSource).toContain('? "var(--ink)"');
+    expect(queueRowSource).toContain('tone === "working"');
+    expect(queueRowSource).toContain('? "#9DB86A"');
   });
 });
 

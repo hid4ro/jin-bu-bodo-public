@@ -95,6 +95,10 @@ function rankColor(status: InboxQueueStatus): string {
  * 一目で読ませる主役。数字だけ（「位」の2行目は付けない）。
  * キュー外（rank=null）の案件には何も出さない。
  * size: queue=52px（キュー行・カード・詳細ペイン見出し）、
+ * queueRow=40px（キュー行の順位数字。sub 2017、2026-11-30
+ * くろにゃん案 回答①：52px から40くらいへ下げ、タイトルと
+ * 上端をそろえる。幅48＝左列の幅に合わせる。カード側は
+ * queue=52px のまま変えない）、
  * detail=56px（詳細ヘッダーの大きい形。subtask 1834 で統合案イ
  * （sub 1821）に作り替え：112px の横並びはスマホ幅で破綻するため、
  * 数字は 56px／800 でタイトルの上に積む形になった。例外トークン
@@ -112,6 +116,11 @@ function rankColor(status: InboxQueueStatus): string {
  * （var(--ink)）に統一する。キュー行・一覧カード・操作シートの
  * ヘッダーが対象。詳細ヘッダーは指定せず、従来の状態色
  * （rankColor）を維持する。
+ * tone="working"（sub 2017、2026-11-30 くろにゃん案 回答①）：
+ * 作業中の行だけ順位数字も薄い緑（#9DB86A、バーと同じ色）にする。
+ * 作業中行の地は深いオリーブ #222A1C で、その範囲では --ink が
+ * 白になるため tone="ink" では白になってしまう。キュー行の
+ * 呼び出しだけが使う。
  */
 export function InboxRankNumber({
   rank,
@@ -121,8 +130,8 @@ export function InboxRankNumber({
 }: {
   rank: number | null | undefined;
   status?: InboxQueueStatus;
-  size?: "queue" | "detail" | "detailSmall" | "detailBar" | "compact" | "lead";
-  tone?: "state" | "ink";
+  size?: "queue" | "queueRow" | "detail" | "detailSmall" | "detailBar" | "compact" | "lead";
+  tone?: "state" | "ink" | "working";
 }) {
   if (rank == null) return null;
   const px =
@@ -136,7 +145,9 @@ export function InboxRankNumber({
             ? 28
             : size === "lead"
               ? 68
-              : 52;
+              : size === "queueRow"
+                ? 40
+                : 52;
   return (
     <span
       className={`flex shrink-0 ${size === "detail" || size === "detailBar" ? "justify-start" : size === "detailSmall" ? "justify-start" : "justify-center"}`}
@@ -152,7 +163,9 @@ export function InboxRankNumber({
                   ? 36
                   : size === "lead"
                     ? 84
-                    : 62,
+                    : size === "queueRow"
+                      ? 48
+                      : 62,
       }}
       aria-label={`キュー：${rank}番目`}
     >
@@ -161,7 +174,12 @@ export function InboxRankNumber({
         style={{
           fontSize: px,
           letterSpacing: "-0.03em",
-          color: tone === "ink" ? "var(--ink)" : rankColor(status ?? null),
+          color:
+            tone === "ink"
+              ? "var(--ink)"
+              : tone === "working"
+                ? "#9DB86A"
+                : rankColor(status ?? null),
           fontFamily: INBOX_TYPE.numericFontFamily,
         }}
       >

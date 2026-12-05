@@ -101,8 +101,10 @@ describe("ワイド時のはみ出し防止（stage 2 の残り）", () => {
     // 段7-A-2（§10.4）：段4の「先頭行だけ font-extrabold」の
     // 出し分けは特大カードと一緒に廃止し、全行 font-bold の
     // 固定クラスに戻した。break-words はクラス内に残る。
+    // sub 2017（2026-11-30 くろにゃん案 回答①）：タイトルは
+    // 最大2行（line-clamp-2）にする。
     expect(source).toContain(
-      'className="block break-words text-base font-bold leading-snug text-[var(--text)]"',
+      'className="block break-words text-base font-bold leading-snug text-[var(--text)] line-clamp-2"',
     );
     expect(source).not.toContain("workingLead");
   });
