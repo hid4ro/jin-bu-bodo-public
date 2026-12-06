@@ -53,6 +53,10 @@
   border-radius: 50%;
   background: var(--dot-off,#d0d0ca);
 }
+.hdot-dot-strip i,.hdot-activity i {
+  width: min(100%,10px);
+  justify-self: center;
+}
 .hdot-today-grid i {
   background: var(--panel-off,#2a2a2a);
   width: min(100%,12px);
