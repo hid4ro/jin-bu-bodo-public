@@ -140,22 +140,13 @@ describe("作業中の特大カードの廃止（段7-A-2・§10.4、本人の�
     expect(appSource).not.toContain('size="lead"');
   });
 
-  test("作業中は全行でタイトル横のバッジで伝える", () => {
-    expect(queueRowBlock).toContain("{working && (");
-    expect(queueRowBlock).toContain("<InboxWorkingBadge");
+  test("作業中の行は案件名の下に作業名を出す", () => {
+    expect(queueRowBlock).toContain("{lead.title}");
   });
 
-  test("作業中表示は色＋担当アイコンだけ（subtask 1827 で置き換え）", () => {
-    // 段7-A-2／subtask 1824 の時点では「作業中サブタスク名＋進捗
-    // バーは行内に残る」が受け入れ条件だったが、2026-11-29 に
-    // 本人が実機を見て「二重すぎ。色だけでいい」と指示したため、
-    // subtask 1827 でキュー行の作業中表示は色（染み＋バッジ）と
-    // 担当アイコンだけに絞った。名前・作業文・進捗は「いま動いて
-    // いる人」側に一本化する。詳細は
-    // queueWorkingColorOnly1827.test.ts で固定する。
-    expect(queueRowBlock).toContain("<QueueRowWorkingFaces");
-    expect(queueRowBlock).not.toContain("<QueueRowWorkingSub");
-    expect(appSource).not.toContain("function QueueRowWorkingSub(");
+  test("キューは案件の完了件数と作業状態を表示する", () => {
+    expect(queueRowBlock).toContain("<ItemSegments");
+    expect(queueRowBlock).toContain("hdot-queue-note");
   });
 
   test("順位数字はキュー行だけ size=\"queueRow\"（40px）に統一する", () => {

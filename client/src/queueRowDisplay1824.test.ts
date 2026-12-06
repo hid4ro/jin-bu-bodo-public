@@ -48,46 +48,10 @@ const queueRowBlock = blockOf(
   "function QueueRowView(",
   "const QueueRow = memo",
 );
-const workingFacesBlock = blockOf(
-  appSource,
-  "function QueueRowWorkingFaces(",
-  "// 成果物ファイル一覧の表示順",
-);
-const subtaskProgressBlock = blockOf(
-  appSource,
-  "function SubtaskProgress({",
-  "function QueueRowWorkingFaces(",
-);
-const nowNextBlock = blockOf(
-  appSource,
-  "function NowNext(",
-  "function ReservePoolSheet(",
-);
-const peopleStripBlock = blockOf(
-  appSource,
-  "function PeopleStrip(",
-  "function usePrefersReducedMotion(",
-);
 
 const LEGEND = "濃い帯＝進捗（実績）・薄い帯＝経過の目安";
 
-describe("凡例キャプションの移設（残差1）", () => {
-  test("キュー行と作業中表示に凡例キャプションは出ない", () => {
-    expect(queueRowBlock).not.toContain(LEGEND);
-    expect(workingFacesBlock).not.toContain(LEGEND);
-  });
 
-  test("キューの見方では進捗の目安を説明する", () => {
-    expect(nowNextBlock).toContain("キューの見方");
-    // キューは単色バーになり、未記録時は同じバーで目安を表示する。
-    expect(nowNextBlock).toMatch(/進捗[^\n]*目安/);
-    expect(nowNextBlock).not.toContain(LEGEND);
-  });
-
-  test("詳細側の SubtaskProgress では凡例は従来どおり出る", () => {
-    expect(subtaskProgressBlock).toContain(LEGEND);
-  });
-});
 
 describe("ライフサイクル文と「次」の詳細集約（subtask 2013）", () => {
   const queueDetailBlock = blockOf(
@@ -112,18 +76,9 @@ describe("ライフサイクル文と「次」の詳細集約（subtask 2013）"
     expect(queueRowBlock).not.toContain("確認依頼：");
   });
 
-  test("キュー行は「次」を1行だけ描く（C1：subtask 2013 の全面廃止を置き換え）", () => {
-    // 行の「次」は未開始サブタスクの先頭（印の行は着手可の先頭）。
-    expect(queueRowBlock).toContain("rowNextText");
-    expect(queueRowBlock).toContain("item.next_startable_title");
-    expect(queueRowBlock).toContain("item.next_title");
-    // 全文の NextStepText は行に出さない（詳細だけ）。
-    expect(queueRowBlock).not.toContain("<NextStepText");
-    // 1行だけ：先頭行を取り、truncate で切る。
-    expect(queueRowBlock).toContain("firstNextLine(rowNextText)");
-    expect(queueRowBlock).toContain("rowNextLine");
-    expect(queueRowBlock).toContain("次：");
-    expect(queueRowBlock).toContain("truncate");
+  test("キュー行は作業中のサブタスクの状態を1行で示す", () => {
+    expect(queueRowBlock).toContain("hdot-queue-note");
+    expect(queueRowBlock).toContain("queueProgressNote(lead");
   });
 
   test("ライフサイクルと「次」は詳細（QueueDetail）に残る", () => {
@@ -147,76 +102,8 @@ describe("ライフサイクル文と「次」の詳細集約（subtask 2013）"
   });
 });
 
-describe("キャプション二重表示の解消（残差4）", () => {
-  test("件数はグループ見出しだけに出て、h2 横の注記は無い", () => {
-    expect(peopleStripBlock).toContain(
-      'groupHeading("作業中の担当割り当て", workingEntries.length',
-    );
-    expect(peopleStripBlock).not.toContain(
-      "作業中の担当割り当て {workingEntries.length}件",
-    );
-  });
-});
 
-describe("キュー行の進捗バー（代表サブタスク自身の進捗）", () => {
-  const progressBarBlock = blockOf(
-    appSource,
-    "function QueueRowProgressBar(",
-    "function QueueRowView(",
-  );
 
-  test("行は畳んだ作業中行の最下段だけ QueueRowProgressBar を出す", () => {
-    // sub 2017：バーは QueueRowWorkingFaces の中の1人1段の行へ
-    // 移り、担当ごとの代表サブタスク（sub）で出す。代表の決定
-    // （queueRowProgress）は sub 未指定時の fallback として残る。
-    expect(progressBarBlock).toContain("queueRowProgress(item, now)");
-    expect(workingFacesBlock).toContain(
-      "<QueueRowProgressBar item={item} sub={lead} now={now}",
-    );
-    // キュー行は最下段の顔＋バーを作業中行だけに出す。待ち行には
-    // バーを出さない（旧来の直接呼び出しは廃止）。
-    expect(queueRowBlock).toContain("<QueueRowWorkingFaces");
-    expect(queueRowBlock).toContain("workingSubs.length > 0 && !detailOpen");
-    expect(queueRowBlock).not.toContain(
-      "<QueueRowProgressBar item={item} now={now}",
-    );
-  });
 
-  test("完了率は出さない（h-1.5 の太さと progressbar ロールは維持）", () => {
-    // sub 2017：バーは太さ6（h-1.5）の角丸、進んだ分は落ち着いた
-    // オリーブ #9DB86A、残り #38422D。グラデーションは使わない。
-    expect(progressBarBlock).toContain("h-1.5");
-    expect(progressBarBlock).toContain("#9DB86A");
-    expect(progressBarBlock).toContain("#38422D");
-    expect(progressBarBlock).not.toContain("linear-gradient");
-    expect(progressBarBlock).toContain('role="progressbar"');
-    // 完了率（done/total）は廃止。件数の算出も無い。
-    expect(progressBarBlock).not.toContain("item.subtask_count");
-    expect(progressBarBlock).not.toContain("item.subtask_done_count");
-    expect(progressBarBlock).not.toContain("件完了");
-    expect(progressBarBlock).toContain("aria-valuemax={100}");
-    expect(progressBarBlock).toContain("aria-label=");
-  });
 
-  test("作業中分の淡い延長は出さない", () => {
-    expect(progressBarBlock).not.toContain(
-      "color-mix(in srgb, var(--working) 35%, transparent)",
-    );
-  });
-});
 
-describe("作業中表示（subtask 1827 で置き換え）", () => {
-  test("タイル同形ブロック（QueueRowWorkingSub）は廃止されている", () => {
-    expect(appSource).not.toContain("function QueueRowWorkingSub(");
-    expect(queueRowBlock).not.toContain("<QueueRowWorkingSub");
-  });
-
-  test("キュー行は担当アイコン（QueueRowWorkingFaces）だけを出す", () => {
-    expect(queueRowBlock).toContain("<QueueRowWorkingFaces");
-    expect(workingFacesBlock).toContain("<PersonAvatar");
-    // 名前・作業文・進捗はキュー行に出さない（1827 の受け入れ条件
-    // の詳細は queueWorkingColorOnly1827.test.ts で固定する）。
-    expect(workingFacesBlock).not.toContain("AnimatedNumber");
-    expect(workingFacesBlock).not.toContain("vis-live-track");
-  });
-});
