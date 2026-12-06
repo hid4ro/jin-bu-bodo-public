@@ -578,7 +578,7 @@ describe("手が空いたらプールの開き先と鮮度（sub 1913、指摘1�
 // mt-auto で下端へ寄せる。活動文の行数でバーの高さがタイルごとに
 // ずれていたのを、横並びのタイルで揃える。
 describe("ライブタイルの進捗バー下詰め（sub 1978）", () => {
-  function renderPeopleStrip(assignments: WorkingAssignment[]): string {
+  function renderPeopleStrip(assignments: WorkingAssignment[], paused: WorkingAssignment[] = []): string {
     return renderToStaticMarkup(
       <QueryClientProvider client={spaceQueryClient}>
         <PeopleStrip
@@ -587,6 +587,7 @@ describe("ライブタイルの進捗バー下詰め（sub 1978）", () => {
           stored={new Map()}
           storedByAssignment={new Map()}
           workingAssignments={assignments}
+          pausedAssignments={paused}
           now={NOW}
         />
       </QueryClientProvider>,
@@ -641,6 +642,28 @@ describe("ライブタイルの進捗バー下詰め（sub 1978）", () => {
     expect(html).toContain("2/5");
     expect(html).toContain("段");
     expect(html).toContain('data-signal="live"');
+  });
+
+  test("中断カードに理由を出し、作業中の担当割り当て件数には入れない", () => {
+    const base = liveSub({});
+    const sub = liveSub({
+      paused_at: "2026-11-28T00:30:00",
+      board_progress: { ...base.board_progress, suspend_reason: "入力待ち" },
+    });
+    const html = renderPeopleStrip([], [assignment([sub])]);
+    expect(html).toContain('data-signal="paused"');
+    expect(html).toContain("中断：入力待ち");
+    expect(html).not.toContain("作業中の担当割り当て");
+  });
+
+  test("稼働未確認には最終確認からの分数が残る", () => {
+    const html = renderPeopleStrip([{
+      ...assignment([liveSub({})]),
+      presenceStale: true,
+      presenceHeartbeatAt: new Date(NOW.getTime() - 20 * 60_000).toISOString(),
+    }]);
+    expect(html).toContain("稼働未確認（最終確認 20分前）");
+    expect(html).toContain('data-signal="stale"');
   });
 
   test("プレゼンスだけでサブタスクがないタイルにはバーも件数未確定も出さない", () => {

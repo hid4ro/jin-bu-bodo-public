@@ -1862,6 +1862,7 @@ export function PeopleStrip({
   stored,
   storedByAssignment,
   workingAssignments,
+  pausedAssignments = [],
   now,
 }: {
   people: string[];
@@ -1877,6 +1878,7 @@ export function PeopleStrip({
   // 待機中）と作業中の件数はすべてこの作業記録から決める。活動文
   // の文面や案件リンクは判定に使わない（表示専用）。
   workingAssignments: WorkingAssignment[];
+  pausedAssignments?: WorkingAssignment[];
   now: Date;
 }) {
   const queryClient = useQueryClient();
@@ -2276,7 +2278,7 @@ export function PeopleStrip({
           <span className="hdot-tile-presence min-w-0 break-words">
             {entry.presenceStale
               ? `稼働未確認${staleMinutes != null ? `（最終確認 ${staleMinutes}分前）` : ""}`
-              : <>作業中{updateLabel ? `・${updateLabel}` : ""}</> }
+              : state !== "paused" && <>作業中{updateLabel ? `・${updateLabel}` : ""}</> }
             {state === "stale" && !entry.presenceStale && "・止まってる？"}
             {entry.locating && "・所在確認中"}
             {entry.activityStale && "・活動文が古い"}
@@ -2486,11 +2488,12 @@ export function PeopleStrip({
   return (
     <section aria-label="いま動いている人" className="mb-4">
       <h2 className="hdot-section-heading">いま</h2>
-      {workingEntries.length > 0 ? (
+      {workingEntries.length + pausedAssignments.length > 0 ? (
         <div>
-          <h3 className="hdot-working-count">作業中の担当割り当て <span>{workingEntries.length}件</span></h3>
+          {workingEntries.length > 0 && <h3 className="hdot-working-count">作業中の担当割り当て <span>{workingEntries.length}件</span></h3>}
           <ul className="grid grid-cols-2 gap-2">
             {workingEntries.map((entry) => renderCard(entry))}
+            {pausedAssignments.map(renderCard)}
           </ul>
         </div>
       ) : <p className="mt-2 text-sm text-[var(--dim)]">いま作業中の人はいません</p>}
@@ -12767,6 +12770,9 @@ function QueueRowView({
             </span>
           </span>
           )}
+          {!detailOpen && shownRank != null && item.subtask_count > 0 && (
+            <b className="hdot-queue-count" aria-hidden="true">{item.subtask_done_count}/{item.subtask_count}</b>
+          )}
           <span
             className="mt-1 shrink-0 text-sm text-[var(--dim)]"
             aria-hidden="true"
@@ -12814,7 +12820,7 @@ function QueueRowView({
               <span className="flex min-w-0 gap-1 text-xs"><strong>次：</strong><span className="truncate">{rowNextLine}</span></span>
             )}
             {workingSubs.length > 0 && !detailOpen && <QueueRowWorkingFaces item={item} subs={workingSubs} now={now} />}
-            {!detailOpen && rowNote && <span className="hdot-queue-note" data-signal={noteSub ? signalState(noteSub, now) : undefined}>{rowNote}</span>}
+            {!detailOpen && rowNote && <span className="hdot-queue-note" data-over={rowNote === "目安超え"} data-signal={noteSub ? signalState(noteSub, now) : undefined}>{rowNote}</span>}
             {!detailOpen && <QueueCleanupDisplay item={item} />}
           </button>
         {/* 操作の入口（…）の置き場所（sub 2017、2026-11-30 本人決定
@@ -21400,6 +21406,35 @@ export function App() {
     return resolveWorkingAssignmentActivities(merged, storedByAssignment);
   }, [baseItems, storedByAssignment, itemsQuery.data?.auto_working]);
 
+  const pausedAssignments = useMemo(() => {
+    const active = new Set(workingAssignments.map((entry) => `${entry.name}#${entry.itemId}`));
+    const assignments = new Map<string, WorkingAssignment>();
+    for (const item of baseItems) {
+      if (item.status === "完了") continue;
+      const owner = parsePeople(item.people);
+      for (const sub of item.subtasks) {
+        if (!sub.paused_at || sub.done) continue;
+        const people = parsePeople(sub.people);
+        const name = people.main ?? owner.main;
+        if (!name || name === PEOPLE_STRIP_EXCLUDED) continue;
+        const key = `${name}#${item.id}`;
+        if (active.has(key)) continue;
+        const previous = assignments.get(key);
+        if (previous && latestStartedLiveSub([...previous.liveSubs, sub])?.id !== sub.id) continue;
+        const supervisors = [...people.subs, ...(name === owner.main ? owner.subs : [])]
+          .filter((person) => person !== name && person !== PEOPLE_STRIP_EXCLUDED);
+        const channel = channelFromRoute(sub.route);
+        assignments.set(key, {
+          name, itemId: item.id, title: item.title, activity: sub.title,
+          routes: [sub.route], channels: channel ? [channel] : [],
+          secondaryNames: new Set(supervisors), liveSubs: [sub],
+          presenceStale: false, presenceHeartbeatAt: null, locating: false, activityStale: false,
+        });
+      }
+    }
+    return [...assignments.values()];
+  }, [baseItems, workingAssignments]);
+
   // 「いま動いている人」に人物として並ぶのは主担当だけ（2026-11-18）。
   // 副担当は独立した人物に数えないので、結合名の謎の人物も出ない。
   // 本人（ひろむ）は待機中にも作業中にも並べない（2026-11-19）。
@@ -21924,6 +21959,7 @@ export function App() {
                     stored={storedGeneric}
                     storedByAssignment={storedByAssignment}
                     workingAssignments={workingAssignments}
+                    pausedAssignments={pausedAssignments}
                     now={now}
                   />
                 }

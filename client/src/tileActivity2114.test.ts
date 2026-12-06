@@ -306,3 +306,13 @@ describe("resolveWorkingAssignmentActivities（sub 2177：useMemo の接続を�
     expect(resolved.activityStale).toBe(false);
   });
 });
+
+describe("タイルの作業状態と出どころ", () => {
+  test("新しい活動文の時刻は作業の最後の信号と独立している", () => {
+    const lead = liveSub(2112, "検証", "2026-12-02T08:00:00", {
+      updated_at: "2026-12-02T08:15:00",
+    });
+    const saved = { activity: "差分確認中", updated_at: "2026-12-02T08:45:00" };
+    expect(resolveTileUpdateAt(saved.activity, saved, lead, null, false)).toBe(saved.updated_at);
+  });
+});

@@ -78,7 +78,7 @@ describe("ライブのタイル仕上げ（subtask 1838・比較モックのタ�
 
   test("タイルごとに独立した枠がある", () => {
     const css = readFileSync(new URL("./inbox/board-progress.css", import.meta.url), "utf8");
-    expect(cssRuleOf(css, ".hdot-tile")).toContain("border:1px");
+    expect(cssRuleOf(css, ".hdot-tile")).toContain("border: 1px");
   });
 
 

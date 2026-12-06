@@ -2,6 +2,7 @@
    読み込みに失敗してもシステムフォントへ落ちる指定にする（Z-8）。
    @import は Tailwind import より前に置く必要がある。 */
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400..900&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Doto:wght@900&family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@500&family=Noto+Sans+JP:wght@400;500;700&display=swap');
 @import "tailwindcss";
 @import "tailwindcss-safe-area";
 
