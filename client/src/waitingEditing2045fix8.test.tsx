@@ -168,7 +168,7 @@ function unmountAll() {
   container = null;
 }
 
-function renderList(items: SummaryItem[], allItems: SummaryItem[]) {
+function renderList(items: SummaryItem[], allItems: SummaryItem[], yourTurn = false) {
   const host = ensureRoot();
   act(() => {
     root!.render(
@@ -178,6 +178,7 @@ function renderList(items: SummaryItem[], allItems: SummaryItem[]) {
         createElement(WaitingList, {
           items,
           allItems,
+          yourTurn,
           now: NOW,
           onEdit: () => {},
           activityMap: new Map(),
@@ -215,6 +216,41 @@ async function waitMs(ms: number) {
     await new Promise((resolve) => setTimeout(resolve, ms));
   });
 }
+
+test("あなたの番は詳細を閉じて表示し、答えるで質問を開く", async () => {
+  const item = makeItem({
+    subtask_count: 4,
+    subtask_done_count: 1,
+    waiting_request: makeRequest({
+      target_label: "実機の画面",
+      done_criteria: "余白を確認する",
+      questions: [{ text: "余白は十分ですか？", options: ["はい"], allow_free_text: true }],
+    }),
+  });
+  const host = renderList([item], [item], true);
+  const details = host.querySelector<HTMLDetailsElement>("details")!;
+  const primary = host.querySelector<HTMLButtonElement>(".vis-confirm-area .vis-done-btn")!;
+  expect(details.open).toBe(false);
+  expect(details.querySelector("summary")?.textContent?.trim()).toBe("くわしい情報");
+  expect(host.querySelector("h3")?.textContent).toBe("これでいいか確認してほしい");
+  expect(host.querySelector("h3 + p")?.textContent).toContain("はなちゃん・");
+  expect(primary.textContent?.trim()).toBe("答える");
+  expect(primary.disabled).toBe(false);
+  expect(details.contains(primary)).toBe(false);
+  expect(details.querySelector("fieldset")?.textContent).toContain("余白は十分ですか？");
+  expect(details.textContent).toContain("サブタスク 1/4");
+  expect(details.textContent).toContain("案件名：進捗ボード UI改善");
+  expect(details.textContent).toContain("余白を確認する");
+
+  clickButton(primary);
+  expect(details.open).toBe(true);
+  await waitMs(30);
+  expect(document.activeElement?.querySelector("fieldset")?.textContent).toContain("余白は十分ですか？");
+  const option = Array.from(details.querySelectorAll("fieldset button"))
+    .find((button) => button.textContent?.trim() === "はい") as HTMLButtonElement;
+  clickButton(option);
+  expect(primary.textContent?.trim()).toBe("✓ 済み");
+});
 
 function commentToggleButton(scope: HTMLElement): HTMLButtonElement | null {
   return scope.querySelector(

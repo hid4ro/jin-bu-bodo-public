@@ -403,10 +403,7 @@ describe("処方③：「…」の集約", () => {
     // の「…」ボタンからメニューの閉じまでを切り出す（検証タブの
     // 別メニューは含まない）。
     const start = appSource.indexOf('aria-label="その他の操作"');
-    const end = appSource.indexOf(
-      "                </div>\n              </>\n            )}",
-      start,
-    );
+    const end = appSource.indexOf("const waitingSummary", start);
     const menu = appSource.slice(start, end);
     // 確認用にコピー＋前へ／後ろへ／編集の4項目。
     expect((menu.match(/role="menuitem"/g) ?? []).length).toBe(4);

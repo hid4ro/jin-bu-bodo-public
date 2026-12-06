@@ -15,6 +15,7 @@
 // 締切・固定中・「⚠ 確認が必要」のメタ行。
 // 順位なしの行（その他の案件）は従来どおり（メタ行あり・「次」
 // なし・バーなし）で、ピクセル同一に保つ。
+import { Window } from "happy-dom";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -194,6 +195,43 @@ describe("畳んだキューカードの最終形（C1）", () => {
     expect(html).toContain("次のサブタスク名");
     expect(html).toContain('data-signal="live"');
     expect(html).toContain("1/2件 完了");
+  });
+
+  test("ドット・次の手・状態の印と担当者を独立した行に置く", () => {
+    const document = new Window().document;
+    const row = document.createElement("div");
+    for (const working of [true, false]) {
+      row.innerHTML = renderQueueRow(makeItem({
+        waiting_request: openWaitingRequest,
+        live_subtasks: working ? [workingSub()] : [],
+      }), { isNextCandidate: !working });
+      const count = row.querySelector(".hdot-queue-count")!;
+      const header = count.parentElement!;
+      const dots = row.querySelector(".hdot-item-segments")!;
+      const preview = row.querySelector(".hdot-queue-preview")!;
+      const cues = row.querySelector(".hdot-queue-cues")!;
+
+      expect(header.nextElementSibling).toBe(dots);
+      expect(dots.nextElementSibling).toBe(preview);
+      expect(preview.nextElementSibling).toBe(cues);
+      expect(cues.textContent).toContain("確認待ち");
+      expect(cues.textContent).toContain(working ? "作業中" : "次に着手");
+      expect(header.textContent).not.toContain("確認待ち");
+      if (working) {
+        expect(cues.nextElementSibling).toBe(row.querySelector(".hdot-queue-faces")!);
+        expect(cues.nextElementSibling).not.toBeNull();
+      }
+    }
+
+    const sub = workingSub();
+    row.innerHTML = renderQueueRow(makeItem({ live_subtasks: [{
+      ...sub,
+      board_progress: { ...sub.board_progress!, last_signal_at: NOW.getTime() - 3 * 3_600_000 },
+    }] }));
+    const staleLine = row.querySelector(".hdot-item-segments")!.nextElementSibling!;
+    expect(staleLine.textContent).toContain("止まってる？");
+    expect(staleLine.nextElementSibling).toBe(row.querySelector(".hdot-queue-cues")!);
+    expect(row.querySelector(".hdot-queue-preview")).toBeNull();
   });
 
   test("順位あり：N/M・締切・固定中・「⚠ 確認が必要」が出ない", () => {
