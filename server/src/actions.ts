@@ -31,6 +31,7 @@ import {
 import type { BatchItem } from "drizzle-orm/batch";
 import type { LibSQLDatabase } from "drizzle-orm/libsql";
 import * as schema from "./schema";
+import { boardProgressShape, estimateAtStart, insertStepPlan, readBoardProgress, stepPlan, stepTitle, writeStepPlan } from "./subtaskBoardProgress";
 import {
   planQueueStart,
   queueOrderedIds,
@@ -146,6 +147,7 @@ const actionGroupShape = z.object({
 });
 
 const subtaskShape = z.object({
+  board_progress: boardProgressShape.optional(),
   id: z.number(),
   title: z.string(),
   people: z.string().nullable(),
@@ -7107,6 +7109,7 @@ function subtaskRangeLabelMs(
 }
 
 const liveSubtaskShape = z.object({
+  board_progress: boardProgressShape.optional(),
   id: z.number(),
   title: z.string(),
   people: z.string().nullable(),
@@ -8044,6 +8047,7 @@ export const Actions = {
     }),
     response: z.object({
       items: z.array(summaryItemShape),
+      today_progress: z.object({ hands: z.array(z.number()), done: z.number(), start_at: z.number() }).optional(),
       activities: z.array(activityShape),
       action_groups: z.array(actionGroupShape),
       recent_entries: z.array(recentEntryShape),
@@ -8118,6 +8122,8 @@ export const Actions = {
       // 自動掃除の待避（item 178 ステップ5）。
       const cleanupHolds = await loadQueueCleanupHolds(ctx);
 
+      const progress = await readBoardProgress(db, undefined, todayStartMs);
+      const summarizeSubtask = (row: SubtaskRow) => ({ ...toSummarySubtask(row), board_progress: progress.forSubtask(row) });
       const items = rows.map((r) => {
         const subs = byItem.get(r.id) ?? [];
         // 未完了サブタスクは表示順（手動順）に並べる。
@@ -8274,6 +8280,7 @@ export const Actions = {
           live_subtasks: openSubs
             .filter((s) => s.live === 1)
             .map((s) => ({
+              board_progress: progress.forSubtask(s),
               id: s.id,
               title: s.title,
               people: s.people ?? null,
@@ -8313,8 +8320,8 @@ export const Actions = {
           has_nonpast_subtask: hasNonpast,
           action_subtasks: subs
             .filter((s) => s.actionId != null)
-            .map(toSummarySubtask),
-          subtasks: subs.map(toSummarySubtask),
+            .map(summarizeSubtask),
+          subtasks: subs.map(summarizeSubtask),
         };
       });
 
@@ -8410,6 +8417,7 @@ export const Actions = {
 
       return {
         items,
+        today_progress: progress.today,
         activities: actRows.map((a) => ({
           name: a.name,
           activity: a.activity,
@@ -10155,9 +10163,10 @@ export const Actions = {
           desc(schema.waitingRequests.id),
         )
         .limit(1);
+      const progress = await readBoardProgress(db, args.item_id);
       return {
         item_id: args.item_id,
-        subtasks: subs.map(toSubtask),
+        subtasks: subs.map((row) => ({ ...toSubtask(row), board_progress: progress.forSubtask(row) })),
         files: files.map(toFile),
         latest_waiting_answers: answeredRow
           ? {
@@ -10528,7 +10537,7 @@ export const Actions = {
         endAt: normalizeNaiveDatetime(args.end_at),
         estStartAt: normalizeNaiveDatetime(args.est_start_at),
         estEndAt: normalizeNaiveDatetime(args.est_end_at),
-        progressPct: args.progress_pct ?? null,
+        progressPct: null,
         estMinutes: args.est_minutes ?? null,
         progressDoneCount: args.progress_done_count ?? null,
         progressTotalCount: args.progress_total_count ?? null,
@@ -11181,6 +11190,7 @@ export const Actions = {
       people: z.string().min(1),
       title: z.string().min(1),
       est_minutes: z.number().positive().optional(),
+      steps: stepPlan.optional(),
       activity: z.string().min(1).optional(),
       // 比較のための着手時記録（2026-11-19、検証タブ統計改善）：すべて
       // 任意で、未指定なら未記録（null）のまま作成する。alt_routes は
@@ -11211,6 +11221,9 @@ export const Actions = {
       args,
     ): Promise<z.infer<typeof startWorkResponse>> {
       const db = ctx.db<typeof schema>();
+      const estimate = args.est_minutes == null
+        ? await estimateAtStart(db, args.initial_route, args.work_type, Date.now())
+        : { minutes: args.est_minutes, source: "manual" as const };
       const activityText = args.activity ?? args.title;
       // 複数名の分割（2026-11-19、再審査指摘3）：people が「みゅー
       // ちゃん、ぴーたん」のような複数名の場合、活動文は結合文字列
@@ -12094,6 +12107,7 @@ export const Actions = {
             schema.subtasks.title,
             schema.subtasks.people,
             schema.subtasks.estMinutes,
+            schema.subtasks.estSource,
             schema.subtasks.workType,
             schema.subtasks.initialRoute,
             schema.subtasks.altRoutes,
@@ -12127,7 +12141,8 @@ export const Actions = {
               ${args.item_id},
               ${args.title},
               ${args.people},
-              ${args.est_minutes ?? null},
+              ${estimate.minutes},
+              ${estimate.source},
               ${args.work_type ?? null},
               ${args.initial_route ?? null},
               ${encodeAltRoutes(args.alt_routes)},
@@ -12158,6 +12173,13 @@ export const Actions = {
             parentBatchGate,
           ),
         );
+
+        if (args.steps) {
+          statements.push(db.all(insertStepPlan(
+            sql`target.write_token = ${startToken} AND target.item_id = ${args.item_id}`,
+            args.steps, nowMs, false,
+          )));
+        }
 
         let subtaskId: number | null = null;
         let results: unknown[];
@@ -13199,6 +13221,57 @@ export const Actions = {
     },
   }),
 
+  planSteps: defineAction({
+    description: "Declares 1–12 steps for a started subtask.",
+    request: z.object({ subtask_id: z.number().int().positive(), steps: stepPlan }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const ok = await writeStepPlan(ctx.db<typeof schema>(), args.subtask_id, args.steps, Date.now(), false);
+      if (ok) ctx.invalidateQueries();
+      return { ok };
+    },
+  }),
+  addStep: defineAction({
+    description: "Adds a step to a started subtask, up to twelve steps.",
+    request: z.object({ subtask_id: z.number().int().positive(), title: stepTitle }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const ok = await writeStepPlan(ctx.db<typeof schema>(), args.subtask_id, [args.title], Date.now(), true);
+      if (ok) ctx.invalidateQueries();
+      return { ok };
+    },
+  }),
+  checkStep: defineAction({
+    description: "Checks a step. A repeated check keeps the original completion time.",
+    request: z.object({ subtask_id: z.number().int().positive(), step_id: z.number().int().positive() }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db.update(schema.subtaskSteps)
+        .set({ doneAt: sql`COALESCE(done_at, ${Date.now()})` })
+        .where(and(eq(schema.subtaskSteps.id, args.step_id),
+          eq(schema.subtaskSteps.subtaskId, args.subtask_id),
+          sql`EXISTS (SELECT 1 FROM subtasks WHERE id = ${args.subtask_id} AND done = 0)`))
+        .returning({ id: schema.subtaskSteps.id });
+      if (rows.length > 0) ctx.invalidateQueries();
+      return { ok: rows.length > 0 };
+    },
+  }),
+  continueSubtask: defineAction({
+    description: "Confirms that a started subtask is continuing.",
+    request: z.object({ id: z.number().int().positive() }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const rows = await ctx.db<typeof schema>().update(schema.subtasks)
+        .set({ contentUpdatedAt: new Date() })
+        .where(and(eq(schema.subtasks.id, args.id), eq(schema.subtasks.done, 0),
+          isNull(schema.subtasks.pausedAt), sql`stage <> 'todo'`))
+        .returning({ id: schema.subtasks.id });
+      if (rows.length > 0) ctx.invalidateQueries();
+      return { ok: rows.length > 0 };
+    },
+  }),
+
   updateSubtask: defineAction({
     description:
       "Updates one subtask: renames it, changes its assignee (`people`), its own `priority` (高/中/低 or null), its belonging action (`action_id`, at most one group, null to unassign), its timeline start/end datetimes, its progress-bar fields (`progress_pct`: integer 0–100 or null — the display treats null as 0% when not started and 100% when done; `est_minutes`: positive number of estimated minutes recorded at start, or null; `progress_done_count` / `progress_total_count`: non-negative integer counts or null — when either is set the subtask is count-based and the displayed percentage is derived from done/total instead of the stored `progress_pct`, with no percentage shown while the total is null or 0), its current sent-back state (`is_returned`: boolean — true while the subtask is 差し戻し中; the progress bar's 差し戻し color/reason reads ONLY this flag, never the historical `first_pass` record), its execution record (`route`: 直接/サブエージェント/ブラウザ/ぴーたん, `attempts`, `first_pass`), its failure record for first-pass failures (`failure_cause`: 外部ツールの挙動/依頼・前提の不足/相手側の状態変化/検品での差し戻し/通信・タイムアウト/みゅーちゃんの判断ミス/不明, `recovery_method`: 手順・やり方を変えた/依頼・前提を直した/時間を置いたら通った/経路・担当を変えた/本人が引き取った/仕様やツールを直した, `failure_outcome`: 打ち切り/別案変更/対象消滅 — set only when a retry ultimately failed, plus `recovery_detail`: the free-text 詳しい中身 of what was changed (変更前→変更後), recorded mainly when the recovery method is 手順・やり方を変えた or 仕様やツールを直した), and/or toggles its done flag. The real end datetime and the done flag are linked ONLY when `end_at` flips between empty and filled in the save: empty→a value also sets done=true, a value→empty sets done=false, and a save that clears done without sending `end_at` also clears `end_at` — but a date→date correction (both sides filled) never touches done, and resending `end_at` with its unchanged stored value never touches done either (regression fix: the edit form resends every field, so a title-only edit used to un-complete checkbox-completed subtasks). A future datetime still counts as filled and completes immediately: `end_at` is the actuals field, so a recorded value is itself the statement that the work ended. By contrast, a FUTURE real start_at on an unfinished subtask is a plan, not an actual: the save moves it to est_start_at and clears start_at, so the mere arrival of that time never turns the subtask 作業中 without a real work start (2026-11-18 review fix; createSubtask applies the same rule, and a legacy future start stored earlier is migrated to est_start_at on the next save of that subtask). A save whose effective diff is empty (e.g. only `id` passed, or every sent value identical to the stored one) returns success immediately — no write, no parent-period expansion, no snapshot re-export, no timestamp advance. The row's updated/content-updated timestamps advance only when a content value actually differs from the stored one — the edit form resends every field, so a no-change save must not refresh them (it would silently clear the 「確認が必要」 stale-work chip). If the subtask's period (real or estimated, including a future end) extends beyond the parent item's period in either direction, the parent item's stored period is expanded to cover it. Datetime inputs are normalized on intake to second precision with the 'T' separator and the future-start check compares both sides as datetimes, so a seconds-carrying start inside the current minute is not misjudged as future (2026-11-18 round-3 + round-4 fixes). When a save starts the subtask, the parent's reopen / tail-rank assignment is decided inside the same batch from the write-time current values (conditional CASE expressions in the parent UPDATE), and the parent is verified again after the batch commits; if the inconsistency cannot be cleared, the save is rolled back — per field, and only for fields whose current value still equals what this save wrote, so a later edit by another operation is never erased by the compensation (round-4 fix). Round-5 fix (指摘1): every write of an existing subtask's done / start_at carries a compare-and-swap condition that the read-time done AND start_at still match at write time; a mismatch aborts that write (the work-start batch's parent update is additionally gated on the subtask actually having reached the started state, so it cannot apply alone), the row is re-read, and the whole save — including the start-transition judgement — is retried up to 3 times; beyond that the call fails as a conflict and changes nothing. Two edits composed against the same pre-save state (one setting only a past start_at on a done subtask, the other setting only done=false) therefore can no longer combine into a started, unfinished subtask under a completed, unranked parent: the second write either re-enters the work-start batch on retry or fails as a conflict. Round-6 fix (指摘1): the work-start batch's child update writes a unique per-attempt write token, and the parent update's EXISTS gate requires the subtask row to carry THAT token in addition to the started done/start_at values — so when the child CAS matches 0 rows because an earlier operation already put the subtask into the identical started state, the parent is not updated at all (not even its timestamps); the parent moves only when this attempt's child write actually landed. Round-6 fix (指摘2): the rollback of a started save is guarded by the same write token — it restores the pre-save values only while the row still carries the token this save wrote; a later operation that saved identical values has advanced the token via the DB trigger, so its version is never reverted, and the error then honestly reports that the later version was preserved instead of claiming a restore. Round-7 fix (指摘1): the CAS condition of every write of an existing subtask now also includes the read-time write_token, not only done / start_at — an intervening title-only edit (which leaves done / start_at untouched but advances the token via the trigger) therefore also aborts the write into the re-read / retry path, so the pre-save snapshot a later compensation restores from is always the version this save actually overwrote (including any intervening edit), never the staler first read. Round-7 fix (指摘2): when that token-guarded restore matches 0 rows, the row is re-read by id — if it still exists, the error names it as a preserved later version and includes its current state (id, title, done, start_at); if it is already gone, the error explicitly says the subtask was already deleted by another operation. Round-8 fix (指摘2): the compensation restore write and the surviving-row re-read are individually guarded, so if either throws, the error still carries the facts already obtained (e.g. that the restore matched 0 rows) and names the subtask's id with an explicit 「確認不能」 instead of letting a raw exception drop them. Planned pause/resume (2026-11-19, item 97): `pause_at` / `resume_at` are the ONLY entry points for the planned-pause state — `paused_at` / `active_since` / `worked_seconds` are never writable as generic fields. Send either one alone (never both together, never combined with other fields). `pause_at` is accepted only on a started, unfinished, not-yet-paused subtask: it adds the current work segment (pause_at − (active_since ?? start_at), clamped at 0 seconds) into worked_seconds and records paused_at, leaving start_at (the first-start time) untouched. `resume_at` is accepted only on a paused, unfinished subtask: it clears paused_at and sets active_since = resume_at. Both inputs pass through the same datetime normalization as every other datetime field. Neither goes through the work-start batch, the parent reopen/rank logic, or compensation, and neither touches the parent item's status or rank. Completing a subtask (a done=false→true transition in a normal save) first adds the final work segment (end_at − (active_since ?? start_at); the save's current time when no end_at is recorded) into worked_seconds and clears the pause state — unless the subtask is completed while paused, which adds nothing. A paused subtask is not \"working\": it is excluded from live_subtasks and from every working-now judgment, but it still counts as unfinished for the parent-completion guard. Progress-bar time-guide anchor (2026-11-19, item 97): every subtask carries a server-managed `progress_anchor_at` (naive local datetime, null when unset) — the moment the progress bar's pale time-guide segment starts growing from. It is NEVER accepted as an input field; the server sets it inside the same UPDATE/batch as the progress write under exactly these rules: (1) when a save actually changes progress_pct / progress_done_count / progress_total_count, the anchor becomes the write time (the normalized server now); resending an unchanged progress value does NOT move it; (2) on a resume (`resume_at`), the anchor becomes the resume time, so it always sits inside the current work segment together with active_since and paused time never leaks into the elapsed-since-anchor; (3) on a start transition (this save, createSubtask, or startWork), the anchor becomes the start time, whether or not a progress_pct is recorded (the non-null requirement was dropped on 2026-11-19, subtask 508). Pausing and completing never move it. The client grows the pale segment from the recorded progress (unrecorded counts as 0) at the estimated pace (est_minutes = 100%) starting at the anchor, capped at min(next milestone − 1, recorded + 5, 79); rows without an anchor fall back to the current work segment's start (active_since ?? start_at). For ブラウザ-route subtasks (subtask 514) the pale segment instead shows an elapsed-based estimate — total worked time ÷ est_minutes × 100, saturating at 79 and never disappearing past the estimate — because browser work gets no milestone write-backs while running. The solid part and the % number always show the recorded progress only. Comparison record fields (2026-11-19, 検証タブ統計改善): `work_type` (作業種別, free string), `initial_route` (最初に割り当てた経路: 直接/サブエージェント/ブラウザ/ぴーたん), `alt_routes` (他に使えた経路, an array of route names — stored deduplicated as a JSON array string) and `difficulty` (難度: 通常/難しい) follow the same partial-update rule as the other fields — changed only when the key is present, null clears; they count as content changes for the content-updated timestamp. GUIDE42 (2026-11-20, item 162, the user's decision): when a save completes a subtask (a done false→true transition) and the parent item's remaining unfinished subtasks are ALL the user's confirmation subtasks (waiting_role='confirmation'), the parent item is automatically moved to 対応待ち within the same request — the waiting request id is kept when an open request already exists on the item (item 139 subtask 1263: a fresh id would close the published standalone request and lose its version), otherwise a fresh id is issued exactly as updateItem does when entering 対応待ち, and the rank evacuation / restore stays with the migration 0040 DB triggers, so the move is indistinguishable from a manual one. The evaluation runs only on completion transitions of this action (plus deleteSubtask, which shares the helper); it never fires while any proceedable unfinished subtask remains (legacy role-unset subtasks count as proceedable — items that can skip the waiting subtask and proceed stay in the queue), when no unfinished subtask remains, or when the parent is already 対応待ち / 結果待ち / 完了. Recheck auto-publication trigger (subtask 1154, review 高1): on a completion transition, any 'planned' recheck plan bound to this subtask as its deployment work (deploy_subtask_id) immediately runs the shared verification (processWaitingRecheckPlanCore) from the completion record itself — a self plan whose server version already matches is registered on the spot; axes that need a caller's observation (external environments, the served client build) are recorded as held and left for the periodic reconciliation, and a verification failure never fails the completion save. Queue-start modes (2026-11-21, item 139): a start transition under an unranked parent requires `mode` exactly like startWork — \"front\" inserts the parent at the front side of the queue inside the same batch, \"keep\" and an omitted mode are errors for unranked parents instead of the former automatic tail append; ranked or waiting parents ignore mode. Homework flag (item 139 subtask 1019, 2026-11-22): `is_homework` is an ordinary partial-update field, independent of status; after a save lands (including the pause/resume path), the server re-classifies the subtask and maintains `homework_ready_at` — the time it became actionable — from the post-save state: recorded while the subtask classifies as startable, cleared otherwise. Review fix (中2): when the subtask was already startable before the save (it became actionable purely by time passing, with no stored value), the save preserves the pre-save effective time instead of stamping the edit time; only saves that themselves cause the transition into startable (resume, gate removal, a parent change) record the current time. Re-review fix (中2, subtask 1112): the preservation applies only when the subtask was already flagged as homework before the save — a save that newly flags a subtask (including re-flagging after it was turned off) always stamps the flagging time, never an earlier creation or gate time. Re-review fix (中4): the maintenance write is conditional on the read snapshot of the subtask and the parent's classification inputs, and recomputes from fresh state when another operation intervened (up to 3 attempts). Re-re-review fix (中2, subtask 1119): the pre-save snapshot is bound to the version the save itself produced — the caller passes the row's write_token read right after the save, and the maintenance ignores the snapshot once the row's token has moved on (a later operation unflagged and re-flagged the subtask and stamped its own homework_ready_at); the maintenance write's condition also includes the row's write_token, so any intervening write forces a recompute from the fresh row instead of letting the stale snapshot's newly-flagged verdict overwrite the later operation's saved time. Review-4 fix (中, subtask 1122): the token bound to the snapshot is taken from the save statement's own RETURNING — the normal path writes a fresh write_token explicitly (so the migration 0029 bump trigger does not fire) and the work-start batch path writes its attempt token — never from a separate post-save SELECT, which in the window between the save's commit and the re-read could pick up a later operation's token and adopt it as this save's version, re-enabling the stale snapshot's newly-flagged verdict over the later operation's saved time. Review-5 fix (中, subtask 1127): a save that newly flags a subtask as homework writes homework_ready_at (the flagging time) in the very same statement as the flag whenever the post-save row classifies as startable — previously the flag landed alone, and an edit intervening before the maintenance ran (e.g. a title-only edit) read the row as 'already flagged and startable, no stored time' and derived a backdated ready_at from the creation time or the start gates, which then survived because the flagging save's own maintenance discarded its snapshot on the token advance, so the homework candidate had effectively been waiting since before it was ever flagged and the candidate order changed. Review-6 fix (中, subtask 1133): a newly-flagging save also carries, as a write-time condition, the parent item's status / est_start_at it classified against — if the parent moved after the read (e.g. it left 結果待ち before the write landed), the write matches 0 rows and the save retries against the fresh parent state and re-classifies, instead of landing the flag under a stale not-startable verdict with no stamped time (the child is not yet flagged at that moment, so the parent's own maintenance does not cover it either, and an edit intervening before the flagging save's maintenance could again derive a backdated ready_at).",
@@ -13249,6 +13322,7 @@ export const Actions = {
       // 汎用フィールドとして公開しない。どちらか一方だけを単独で
       // 送る（他の項目との併用はエラー）。
       pause_at: z.string().optional(),
+      suspend_reason: z.string().trim().min(1).max(120).optional(),
       resume_at: z.string().optional(),
       // 着手モード（2026-11-21、着手2モード化）：開始遷移（未開始→
       // 開始済み）の場合にだけ意味を持つ。順位なしの親では必須で、
@@ -13289,6 +13363,7 @@ export const Actions = {
           (k) =>
             k !== "id" &&
             k !== "pause_at" &&
+            (k !== "suspend_reason" || args.pause_at === undefined) &&
             k !== "resume_at" &&
             args[k] !== undefined,
         );
@@ -13339,6 +13414,7 @@ export const Actions = {
             .update(schema.subtasks)
             .set({
               pausedAt: pauseAt,
+              suspendReason: args.suspend_reason ?? null,
               workedSeconds: (row.workedSeconds ?? 0) + addSec,
               updatedAt: nowDate,
               contentUpdatedAt: nowDate,
@@ -13363,6 +13439,7 @@ export const Actions = {
             .update(schema.subtasks)
             .set({
               pausedAt: null,
+              suspendReason: null,
               activeSince: resumeAt,
               // 時間目安の起点も再開時刻へそろえる（2026-11-19、
               // item 97）：anchor と active_since が同時に再開時刻
@@ -13507,8 +13584,6 @@ export const Actions = {
           patch.estStartAt = normalizeNaiveDatetime(args.est_start_at);
         if (args.est_end_at !== undefined)
           patch.estEndAt = normalizeNaiveDatetime(args.est_end_at);
-        if (args.progress_pct !== undefined)
-          patch.progressPct = args.progress_pct;
         if (args.est_minutes !== undefined)
           patch.estMinutes = args.est_minutes;
         if (args.progress_done_count !== undefined)

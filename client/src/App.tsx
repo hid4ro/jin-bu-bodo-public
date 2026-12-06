@@ -1,3 +1,4 @@
+import { medianOf } from "../../server/src/median";
 import {
 createContext,
 Fragment,
@@ -16434,17 +16435,6 @@ function parseAltRoutes(s: Subtask): string[] | null {
 }
 
 /** 中央値。空なら null。 */
-function medianOf(values: number[]): number | null {
-  if (values.length === 0) return null;
-  const sorted = [...values].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  if (sorted.length % 2 === 1) return sorted[mid] ?? null;
-  const lo = sorted[mid - 1];
-  const hi = sorted[mid];
-  if (lo == null || hi == null) return null;
-  return (lo + hi) / 2;
-}
-
 /** 所要時間の表示：「1分未満」「25分」「1時間5分」「2日3時間」。 */
 function fmtDurationMs(ms: number): string {
   const totalMin = Math.round(ms / 60_000);
