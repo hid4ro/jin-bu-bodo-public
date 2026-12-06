@@ -426,3 +426,44 @@ describe("畳んだキューカードのソース文面（C1）", () => {
     expect(queueRowBlock).not.toContain("確認依頼：");
   });
 });
+
+describe("§2.2・§3 の段と動き（旧進捗率に依存しない）", () => {
+  test.each([0, 40, 150, -20, null])("旧記録 %s でも作業中の信号は実際の時刻", (progress_pct) => {
+    const sub = workingSub({ progress_pct });
+    const html = renderQueueRow(makeItem({ live_subtasks: [sub] }));
+    expect(html).toContain('data-signal="live"');
+    expect(html).toContain("10分前");
+  });
+
+  test.each([0, -30, 5, 60, null])("目安 %s の有無によらず、古い作業には停滞の信号", (est_minutes) => {
+    const sub = workingSub({
+      est_minutes,
+      board_progress: { ...workingSub().board_progress!, last_signal_at: NOW.getTime() - 3 * 3_600_000 },
+    });
+    const html = renderQueueRow(makeItem({ live_subtasks: [sub] }));
+    expect(html).toContain('data-signal="stale"');
+    expect(html).toContain("止まってる？ 3時間 動きなし");
+  });
+
+  test("同時に開始した作業のうち小さいIDの作業名と信号を選ぶ", () => {
+    const first = workingSub({ id: 2, title: "先に表示する作業" });
+    const second = workingSub({
+      id: 3, title: "後ろの作業",
+      board_progress: { ...first.board_progress!, last_signal_at: NOW.getTime() - 40 * 60_000 },
+    });
+    const html = renderQueueRow(makeItem({ live_subtasks: [second, first] }));
+    expect(html).toContain("先に表示する作業");
+    expect(html).toContain("10分前");
+    expect(html).not.toContain("後ろの作業");
+    expect(html).not.toContain("40分前");
+  });
+
+  test("未着手や完了だけの案件は件数を出し、作業中の信号は出さない", () => {
+    const item = makeItem({ subtask_count: 2 });
+    for (const [done, total] of [[1, 2], [2, 2]] as const) {
+      const html = renderQueueRow({ ...item, subtask_count: total, subtask_done_count: done });
+      expect(html).toContain(`${done}/${total}件 完了`);
+      expect(html).not.toContain("hdot-queue-note");
+    }
+  });
+});

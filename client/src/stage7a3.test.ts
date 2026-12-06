@@ -49,7 +49,7 @@ const renderCardBlock = blockOf(
 );
 const workingSectionBlock = blockOf(
   appSource,
-  "workingEntries.length > 0 ? (",
+  "workingEntries.length + pausedAssignments.length > 0 ? (",
   "{/* 待機中（subtask 1775",
 );
 

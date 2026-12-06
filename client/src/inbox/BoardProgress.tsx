@@ -1,6 +1,7 @@
-import { useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { z } from "zod";
 import type { boardProgressShape } from "../../../server/src/subtaskBoardProgress";
+import { timelineClock, timelinePoint, timelinePointLabel } from "../timeline";
 import "./board-progress.css";
 
 type Progress = z.infer<typeof boardProgressShape>;
@@ -47,8 +48,8 @@ export function lastSignalText(row: ProgressRow, now: Date): string | null {
     case "waiting": return "ひろむ待ち";
     case "paused": {
       const label = progress?.suspend_reason ? `中断：${progress.suspend_reason}` : "中断中";
-      const planned = row.est_start_at && Date.parse(`${row.est_start_at}+09:00`);
-      return planned && planned > now.getTime() ? `${label}・再開 ${shortDate.format(planned)} ${boardClock(planned)}` : label;
+      const planned = timelinePoint(row.est_start_at ?? null);
+      return planned && planned.ms > timelineClock(now).getTime() ? `${label}・再開 ${timelinePointLabel(planned)}` : label;
     }
     case "stale": return `${Math.floor((now.getTime() - (progress?.last_signal_at ?? now.getTime())) / (60 * minutes))}時間 動きなし`;
     default: return progress?.last_signal_at == null ? null : relativeSignal(progress.last_signal_at, now);
@@ -71,9 +72,6 @@ export function queueProgressNote(row: ProgressRow, now: Date, over: boolean) {
   return !step ? lastSignalText(row, now) : `次：${step.title}`;
 }
 
-const shortDate = new Intl.DateTimeFormat("ja-JP", {
-  month: "numeric", day: "numeric", timeZone: "Asia/Tokyo",
-});
 const clock = new Intl.DateTimeFormat("ja-JP", {
   hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "Asia/Tokyo",
 });
@@ -84,17 +82,35 @@ export function LastSignal({ row, now }: { row: ProgressRow; now: Date }) {
   return text && <span className="hdot-signal" data-signal={signalState(row, now)}>{text}</span>;
 }
 
+function useNewDot<T extends Element>(latest: number | undefined) {
+  const currentDot = useRef<T | null>(null);
+  const previous = useRef(latest);
+  useEffect(() => {
+    const last = previous.current;
+    previous.current = latest;
+    if (latest === undefined || latest <= (last ?? -1)) return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const animation = currentDot.current?.animate?.(
+      [{ transform: "scale(0)" }, { transform: "scale(1)" }],
+      { duration: 350, easing: "ease-out" },
+    );
+    return () => animation?.cancel();
+  }, [latest]);
+  return currentDot;
+}
+
 export function StepRing({ progress, avatar }: { progress?: Progress; avatar: ReactNode }) {
   const stage = progress ? stages.indexOf(progress.stage) + 1 : 0;
   const count = progress?.count ?? (stage > 0 ? { done: stage, total: 5, unit: "段" } : null);
   const filled = count ? Math.min(24, Math.round(24 * count.done / count.total)) : 0;
+  const currentDot = useNewDot<SVGCircleElement>(count?.done);
   return (
     <span className="hdot-ring-row" data-all-done={count?.unit === "手" && count.done === count.total && progress?.stage !== "done"}>
       <span className="hdot-ring" aria-hidden="true">
         <svg viewBox="0 0 76 76" width="76" height="76">
           {Array.from({ length: 24 }, (_, index) => {
             const angle = index * Math.PI / 12;
-            return <circle key={index} cx={38 + Math.sin(angle) * 33} cy={38 - Math.cos(angle) * 33}
+            return <circle key={index} ref={index === filled - 1 ? currentDot : undefined} cx={38 + Math.sin(angle) * 33} cy={38 - Math.cos(angle) * 33}
               r="2.6" data-dot={index === filled - 1 ? "current" : index < filled ? "on" : "off"}
               style={{ "--dot-order": index } as CSSProperties} />;
           })}
@@ -117,7 +133,6 @@ export function ItemSegments({ done, total }: { done: number; total: number }) {
       {Array.from({ length: 21 }, (_, index) =>
         <i key={index} data-dot={index < filled ? "on" : "off"} style={{ "--dot-order": index } as CSSProperties} />)}
     </span>
-    <b aria-hidden="true">{done}/{total}</b>
   </span>;
 }
 
@@ -128,6 +143,7 @@ export function TodayPanel({ today, now }: {
     .filter((slot) => slot >= 0 && slot < 96);
   const occupied = new Set(slots);
   const newest = Math.max(-1, ...slots);
+  const currentDot = useNewDot<HTMLElement>(today.hands.at(-1));
   return <section className="hdot-today" aria-label="今日すすんだ手">
     <div className="hdot-panel-head">
       <div><span>今日すすんだ手</span><div><b>{today.hands.length}</b><small>手</small></div></div>
@@ -135,7 +151,7 @@ export function TodayPanel({ today, now }: {
     </div>
     <div className="hdot-today-grid" aria-hidden="true">
       {Array.from({ length: 96 }, (_, index) =>
-        <i key={index} data-dot={index === newest ? "current" : occupied.has(index) ? "on" : "off"}
+        <i key={index} ref={index === newest ? currentDot : undefined} data-dot={index === newest ? "current" : occupied.has(index) ? "on" : "off"}
           style={{ "--dot-order": index, gridColumn: Math.floor(index / 4) + 1, gridRow: index % 4 + 1 } as CSSProperties} />)}
     </div>
     <div className="hdot-axis"><span>4:00</span><span>12:00</span><span>20:00</span><span>いま {boardClock(now)}</span></div>
@@ -157,7 +173,7 @@ export function StageDots({ progress }: { progress: Progress }) {
       const event = progress.events.find((event) => kinds === event.kind
         || (Array.isArray(kinds) && kinds.some((kind) => kind === event.kind)));
       return <li key={label} aria-current={index === stageIndex ? "step" : undefined}>
-        <i data-dot={index === stageIndex ? "current" : index < stageIndex ? "on" : "off"} />
+        <i style={{ "--dot-order": index } as CSSProperties} data-dot={index === stageIndex ? "current" : index < stageIndex ? "on" : "off"} />
         <span>{label}</span><time>{event ? boardClock(event.at_ms) : "なし"}</time>
       </li>;
     })}
@@ -178,7 +194,7 @@ export function ActivityDots({ progress, now, compact = false }: { progress: Pro
   }
   return <>
     <div className="hdot-activity" style={{ "--bucket-count": length } as CSSProperties} aria-label="直近3時間の動き">
-      {buckets.map((count, index) => <i key={index} data-dot={index === newest ? "current" : count > 1 ? "on" : count === 1 ? "single" : "off"} />)}
+      {buckets.map((count, index) => <i key={index} style={{ "--dot-order": index } as CSSProperties} data-dot={index === newest ? "current" : count > 1 ? "on" : count === 1 ? "single" : "off"} />)}
     </div>
     {!compact && <div className="hdot-axis"><span>{boardClock(since)}</span><span>{boardClock(since + 90 * minutes)}</span><span>いま</span></div>}
   </>;
@@ -263,7 +279,7 @@ export function ProgressDetail({ row, title, itemTitle, now, workedMinutes, esti
       <h4>時間</h4>
       <dl className="hdot-times" data-over={estimate != null && workedMinutes > estimate * 1.5}>
         <div><dt>目安{progress.est_source && <small>（{estimateSource[progress.est_source]}）</small>}</dt>
-          <dd><b>{estimate == null ? "—" : `約${Math.round(estimate)}`}</b>{estimate != null && "分"}</dd></div>
+          <dd>{estimate != null && "約"}<b>{estimate == null ? "—" : Math.round(estimate)}</b>{estimate != null && "分"}</dd></div>
         <div><dt>いままで</dt><dd><b>{Math.floor(workedMinutes)}</b>分</dd></div>
       </dl>
       {estimate != null && workedMinutes > estimate * 1.5 && <p className="hdot-over">目安超え</p>}

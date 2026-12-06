@@ -1,4 +1,4 @@
-import { queueProgressNote, signalState, StepRing } from "./inbox/BoardProgress";
+import { ActivityDots, ProgressDetail, queueProgressNote, signalState, StageDots, StepRing, TodayPanel } from "./inbox/BoardProgress";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -195,4 +195,67 @@ test("queue note gives stale, waiting and over-estimate priority over the next h
   expect(queueProgressNote(row, new Date(started + 180 * 60_000), true)).toBe("止まってる？ 3時間 動きなし");
   expect(queueProgressNote({ ...row, board_progress: { ...row.board_progress!, stage: "review", waiting_for_you: true } }, NOW, true)).toBe("ひろむ待ち");
   expect(queueProgressNote({ ...row, paused_at: "2026-12-01T03:15", board_progress: { ...row.board_progress!, suspend_reason: "回答待ち" } }, NOW, false)).toBe("中断：回答待ち");
+});
+
+
+test("today fills 15-minute cells in 24 hour columns and marks just the latest cell", () => {
+  const start_at = Date.parse("2026-12-01T04:00:00+09:00");
+  const html = renderToStaticMarkup(createElement(TodayPanel, {
+    today: { start_at, hands: [start_at, start_at + 60_000, start_at + 65 * 60_000], done: 1 },
+    now: new Date(start_at + 90 * 60_000),
+  }));
+  expect(html.match(/data-dot=/g)).toHaveLength(96);
+  expect(html.match(/data-dot="on"/g)).toHaveLength(1);
+  expect(html.match(/data-dot="current"/g)).toHaveLength(1);
+  expect(html).toContain('data-dot="current" style="--dot-order:4;grid-column:2;grid-row:1"');
+});
+
+test("a skipped artifact stage is filled with no timestamp on the way to review", () => {
+  const html = renderToStaticMarkup(createElement(StageDots, {
+    progress: {
+      ...progress, stage: "review",
+      events: [
+        { id: 1, kind: "started", at_ms: started, actor: null, detail: null },
+        { id: 2, kind: "waiting_created", at_ms: started + 600_000, actor: null, detail: null },
+      ],
+    },
+  }));
+  expect(html).toContain("<span>成果物あり</span><time>なし</time>");
+  expect(html).toContain("<span>確認待ち</span><time>03:10</time>");
+  expect(html.match(/data-dot="on"/g)).toHaveLength(3);
+});
+
+test("detail activity shows 36 five-minute slots and highlights the newest event", () => {
+  const html = renderToStaticMarkup(createElement(ActivityDots, {
+    progress: {
+      ...progress,
+      events: [
+        { id: 1, kind: "started", at_ms: started, actor: null, detail: null },
+        { id: 2, kind: "artifact", at_ms: started + 600_000, actor: null, detail: null },
+      ],
+    },
+    now: NOW,
+  }));
+  expect(html.match(/data-dot=/g)).toHaveLength(36);
+  expect(html.match(/data-dot="current"/g)).toHaveLength(1);
+  expect(html.match(/data-dot="single"/g)).toHaveLength(1);
+});
+
+test("detail retains estimate, pause reason, and the three stale-state actions", () => {
+  const row = { ...workingSub({ board_progress: progress }), updated_at: "2026-12-01T03:20:00+09:00" };
+  const props = { row, title: row.title, now: new Date(started + 180 * 60_000),
+    workedMinutes: 35, estimate: 20, legacy: 40, write: async () => ({ ok: true }) };
+  const stale = renderToStaticMarkup(createElement(ProgressDetail, props));
+  expect(stale).toContain("止まってる？");
+  expect(stale).toContain("3時間 動きなし");
+  expect(stale).toContain("継続");
+  expect(stale).toContain("中断");
+  expect(stale).toContain("終了");
+  expect(stale).toContain("目安超え");
+  expect(stale).toContain("約<b>20</b>分");
+  const paused = renderToStaticMarkup(createElement(ProgressDetail, {
+    ...props, row: { ...row, paused_at: "2026-12-01T03:15:00", board_progress: { ...progress, suspend_reason: "入力待ち" } },
+  }));
+  expect(paused).toContain("中断：入力待ち");
+  expect(paused).not.toContain("止まってる？");
 });
