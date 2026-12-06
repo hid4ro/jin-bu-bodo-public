@@ -21,11 +21,11 @@
 .hdot-mini button{flex:1;min-width:0;padding:8px 12px;text-align:start}
 .hdot-you{padding:12px;margin-block:10px;border-radius:26px}
 .hdot-you-head{display:flex;justify-content:space-between;align-items:center;padding-inline:8px}
-.hdot-tile{min-width:0;padding:12px;border-radius:24px;border:1px solid var(--rule,#d6d6d1)}
+.hdot-tile {min-width:0;padding:12px;border-radius:24px;border:1px solid var(--rule,#d6d6d1)}
 .hdot-tile-toggle{width:100%;text-align:start}
 .hdot-tile-head{font-size:12px;align-items:start}
 .hdot-tile-head span{min-width:0;overflow-wrap:anywhere}
-.hdot-tile-task{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;margin-top:5px}
+.hdot-tile-task{display:block;overflow-wrap:anywhere;margin-top:5px}
 .hdot-tile-next{display:block;margin-top:5px;font-size:12px;overflow-wrap:anywhere}
 .hdot-tile-expanded{grid-column:1/-1}
 .hdot-ring-row{display:flex;align-items:center;gap:8px;margin-top:6px}
@@ -55,3 +55,12 @@
 .hdot-detail-actions,.hdot-times{justify-content:start;flex-wrap:wrap}
 .hdot-events{font-size:12px;margin-top:6px}
 .hdot-times dt{font-size:12px}
+
+.hdot-queue-cue{display:inline-block;margin-inline-start:6px;font-size:11px}
+.hdot-queue-faces{display:flex;align-items:center;gap:6px;margin-top:4px}
+.hdot-working-count,.hdot-tile-presence{display:block;font-size:12px}
+.hdot-tile-presence,.hdot-all-hands{overflow-wrap:anywhere}
+.hdot-all-hands{display:block;white-space:normal;font-size:10px}
+.hdot-ring-row[data-all-done=true] .hdot-ring circle[data-dot=on]{fill:var(--dim)}
+.hdot-step i{flex:none}
+.hdot-queue-cues:empty{display:none}

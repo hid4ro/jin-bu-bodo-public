@@ -48,10 +48,20 @@ const queueRowBlock = blockOf(
   "function QueueRowView(",
   "const QueueRow = memo",
 );
+const workingFacesBlock = blockOf(
+  appSource,
+  "function QueueRowWorkingFaces(",
+  "// 成果物ファイル一覧の表示順",
+);
+const nowNextBlock = blockOf(appSource, "function NowNext(", "export function Timeline(");
+const peopleStripBlock = blockOf(appSource, "export function PeopleStrip(", "function AnimatedBarFill(");
+const boardSource = readFileSync(join(__dirname, "inbox/BoardProgress.tsx"), "utf-8");
 
-const LEGEND = "濃い帯＝進捗（実績）・薄い帯＝経過の目安";
-
-
+test("キューの見方と詳細は点と段を説明する", () => {
+  expect(nowNextBlock).toContain("キューの見方");
+  expect(nowNextBlock).toContain("最後の動き");
+  expect(boardSource).toContain('aria-label="段の履歴"');
+});
 
 describe("ライフサイクル文と「次」の詳細集約（subtask 2013）", () => {
   const queueDetailBlock = blockOf(
@@ -76,9 +86,18 @@ describe("ライフサイクル文と「次」の詳細集約（subtask 2013）"
     expect(queueRowBlock).not.toContain("確認依頼：");
   });
 
-  test("キュー行は作業中のサブタスクの状態を1行で示す", () => {
-    expect(queueRowBlock).toContain("hdot-queue-note");
-    expect(queueRowBlock).toContain("queueProgressNote(lead");
+  test("キュー行は「次」を1行だけ描く（C1：subtask 2013 の全面廃止を置き換え）", () => {
+    // 行の「次」は未開始サブタスクの先頭（印の行は着手可の先頭）。
+    expect(queueRowBlock).toContain("rowNextText");
+    expect(queueRowBlock).toContain("item.next_startable_title");
+    expect(queueRowBlock).toContain("item.next_title");
+    // 全文の NextStepText は行に出さない（詳細だけ）。
+    expect(queueRowBlock).not.toContain("<NextStepText");
+    // 1行だけ：先頭行を取り、truncate で切る。
+    expect(queueRowBlock).toContain("firstNextLine(rowNextText)");
+    expect(queueRowBlock).toContain("rowNextLine");
+    expect(queueRowBlock).toContain("次：");
+    expect(queueRowBlock).toContain("truncate");
   });
 
   test("ライフサイクルと「次」は詳細（QueueDetail）に残る", () => {
@@ -102,8 +121,37 @@ describe("ライフサイクル文と「次」の詳細集約（subtask 2013）"
   });
 });
 
+describe("キャプション二重表示の解消（残差4）", () => {
+  test("件数はグループ見出しだけに出て、h2 横の注記は無い", () => {
+    expect(peopleStripBlock).toContain(
+      '作業中の担当割り当て <span>{workingEntries.length}件',
+    );
+    expect(peopleStripBlock).not.toContain(
+      "作業中の担当割り当て {workingEntries.length}件",
+    );
+  });
+});
 
+test("畳んだ作業中の行にだけ担当者の肖像がある", () => {
+  expect(queueRowBlock).toContain("<QueueRowWorkingFaces");
+  expect(queueRowBlock).toContain("workingSubs.length > 0 && !detailOpen");
+  expect(workingFacesBlock).toContain('data-signal={live ? "live"');
+  expect(queueRowBlock).toContain("<ItemSegments");
+  expect(queueRowBlock).toContain("queueProgressNote(noteSub");
+});
 
+describe("作業中表示（subtask 1827 で置き換え）", () => {
+  test("タイル同形ブロック（QueueRowWorkingSub）は廃止されている", () => {
+    expect(appSource).not.toContain("function QueueRowWorkingSub(");
+    expect(queueRowBlock).not.toContain("<QueueRowWorkingSub");
+  });
 
-
-
+  test("キュー行は担当アイコン（QueueRowWorkingFaces）だけを出す", () => {
+    expect(queueRowBlock).toContain("<QueueRowWorkingFaces");
+    expect(workingFacesBlock).toContain("<PersonAvatar");
+    // 名前・作業文・進捗はキュー行に出さない（1827 の受け入れ条件
+    // の詳細は queueWorkingColorOnly1827.test.ts で固定する）。
+    expect(workingFacesBlock).not.toContain("AnimatedNumber");
+    expect(workingFacesBlock).not.toContain("vis-live-track");
+  });
+});

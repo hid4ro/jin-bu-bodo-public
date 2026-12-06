@@ -69,6 +69,9 @@ describe("ライブの緑面化（段7-A-3・§10.5）", () => {
 
   test("いまのカードは2列", () => {
     expect(workingSectionBlock).toContain("grid-cols-2");
+    expect(workingSectionBlock).toContain("workingEntries.map((entry) => renderCard(entry))");
+    expect(workingSectionBlock).not.toContain("renderRosterRow");
+    expect(workingSectionBlock).not.toContain("renderGroupRow");
   });
 
   test("タイル（.vis-live-card）は面を持たず内側のセルになる", () => {
@@ -82,6 +85,10 @@ describe("ライブの緑面化（段7-A-3・§10.5）", () => {
 
   test("作業カードに24点のリングを配置する", () => {
     expect(renderCardBlock).toContain("<StepRing");
+    expect(renderCardBlock).toContain("text-[11px] font-semibold");
+    expect(renderCardBlock).toContain("text-[15px] font-bold");
+    expect(renderCardBlock).toContain("line-clamp-2");
+    expect(renderCardBlock).toContain("size={48}");
   });
 
   // subtask 2114（項目5）：代表サブタスクは手動順の先頭では
@@ -94,7 +101,9 @@ describe("ライブの緑面化（段7-A-3・§10.5）", () => {
   });
 
   test("最後の動きからタイル状態を決める", () => {
-    expect(renderCardBlock).toContain("signalState(lead, now)");
+    expect(appSource).toContain('entry.liveSubs.some((sub) => signalState(sub, now) === "stale")');
+    expect(renderCardBlock).toContain('state === "live"');
+    expect(renderCardBlock).toContain("止まってる？");
     expect(renderCardBlock).toContain("<LastSignal");
   });
 

@@ -600,7 +600,12 @@ describe("ライブタイルの進捗バー下詰め（sub 1978）", () => {
       people: "はなちゃん",
       start_at: "2026-11-28T00:00:00",
       progress_pct: 90,
-      ...partial,
+      board_progress: {
+      stage: "working", last_signal_at: NOW.getTime() - 600_000,
+      suspend_reason: null, est_source: null, waiting_at: null, waiting_for_you: false,
+      events: [], steps: [], count: null,
+    },
+    ...partial,
     } as unknown as LiveSub;
   }
 
@@ -621,64 +626,21 @@ describe("ライブタイルの進捗バー下詰め（sub 1978）", () => {
     };
   }
 
-  // 進捗バー（progressbar）の閉じタグから <li> の閉じタグまでに何が
-  // 残っているかを返す。進捗ブロックがカードの最後の子なら、残りは
-  // ブロックの </div> だけになる。
-  // 【subtask 1992 で移植時に更新】1859 側ではバーは <span> だったが、
-  // 稼働版のバーは <div class="vis-live-track">（テーマCSS・
-  // liveTileFinish1838 の前提）のため、div の深さで対応する閉じ
-  // タグを探す形に合わせた。
-  function tailAfterProgressBar(html: string): string | null {
-    const barIdx = html.indexOf('role="progressbar"');
-    if (barIdx < 0) return null;
-    const divStart = html.lastIndexOf("<div", barIdx);
-    if (divStart < 0) return null;
-    let depth = 0;
-    let i = divStart;
-    while (i < html.length) {
-      if (html.startsWith("<div", i)) {
-        depth += 1;
-        i += 4;
-      } else if (html.startsWith("</div>", i)) {
-        depth -= 1;
-        i += 6;
-        if (depth === 0) break;
-      } else {
-        i += 1;
-      }
-    }
-    const liClose = html.indexOf("</li>", i);
-    if (liClose < 0) return null;
-    return html.slice(i, liClose);
-  }
-
-  test("進捗ブロックは mt-auto でカードの最後の子", () => {
+  test("タイルは作業名と段と直近3時間の動きを表示する", () => {
     const html = renderPeopleStrip([assignment([liveSub({})])]);
     expect(html).toContain("テスト作業中");
-    expect(html).toContain("mt-auto");
-    expect(html).toContain('aria-valuenow="90"');
-    const tail = tailAfterProgressBar(html);
-    expect(tail).not.toBeNull();
-    expect(tail!.trim()).toBe("</div>");
+    expect(html).toContain("直近3時間の動き");
+    expect(html).toContain('data-signal="live"');
+    expect(html).toContain("2/5");
   });
 
-  test("全個数が未確定でも作業中タイルに本人の実働の目安が出る", () => {
-    // 旧仕様では全個数が未確定だとバーを消していた。新仕様では
-    // そのサブタスクの実働と見積もりがあれば目安のバーを出す。
+  test("全個数が未確定のタイルは段を表示する", () => {
     const html = renderPeopleStrip([
-      assignment([
-        liveSub({
-          progress_pct: null,
-          progress_done_count: 3,
-          progress_total_count: null,
-          start_at: "2026-11-28T00:30:00+09:00",
-          est_minutes: 60,
-        }),
-      ]),
+      assignment([liveSub({ progress_done_count: 3, progress_total_count: null })]),
     ]);
-    expect(html).toContain('role="progressbar"');
-    expect(html).toContain('aria-valuenow="50"');
-    expect(html).toContain("50%（目安）");
+    expect(html).toContain("2/5");
+    expect(html).toContain("段");
+    expect(html).toContain('data-signal="live"');
   });
 
   test("プレゼンスだけでサブタスクがないタイルにはバーも件数未確定も出さない", () => {

@@ -158,14 +158,6 @@ describe("resolveTileActivity（項目5：タイル文は live を正とする�
   });
 });
 
-
-
-// subtask 2114 のレビュー修正（2026-12-02、item 291 sub 2177）。
-// 更新時刻ラベルは表示文の出どころと必ず一致させる：保存済み活動文
-// そのものを出している時だけその updated_at、live サブタスク名
-// （skeleton）を出している時は lead の updated_at、プレゼンスの
-// label を出している時は最終ハートビート時刻。古い保存文の時刻が
-// 今の作業の更新時刻として漏れるのを防ぐ。
 describe("resolveTileUpdateAt（sub 2177 レビュー修正：表示文と時刻の出どころ一致）", () => {
   const lead = liveSub(2112, "グロー同期C：前提実装", "2026-12-01T20:13:00", {
     updated_at: "2026-12-01T23:30:00.000Z",

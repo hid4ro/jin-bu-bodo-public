@@ -68,15 +68,12 @@ describe("ライブのタイル仕上げ（subtask 1838・比較モックのタ�
 
   test("リングの中央に48pxの肖像を置く", () => {
     expect(renderCardBlock).toContain("size={48}");
+    expect(renderCardBlock).toContain("text-[15px] font-bold");
   });
 
-  test("バーの地は 0.28、フィルの両端は比較モックの色", () => {
-    const track = cssRuleOf(themeSource, ".vis-live-track");
-    expect(track).toContain("background: rgba(0, 0, 0, 0.28)");
-    const fill = cssRuleOf(themeSource, ".vis-live-fill");
-    expect(fill).toContain("linear-gradient(90deg, #93b34a, #d5ea83)");
-    // 光の方式は transform（subtask 1835）のまま。
-    expect(fill).toContain("transition: width 500ms");
+  test("リングは最後の動きと段を受け取る", () => {
+    expect(renderCardBlock).toContain("<LastSignal");
+    expect(renderCardBlock).toContain("progress={lead?.board_progress}");
   });
 
   test("タイルごとに独立した枠がある", () => {
@@ -88,5 +85,9 @@ describe("ライブのタイル仕上げ（subtask 1838・比較モックのタ�
 
   test("作業中の担当割り当てを使う", () => {
     expect(appSource).toContain("const workingEntries: WorkingAssignment[]");
+    expect(appSource).toContain("existing.liveSubs.push(s)");
+    expect(renderCardBlock).toContain("latestStartedLiveSub(entry.liveSubs)");
+    expect(renderCardBlock).toContain('state === "live"');
+    expect(appSource).toContain("grid grid-cols-2 gap-2");
   });
 });

@@ -105,7 +105,7 @@ describe("予定タブの意味色と進捗バーの凡例（段6-2・§9.5）",
     expect(block).toContain('{ label: "完了", bar: "var(--bar-done)" }');
   });
 
-  test("進捗バーの凡例は濃い帯＝進捗（実績）・薄い帯＝経過の目安の形", () => {
-    expect(appSource).toContain("濃い帯＝進捗（実績）・薄い帯＝経過の目安");
+  test("キューの見方は最後の動きを説明する", () => {
+    expect(appSource).toContain("作業中の行では次の手や最後の動き");
   });
 });

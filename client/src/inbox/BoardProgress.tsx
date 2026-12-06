@@ -9,6 +9,7 @@ type ProgressRow = {
   done?: boolean;
   people?: string | null;
   paused_at?: string | null;
+  est_start_at?: string | null;
   is_returned?: boolean;
 };
 type SignalState = "live" | "quiet" | "stale" | "waiting" | "paused" | "none";
@@ -44,7 +45,11 @@ export function lastSignalText(row: ProgressRow, now: Date): string | null {
   switch (signalState(row, now)) {
     case "none": return null;
     case "waiting": return "ひろむ待ち";
-    case "paused": return progress?.suspend_reason ? `中断：${progress.suspend_reason}` : "中断中";
+    case "paused": {
+      const label = progress?.suspend_reason ? `中断：${progress.suspend_reason}` : "中断中";
+      const planned = row.est_start_at && Date.parse(`${row.est_start_at}+09:00`);
+      return planned && planned > now.getTime() ? `${label}・再開 ${shortDate.format(planned)} ${boardClock(planned)}` : label;
+    }
     case "stale": return `${Math.floor((now.getTime() - (progress?.last_signal_at ?? now.getTime())) / (60 * minutes))}時間 動きなし`;
     default: return progress?.last_signal_at == null ? null : relativeSignal(progress.last_signal_at, now);
   }
@@ -60,11 +65,15 @@ export function queueProgressNote(row: ProgressRow, now: Date, over: boolean) {
   const state = signalState(row, now);
   if (state === "stale") return `止まってる？ ${lastSignalText(row, now)}`;
   if (state === "waiting") return "ひろむ待ち";
+  if (state === "paused") return lastSignalText(row, now);
   if (over) return "目安超え";
   const step = nextStep(row.board_progress);
-  return state === "paused" || !step ? lastSignalText(row, now) : `次：${step.title}`;
+  return !step ? lastSignalText(row, now) : `次：${step.title}`;
 }
 
+const shortDate = new Intl.DateTimeFormat("ja-JP", {
+  month: "numeric", day: "numeric", timeZone: "Asia/Tokyo",
+});
 const clock = new Intl.DateTimeFormat("ja-JP", {
   hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "Asia/Tokyo",
 });
@@ -80,7 +89,7 @@ export function StepRing({ progress, avatar }: { progress?: Progress; avatar: Re
   const count = progress?.count ?? (stage > 0 ? { done: stage, total: 5, unit: "段" } : null);
   const filled = count ? Math.min(24, Math.round(24 * count.done / count.total)) : 0;
   return (
-    <div className="hdot-ring-row">
+    <span className="hdot-ring-row" data-all-done={count?.unit === "手" && count.done === count.total && progress?.stage !== "done"}>
       <span className="hdot-ring" aria-hidden="true">
         <svg viewBox="0 0 76 76" width="76" height="76">
           {Array.from({ length: 24 }, (_, index) => {
@@ -92,8 +101,11 @@ export function StepRing({ progress, avatar }: { progress?: Progress; avatar: Re
         </svg>
         <span className="hdot-portrait">{avatar}</span>
       </span>
-      {count && <span className="hdot-ring-value"><b>{count.done}/{count.total}</b><small>{count.unit}</small></span>}
-    </div>
+      {count && <span className="hdot-ring-value"><b>{count.done}/{count.total}</b><small>{count.unit}</small>
+        {count.unit === "手" && count.done === count.total && progress?.stage !== "done" &&
+          <span className="hdot-all-hands">最後の手まで済み・完了待ち</span>}
+      </span>}
+    </span>
   );
 }
 
@@ -115,7 +127,7 @@ export function TodayPanel({ today, now }: {
   const slots = today.hands.map((at) => Math.floor((at - today.start_at) / (15 * minutes)))
     .filter((slot) => slot >= 0 && slot < 96);
   const occupied = new Set(slots);
-  const newest = slots.at(-1);
+  const newest = Math.max(-1, ...slots);
   return <section className="hdot-today" aria-label="今日すすんだ手">
     <div className="hdot-panel-head">
       <div><span>今日すすんだ手</span><div><b>{today.hands.length}</b><small>手</small></div></div>
@@ -210,6 +222,7 @@ export function ProgressDetail({ row, title, itemTitle, now, workedMinutes, esti
     <div className="hdot-detail-status">
       {state === "live" && <strong className="hdot-live-mark">動いてる</strong>}
       <LastSignal row={row} now={now} />
+      {row.is_returned && <strong className="hdot-over">差し戻し</strong>}
       {row.people && <span>{row.people}</span>}
     </div>
     <div className="hdot-detail-panel">
@@ -250,7 +263,7 @@ export function ProgressDetail({ row, title, itemTitle, now, workedMinutes, esti
       <h4>時間</h4>
       <dl className="hdot-times" data-over={estimate != null && workedMinutes > estimate * 1.5}>
         <div><dt>目安{progress.est_source && <small>（{estimateSource[progress.est_source]}）</small>}</dt>
-          <dd><b>{estimate == null ? "—" : Math.round(estimate)}</b>{estimate != null && "分"}</dd></div>
+          <dd><b>{estimate == null ? "—" : `約${Math.round(estimate)}`}</b>{estimate != null && "分"}</dd></div>
         <div><dt>いままで</dt><dd><b>{Math.floor(workedMinutes)}</b>分</dd></div>
       </dl>
       {estimate != null && workedMinutes > estimate * 1.5 && <p className="hdot-over">目安超え</p>}
