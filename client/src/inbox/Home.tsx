@@ -1,3 +1,4 @@
+import { boardClock, TodayPanel } from "./BoardProgress";
 // INBOXホームの骨格（ステージ1、subtask 449＋タブ集約T1、subtask 1975）。
 // 並びは5章の固定順：第1章「いま」（確認依頼・未読報告）→ 第2章
 // 「進行中」（動いている人・キュー）→ 第3章「今日」（今日の予定・
@@ -587,6 +588,9 @@ type BandKey = "waiting" | "reports" | "working";
 const BAND_TIE_ORDER: BandKey[] = ["waiting", "reports", "working"];
 
 export function InboxHome({
+  todayProgress,
+  now,
+  staleCount = 0,
   waitingCount,
   workingCount,
   unreadReportCount,
@@ -629,6 +633,9 @@ export function InboxHome({
   // 描画されないため、ここで扱うのは重なり表示だけ。
   overlayOpen,
 }: {
+  todayProgress?: { hands: number[]; done: number; start_at: number };
+  now?: Date;
+  staleCount?: number;
   waitingCount: number;
   workingCount: number;
   // 報告の数字は「未読報告のある案件数」（仕様 §6.1／R3-2.3）。
@@ -818,7 +825,7 @@ export function InboxHome({
     if (!el) return;
     smoothScrollTo(el);
   };
-  const waitingMore = Math.max(0, waitingCount - 3);
+  const waitingMore = Math.max(0, waitingCount - (todayProgress ? 1 : 3));
   /* 要約帯の並びは開いた瞬間の件数で決め、その後は固定する
      （表示中の並び替えで押し間違いを招かない。仕様 §6.1）。
      【段3fix1、中1】報告セルも含めて3項目すべての位置を固定する。
@@ -942,6 +949,10 @@ export function InboxHome({
     // している（統合案 §6）。バー非表示中の再表示タブ（下端・
     // 中央の細いタブ）も同じ余白の中に収まる。
     <div className="pb-20">
+      {todayProgress && now && <>
+        <header className="hdot-home-head"><h1>進捗ボード</h1><time>{boardClock(now)}</time></header>
+        <TodayPanel today={todayProgress} now={now} />
+      </>}
       {/* 要約帯（見た目ラウンド第2段・段3、仕様 §6.1／R3-1.1）：
           数字は3つ——確認依頼／報告（未読）／作業中の
           案件。並びは件数の大きい順（同数は固定順）で、開いた
@@ -985,7 +996,7 @@ export function InboxHome({
           する（仕様 §6.1 の「0件で枠ごと出さない」は、開いたまま
           でも新着が数字に出て、セルの出入りで隣が動かないことを
           優先して置き換えた）。 */}
-      <div
+      {!todayProgress && <div
         ref={bandRef}
         role="navigation"
         aria-label="概要"
@@ -1000,7 +1011,7 @@ export function InboxHome({
             した（あいすたんレビュー P1：実効隙間が 4px に
             潰れていた）。 */}
         {bandOrder.map((key) => renderBandCell(key))}
-      </div>
+      </div>}
       {/* 「結果待ち ◯件」チップの行は subtask 1840 で削除した。
           チップ行が担っていた下余白（mb-4）は要約帯側へ移した。 */}
 
@@ -1032,7 +1043,7 @@ export function InboxHome({
               第1章だけ残っていたのを本人指摘 2026-12-01 で揃えた）。
               章の名前は aria-label と章 id が引き続き担う。 */}
           {(waitingCount > 0 || waitingHasDisplay) && (
-            <div className="mb-4">
+            <div className={todayProgress && waitingCount > 0 ? "hdot-you" : "mb-4"}>
               {/* 【段7-A-5、仕様 §10.8、subtask 1806】最長待ち時間は
                   要約帯のセルからこの見出しへ移した（分離方式：
                   最長は見出し、個別は各カード内）。タブ集約後は
@@ -1044,7 +1055,12 @@ export function InboxHome({
                   訂正】「確認依頼」の見出し文字は付けない。残り件数
                   と最長待ち（2026-11-29 の本人決定で見出しに分離
                   表示する分）は情報として小さい行に残す。 */}
-              {waitingCount > 0 && (
+              {todayProgress && waitingCount > 0 && (
+                <button type="button" className="hdot-you-head" onClick={onOpenWaiting} aria-label="すべての確認依頼を開く">
+                  <strong>あなたの番</strong><b>{waitingCount}</b>
+                </button>
+              )}
+              {!todayProgress && waitingCount > 0 && (
                 <div className="mb-2 flex flex-wrap items-baseline gap-x-2">
                   <span
                     className="text-xs font-bold"
@@ -1096,7 +1112,14 @@ export function InboxHome({
         className="vis-rise mb-6"
         style={{ animationDelay: "0.13s", scrollMarginTop: 12 }}
       >
+        {todayProgress && <div ref={bandRef} className="hdot-mini">
+          <button type="button" onClick={onOpenReports}>報告 <b>{unreadReportCount}</b></button>
+          <button type="button" onClick={() => scrollToSection(progressRef)}>作業中 <b>{workingCount}</b>
+            {staleCount > 0 && <small>止まってる？{staleCount}</small>}
+          </button>
+        </div>}
         {liveSlot}
+        {todayProgress && <h2 className="hdot-section-heading">キュー</h2>}
         {queueSlot}
         {queueCount === 0 && poolHeadSlot}
       </section>

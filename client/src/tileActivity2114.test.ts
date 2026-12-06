@@ -18,7 +18,6 @@ import {
   resolveTileActivity,
   resolveTileUpdateAt,
   resolveWorkingAssignmentActivities,
-  subtaskProgress,
   type LiveSub,
   type WorkingAssignment,
 } from "./App";
@@ -159,88 +158,7 @@ describe("resolveTileActivity（項目5：タイル文は live を正とする�
   });
 });
 
-describe("subtaskProgress（タイルの進捗：記録優先・無ければ目安）", () => {
-  // start_at 20:13 に対して now は 21:13（実働60分）。
-  const NOW = new Date("2026-12-01T21:13:00+09:00");
-  function fields(overrides: Record<string, unknown>) {
-    return {
-      done: false,
-      people: "はなちゃん",
-      progress_pct: null,
-      est_minutes: null,
-      progress_done_count: null,
-      progress_total_count: null,
-      progress_anchor_at: null,
-      route: null,
-      start_at: "2026-12-01T20:13:00",
-      paused_at: null,
-      active_since: null,
-      worked_seconds: 0,
-      is_returned: false,
-      updated_at: "2026-12-01T20:13:00",
-      content_updated_at: null,
-      ...overrides,
-    } as unknown as Parameters<typeof subtaskProgress>[0];
-  }
 
-  test("progress_pct 未記録・見積もりなしは着手済みの目安 5%", () => {
-    expect(subtaskProgress(fields({}), NOW)).toEqual({
-      pct: 5,
-      estimated: true,
-    });
-  });
-
-  test("見積もりがあれば実働の割合（上限79%）で目安を出す", () => {
-    expect(subtaskProgress(fields({ est_minutes: 60 }), NOW)).toEqual({
-      pct: 79,
-      estimated: true,
-    });
-    expect(subtaskProgress(fields({ est_minutes: 120 }), NOW)).toEqual({
-      pct: 50,
-      estimated: true,
-    });
-  });
-
-  test("未着手（開始記録なし・実働0）は目安 0%", () => {
-    expect(subtaskProgress(fields({ start_at: null }), NOW)).toEqual({
-      pct: 0,
-      estimated: true,
-    });
-  });
-
-  test("progress_pct があればその値（未完了は99%まで）", () => {
-    expect(subtaskProgress(fields({ progress_pct: 40 }), NOW)).toEqual({
-      pct: 40,
-      estimated: false,
-    });
-    expect(subtaskProgress(fields({ progress_pct: 137 }), NOW)).toEqual({
-      pct: 99,
-      estimated: false,
-    });
-  });
-
-  test("件数方式は総数が決まっていれば割合、未確定なら記録・目安へ落とす", () => {
-    expect(
-      subtaskProgress(
-        fields({ progress_done_count: 1, progress_total_count: 2 }),
-        NOW,
-      ),
-    ).toEqual({ pct: 50, estimated: false });
-    expect(
-      subtaskProgress(
-        fields({ progress_done_count: 1, progress_total_count: null }),
-        NOW,
-      ),
-    ).toEqual({ pct: 5, estimated: true });
-  });
-
-  test("完了は 100（目安ではない）", () => {
-    expect(subtaskProgress(fields({ done: true }), NOW)).toEqual({
-      pct: 100,
-      estimated: false,
-    });
-  });
-});
 
 // subtask 2114 のレビュー修正（2026-12-02、item 291 sub 2177）。
 // 更新時刻ラベルは表示文の出どころと必ず一致させる：保存済み活動文

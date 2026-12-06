@@ -1,3 +1,4 @@
+import { ActivityDots, ItemSegments, LastSignal, nextStep, ProgressDetail, queueProgressNote, relativeSignal, signalState, StepRing } from "./inbox/BoardProgress";
 import { medianOf } from "../../server/src/median";
 import {
 createContext,
@@ -201,7 +202,6 @@ import {
   InboxRankNumber,
   InboxStatusDot,
   InboxStatusLabel,
-  InboxWorkingBadge,
 } from "./inbox/QueueRow";
 import { linkHref, LinkifiedText, stripUrlTrailing, URL_SPLIT_RE } from "./inbox/linkify";
 import { WaitingRequestSummary, waitingNewestFirst } from "./inbox/WaitingCard";
@@ -216,7 +216,6 @@ import {
   ItemDetailJump,
   ItemDetailProgress,
   itemDetailWaitingAnchorId,
-  SubtaskProgressBar,
 } from "./inbox/ItemDetail";
 import {
   consumeWaitingSwitchDiscard,
@@ -1958,40 +1957,6 @@ export function PeopleStrip({
     editing.inCard === target.inCard;
   const rosterEditingName = editing && !editing.inCard ? editing.name : null;
 
-  // 作業中への変化の一瞬の強調：前回観測時に待機中だった人が作業中
-  // になった瞬間だけ、その名前を約0.7秒 flashNames に入れる。初回
-  // マウント（prev 未記録）では光らせない。workingPeople は5秒
-  // ティックのたびに新しい Set になるため、同一性ではなく中身の
-  // 差分で判定し、消灯タイマーは ref で保持して再レンダーで途切れ
-  // させない。
-  const reducedMotion = usePrefersReducedMotion();
-  const [flashNames, setFlashNames] = useState<ReadonlySet<string>>(
-    new Set(),
-  );
-  const prevWorkingRef = useRef<ReadonlySet<string> | null>(null);
-  const flashTimerRef = useRef<number | null>(null);
-  useEffect(() => {
-    const prev = prevWorkingRef.current;
-    prevWorkingRef.current = workingPeople;
-    if (prev == null || reducedMotion) return;
-    const fresh = [...workingPeople].filter((n) => !prev.has(n));
-    if (fresh.length === 0) return;
-    setFlashNames((cur) => new Set([...cur, ...fresh]));
-    if (flashTimerRef.current != null)
-      window.clearTimeout(flashTimerRef.current);
-    flashTimerRef.current = window.setTimeout(
-      () => setFlashNames(new Set()),
-      720,
-    );
-  }, [workingPeople, reducedMotion]);
-  useEffect(
-    () => () => {
-      if (flashTimerRef.current != null)
-        window.clearTimeout(flashTimerRef.current);
-    },
-    [],
-  );
-
   // サブエージェント（固定ロスターの子・孫）とブラウザ担当（固定
   // ロスター10人）は原則としてそれぞれの専用グループでだけ表示
   // する。例外は作業中の割り当て：通常メンバーと同じ「作業中」
@@ -2270,173 +2235,32 @@ export function PeopleStrip({
   // 作業ログ（「（自動）」・保存時刻の生
   // 表示）は初期表示に出さず、更新時刻だけを「○分前に更新」の形
   // で状態行に残す。
-  // 進捗％は割り当ての中で最後に着手したサブタスクの subtaskProgress、
-  // 「確認が必要」は subtaskNeedsCheck を全 liveSubs に当てた判定
-  // （どちらもキューの折りたたみ行と同じ物差し、表示専用）。
-  // 確認が必要な割り当てはパルスを止めて区別する（§10.5）。
   const renderCard = (entry: WorkingAssignment) => {
-    const name = entry.name;
-    const key = `${name}#${entry.itemId}`;
-    const assignmentStored = storedByAssignment.get(key);
-    const shown = entry.activity;
-    // 「今のサブタスク」は最も遅く開始した live サブタスク（キュー行
-    // の sWorkingSubtask と同じ物差し。手動順の先頭ではない）。
-    // 進捗は共通の subtaskProgress で読む（subtask 2328：記録が
-    // 無い場合はそのサブタスク自身の着手・実働から目安を出す。
-    // 旧 subtask 2114 項目7の「不明なら 0% と表示しない」は、
-    // 本人の指示でこの目安表示へ置き換えた）。
-    const leadSub = latestStartedLiveSub(entry.liveSubs);
-    const progress = leadSub == null ? null : subtaskProgress(leadSub, now);
-    // 更新時刻ラベル（subtask 2114）：表示文の出どころに合わせる。
-    // 解決は resolveTileUpdateAt に共通化（sub 2177 のレビュー修正）。
-    // 保存済み活動文そのものを出している時だけその updated_at、
-    // live サブタスク名を出している時は lead の updated_at、
-    // プレゼンスのラベルを出している時は最終ハートビート時刻。
-    // 古い活動文の時刻（例：「昨日22:05更新」）が今の作業の更新
-    // 時刻として出るのを防ぐ。
-    const labelAtStr = resolveTileUpdateAt(
-      shown,
-      assignmentStored,
-      leadSub,
-      entry.presenceHeartbeatAt,
-      entry.activityStale,
-    );
-    const labelAtMs =
-      labelAtStr != null ? new Date(labelAtStr).getTime() : Number.NaN;
-    const updateLabel = !Number.isNaN(labelAtMs)
-      ? updatedLabel(labelAtMs, now)
-      : null;
-    const needsCheck = entry.liveSubs.some((s) =>
-      subtaskNeedsCheck({ ...s, done: false }, now),
-    );
-    // 稼働未確認（第2ゲーム最終仕様の項目4）：プレゼンスの最終
-    // ハートビートからの経過分。stale の割り当てだけが持ち、
-    // 状態行に「稼働未確認（最終確認 ○分前）」を出す材料。
-    const staleMinutes =
-      entry.presenceStale && entry.presenceHeartbeatAt != null
-        ? Math.max(
-            0,
-            Math.floor(
-              (now.getTime() - Date.parse(entry.presenceHeartbeatAt)) /
-                60_000,
-            ),
-          )
-        : null;
-    // subtask 2044：タイルのタップは活動文の全文表示の展開に
-    // 割り当て直した。タップで開いたタイルはグリッドで横に広げ
-    // （col-span-2）、活動文の全文を表示する。再タップで閉じる。
-    // 閉じている間は従来どおり2行まで（line-clamp-2）。タイル側
-    // の編集UI（鉛筆ボタン・編集画面）は廃止した：2026-12-01 の
-    // 本人指摘「編集画面終わってるUI、編集しないし」が発端。
-    // 編集導線は名簿側の renderMeta「編集」に残してある。
+    const key = `${entry.name}#${entry.itemId}`;
+    const lead = latestStartedLiveSub(entry.liveSubs);
+    const state = lead ? signalState(lead, now) : entry.presenceStale ? "stale" : "none";
+    const next = nextStep(lead?.board_progress);
     const revealed = revealedCardKey === key;
     return (
-      <li
-        key={key}
-        onClick={() => {
-          setRevealedCardKey((cur) => (cur === key ? null : key));
-        }}
-        className={`vis-live-card relative rounded-[18px] flex flex-col px-[14px] py-[18px]${flashNames.has(name) ? " working-flash" : ""}${revealed ? " col-span-2" : ""}`}
-      >
-        {/* subtask 1825 で鉛筆の常時表示をやめ、subtask 2044 で
-            鉛筆自体を廃止したため、右端の予約スペースは無く、
-            名前は省略（…）ではなく2行まで折り返して全文を読める
-            ようにした（残差3の名前省略対策）。名前の大きさは
-            §10.5 の数値仕様で 11px のまま。 */}
-        <div className="flex items-center gap-2">
-          <PersonAvatar
-            name={name}
-            variant="working"
-            size={48}
-            pulse={!needsCheck}
-          />
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
-              <span
-                aria-hidden="true"
-                className="live-dot inline-block h-2 w-2 shrink-0 rounded-full"
-                style={{ background: "var(--working-2)" }}
-              />
-              <span className="line-clamp-2 break-words text-[11px] font-semibold leading-tight text-[var(--text)]">{name}</span>
-            </div>
-            <div className="mt-1 flex flex-wrap gap-1">
-              {renderKindChips(name, entry.channels)}
-            </div>
-          </div>
-        </div>
-        {/* 作業名は比較モックの値で 15px・2行まで（subtask
-            1838。旧 §10.5 の 13.5px から更新）。タップで開いた
-            タイル（subtask 2044）は全文表示にする。 */}
-        <div className="mt-2 text-[15px] font-bold leading-snug">
-          <span className={revealed ? "text-[var(--text)]" : "line-clamp-2 text-[var(--text)]"}>{shown}{subPeopleNote([...entry.secondaryNames])}</span>
-        </div>
-        {/* 進捗ブロックはタイル下端に固定する（タブ集約・
-            subtask 1978 の下詰めだけを移植：カードを flex column
-            にし、進捗ブロックを mt-auto で下端へ寄せる。活動文の
-            行数でバーの高さがタイルごとにずれていたのを、横並びの
-            タイルで揃える）。 */}
-        <div className="mt-auto pt-2">
-          {/* 下段の左右配分（subtask 2201）：左の進捗ラベルは
-              shrink-0＋nowrap で絶対に潰さない。右の状態文は
-              shrink-0 をやめて min-w-0＋折り返しで吸収する。
-              旧形は右が shrink-0 で全幅を取り、左の進捗表示
-              が1文字幅まで押し潰されて縦書きのように崩れた
-              （右の文が長いタイルだけ発生）。 */}
-          <div className="flex items-end justify-between gap-2">
-            {progress && (
-              <span className="vis-num shrink-0 text-[28px] font-extrabold leading-none text-[var(--text)]">
-                {progress.estimated && <span className="mr-0.5 text-[11px]">約</span>}
-                {/* 数字はカウントアップ（段7-C-1、7C-2）。
-                    aria 側（下の progressbar）は受信値のまま。 */}
-                <AnimatedNumber value={progress.pct} />
-                <span className="ml-0.5 text-[13px] font-bold">%</span>
-              </span>
-            )}
-            {needsCheck ? (
-              <span
-                className="min-w-0 break-words text-right text-[11px] font-bold"
-                style={{ color: "#fbbf24" }}
-              >
-                ⚠ 確認が必要
-              </span>
-            ) : entry.presenceStale ? (
-              // 稼働未確認（項目4）：ハートビートが TTL を超えた
-              // 割り当ては、消さずにこの表示へ切り替える。待機中
-              // には混ぜない（タイルは作業中側に残る）。
-              <span
-                className="min-w-0 break-words text-right text-[11px] font-bold"
-                style={{ color: "#fbbf24" }}
-              >
-                稼働未確認
-                {staleMinutes != null ? `（最終確認 ${staleMinutes}分前）` : ""}
-              </span>
-            ) : (
-              <span
-                className="min-w-0 break-words text-right text-[11px] font-bold"
-                style={{ color: "#dff0c2" }}
-              >
-                作業中{updateLabel ? `・${updateLabel}` : ""}
-                {entry.locating ? "・所在確認中" : ""}
-                {entry.activityStale ? "・活動文が古い" : ""}
-              </span>
-            )}
-          </div>
-          {progress && (
-            <div
-              className="vis-live-track mt-2 h-1.5 w-full overflow-hidden rounded-full"
-              role="progressbar"
-              aria-valuenow={progress.pct}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-label={`${name}の「${entry.title}」の進捗 ${progress.pct}%${progress.estimated ? "（目安）" : ""}`}
-            >
-              <div
-                className="vis-live-fill vis-fill-shine block h-full rounded-full"
-                style={{ width: `${progress.pct}%` }}
-              />
-            </div>
-          )}
-        </div>
+      <li key={key} className={`hdot-tile${revealed ? " hdot-tile-expanded" : ""}`} data-signal={state}>
+        <button type="button" className="hdot-tile-toggle" aria-expanded={revealed}
+          onClick={() => setRevealedCardKey(revealed ? null : key)}>
+          <span className="hdot-tile-head">
+            <strong className={state === "live" ? "hdot-live-mark" : undefined}>{entry.name}</strong>
+            {lead ? <LastSignal row={lead} now={now} /> : entry.presenceStale ? <span>稼働未確認</span>
+              : entry.presenceHeartbeatAt ? <span>{relativeSignal(Date.parse(entry.presenceHeartbeatAt), now)}</span> : null}
+          </span>
+          <StepRing progress={lead?.board_progress} avatar={<PersonAvatar name={entry.name} variant="working" size={48} />} />
+          <span className="hdot-tile-task">{lead?.title ?? entry.activity}</span>
+          <span className="hdot-tile-channels">{renderKindChips(entry.name, entry.channels)}</span>
+          {next && <span className="hdot-tile-next">次：{next.title}</span>}
+          {entry.secondaryNames.size > 0 && <small>監督：{[...entry.secondaryNames].join("、")}</small>}
+        </button>
+        {lead?.board_progress && <ActivityDots progress={lead.board_progress} now={now} compact />}
+        {revealed && <>
+          {entry.activity !== lead?.title && <p>{entry.activity}</p>}
+          {lead && <BoardSubtaskDetail key={lead.id} s={lead} now={now} itemTitle={entry.title} />}
+        </>}
       </li>
     );
   };
@@ -2631,67 +2455,21 @@ export function PeopleStrip({
     </button>
   );
 
-  // グループ見出しの件数：この見出しは作業中セクション（割り当て
-  // 単位の件数）専用なので、単位は「件」で出す（2026-11-19、
-  // レビュー指摘3。実人数を数える箇所の「人」と混同しない）。
-  const groupHeading = (label: string, count: number, color: string) => (
-    <h3 className="flex items-baseline gap-1.5 text-sm font-extrabold tracking-tight text-[var(--text)]">
-      <span
-        aria-hidden="true"
-        className="inline-block h-2 w-2 shrink-0 self-center rounded-full"
-        style={{ background: color }}
-      />
-      {label}
-      <span className="text-xs font-medium text-[var(--dim)]">{count}件</span>
-    </h3>
-  );
-
   return (
-    <section aria-label="いま動いている人" className="mb-6">
-      {/* Z-21（見た目ラウンド）：見出しには作業中の担当割り当て
-          件数だけを出し、総人数・名簿人数のベタ書きは出さない
-          （集計ロジック自体は不変で、内訳は各グループ見出し側に
-          残す）。【段3fix1、中5】この欄の単位は案件数ではなく
-          「タスク×担当者」の割り当て数であることを見出し自体に
-          明記し、要約帯の「作業中の案件」と取り違えない。
-          【subtask 1824 で一本化】件数の置き場は直下のグループ
-          見出し（「作業中の担当割り当て N件」）だけにし、h2 横の
-          注記は同じ文言の二重表示になるため外した。単位の明記は
-          グループ見出しの文言がそのまま担う。作業中ゼロの時は
-          グループ見出し自体が出ず、「いま作業中の人はいません」
-          の1行が状態を伝える。
-          【見出し整理・subtask 2005／2007、2026-11-30 本人訂正】
-          「いま動いている人」の見出し自体を付けない。本人の決定
-          で、セクションの区切りは見出し文字なし（余白と面）で
-          分かる形にする。グループ見出し（作業中の担当割り当て
-          N件 等）の件数表示は情報として残す。 */}
-
+    <section aria-label="いま動いている人" className="mb-4">
+      <h2 className="hdot-section-heading">いま</h2>
       {workingEntries.length > 0 ? (
-        <div className="mt-3">
-          {groupHeading("作業中の担当割り当て", workingEntries.length, "var(--working)")}
-          {/* 段7-A-3（仕様 §10.5）：作業中だけを1枚の緑面
-              （.vis-live-surface）に畳み、その内側に段4の2列タイル
-              （ワイドで列を増やすグリッド）を維持する。待機中の
-              名簿・ツリー・役割表示は面の外（下の待機中ブロック）。
-              副担当（監督）だけの人は作業中の割り当てに数えず、
-              従来どおり名簿側に出る（集計ロジックは不変）。 */}
-          {/* 角丸は比較モックの 28px（subtask 1838。面の格の
-              トークンからは外れるが、ライブ面だけモック値に
-              寄せた）。面の余白はタイルが独立した面を持つ現行形
-              の前提として維持する。 */}
-          <div className="vis-live-surface mt-2 rounded-[28px] p-2.5 sm:p-3">
-            <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
-              {workingEntries.map((entry) => renderCard(entry))}
-            </ul>
-          </div>
-        </div>
-      ) : (
-        /* 作業中ゼロなら緑面は出さず1行表示にする（§10.5）。 */
-        <p className="mt-2 text-sm text-[var(--dim)]">
-          いま作業中の人はいません
-        </p>
-      )}
-
+        <ul className="grid grid-cols-2 gap-2">
+          {[...workingEntries].sort((a, b) => {
+            const order = ["stale", "waiting", "live", "quiet", "paused", "none"];
+            const state = (entry: WorkingAssignment) => {
+              const lead = latestStartedLiveSub(entry.liveSubs);
+              return lead ? signalState(lead, now) : entry.presenceStale ? "stale" : "none";
+            };
+            return order.indexOf(state(a)) - order.indexOf(state(b));
+          }).map(renderCard)}
+        </ul>
+      ) : <p className="mt-2 text-sm text-[var(--dim)]">いま作業中の人はいません</p>}
       {/* 待機中（subtask 1775、2026-11-29 本人依頼で再構成）：通常
           メンバーは従来どおり個別の行で出し、サブエージェントと
           ブラウザ担当はこのリストの中にグループ行として畳んで
@@ -2886,41 +2664,6 @@ function AnimatedBarFill({
       style={{ width: `${display}%`, background }}
     />
   );
-}
-
-/** 進捗数字のカウントアップ（段7-C-1、仕様 §10.15 の 7C-2）。
-    AnimatedBarFill と同じ作法で、値が変わった時だけ現在の表示値
-    から受信値まで 450ms（easeOutCubic）で補間する。補間は受信
-    済みの値の範囲内でしか動かないため、実績を超えて進んだよう
-    には見えない。初回マウントは即値、prefers-reduced-motion
-    では即時更新。表示は整数に丸める。 */
-function AnimatedNumber({ value }: { value: number }) {
-  const reduced = usePrefersReducedMotion();
-  const [display, setDisplay] = useState(value);
-  const displayRef = useRef(value);
-  useEffect(() => {
-    if (reduced) {
-      displayRef.current = value;
-      setDisplay(value);
-      return;
-    }
-    const from = displayRef.current;
-    if (from === value) return;
-    const start = performance.now();
-    const duration = 450;
-    let raf = 0;
-    const step = (t: number) => {
-      const k = Math.min(1, (t - start) / duration);
-      const eased = 1 - Math.pow(1 - k, 3);
-      const v = from + (value - from) * eased;
-      displayRef.current = v;
-      setDisplay(v);
-      if (k < 1) raf = requestAnimationFrame(step);
-    };
-    raf = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(raf);
-  }, [value, reduced]);
-  return <>{Math.round(display)}</>;
 }
 
 /** 作業中への遷移（false→true）の瞬間だけ約0.7秒 true を返す。
@@ -3243,42 +2986,11 @@ function QueueSkeleton() {
    切り替わる。
    詳細では、記録済みの％を使う場合に淡い時間の目安も出せる
    （subtaskTimeGuideTip、2026-11-19、item 97）。 */
-type SubtaskProgressInput = Pick<
-  Subtask,
-  | "progress_pct"
-  | "est_minutes"
-  | "progress_done_count"
-  | "progress_total_count"
-  | "start_at"
-  | "paused_at"
-  | "active_since"
-  | "worked_seconds"
-> & Partial<Pick<Subtask, "done">>; // live_subtasks は未完了だけを含む。
+type BoardTimeInput = Pick<LiveSub, "start_at" | "paused_at" | "active_since" | "worked_seconds" | "board_progress">
+  & { done?: boolean };
 
-type SubtaskProgressFields = SubtaskProgressInput & Pick<
-  Subtask,
-  "is_returned" | "updated_at" | "content_updated_at"
->;
-
-// タイムラインと同じく、オフセットなしの保存日時は日本時間として扱う。
-function subtaskProgressStarted(startAt: string | null, now: Date): boolean {
-  const start = timelinePoint(startAt);
-  return start != null && start.ms <= timelineClock(now).getTime();
-}
-
-/** 計画的な中断中かどうか（2026-11-19、item 97）：開始済み・
-    未完了で paused_at が記録されている行。中断中は「作業中」
-    （点灯）に数えず、進捗バーと記録済みの進捗％はそのまま出す。 */
-function subtaskIsPaused(s: SubtaskProgressFields, now: Date): boolean {
-  return !s.done && s.paused_at != null && subtaskProgressStarted(s.start_at, now);
-}
-
-/** 稼働時間の合計（秒）：中断時間を除いた実働。完了済み区間の
-    合計 worked_seconds に、現在の稼働区間（中断中でなければ
-    now −（active_since ?? start_at））を加えたもの。推定超過の
-    黄・赤判定は壁時計の経過ではなくこの合計で判定する。 */
 function subtaskWorkedElapsedSec(
-  s: SubtaskProgressInput,
+  s: BoardTimeInput,
   now: Date,
 ): number {
   const saved = s.worked_seconds ?? 0;
@@ -3288,356 +3000,32 @@ function subtaskWorkedElapsedSec(
   const start = timelinePoint(s.start_at);
   if (start == null || start.ms > nowMs) return base;
   const since = s.active_since == null ? start : timelinePoint(s.active_since);
-  return since == null ? base : base + Math.max(0, (nowMs - since.ms) / 1000);
+  const reviewAt = s.board_progress?.waiting_at;
+  const until = reviewAt == null ? nowMs : Math.min(nowMs, reviewAt);
+  return since == null ? base : base + Math.max(0, (until - since.ms) / 1000);
 }
 
-/** 開始記録の外し忘れチェック（2026-11-18、Codex先生の処方）：
-    開始済み・未完了のサブタスクで、最終更新（内容変更時刻→行の
-    更新時刻→開始時刻の順で取れる最新のもの）から3時間以上経って
-    いたら「確認が必要」。自動で消灯はせず、担当者が継続・中断
-    （開始記録を外す）・終了を選べるよう表示で知らせるだけ。
-    計画的な中断中の行は対象にしない（2026-11-19）。 */
-const STALE_WORKING_MS = 3 * 60 * 60_000;
-
-function subtaskNeedsCheck(s: SubtaskProgressFields, now: Date): boolean {
-  if (s.done || s.paused_at != null || !startedOnly(s.start_at, now))
-    return false;
-  const times = [s.content_updated_at, s.updated_at, s.start_at]
-    .map((v) => (v ? parseDeadline(v)?.getTime() : undefined))
-    .filter((t): t is number => t != null);
-  if (times.length === 0) return false;
-  return now.getTime() - Math.max(...times) >= STALE_WORKING_MS;
-}
-
-/** 件数方式かどうか：個数のどちらかが記録されている行。 */
-function subtaskIsCountBased(s: SubtaskProgressFields): boolean {
-  return s.progress_done_count != null || s.progress_total_count != null;
-}
-
-function incompleteProgressPct(pct: number): number {
-  return Math.min(99, Math.max(0, Math.round(pct)));
-}
-
-const TIME_PROGRESS_CAP_PCT = 79;
-
-/** 完了、分母が確定した件数、記録済み％、そのサブタスクの実働目安の順。
-    目安は未着手なら 0%、着手済みならバーが見える 5% からとし、
-    見積もりがあるときだけ実働に応じて従来の時間目安の上限 79% まで伸ばす。 */
-export function subtaskProgress(
-  s: SubtaskProgressInput,
-  now: Date,
-): { pct: number; estimated: boolean } {
-  if (s.done) return { pct: 100, estimated: false };
-  const total = s.progress_total_count;
-  if (total != null && Number.isFinite(total) && total > 0) {
-    const count = s.progress_done_count ?? 0;
-    const pct = Number.isFinite(count) ? (count / total) * 100 : 0;
-    return { pct: incompleteProgressPct(pct), estimated: false };
-  }
-  const recorded = s.progress_pct;
-  if (recorded != null && Number.isFinite(recorded)) {
-    return { pct: incompleteProgressPct(recorded), estimated: false };
-  }
-  const worked = subtaskWorkedElapsedSec(s, now);
-  if (worked === 0 && !subtaskProgressStarted(s.start_at, now)) {
-    return { pct: 0, estimated: true };
-  }
-  const estimate = s.est_minutes;
-  const pct =
-    estimate != null && Number.isFinite(estimate) && estimate > 0
-      ? Math.min(TIME_PROGRESS_CAP_PCT, Math.max(5, Math.round((worked / 60 / estimate) * 100)))
-      : 5;
-  return { pct, estimated: true };
-}
-
-/** 淡い「時間目安」の先端位置（%）。出さない場合は null
-    （2026-11-19、item 97）。濃い部分と％数字は担当が記録した
-    実績（progress_pct）のまま一切動かさず、先端にだけ、稼働
-    経過から推定した淡い部分を付ける。
-    計算は実行経路で分岐させず一本化した（2026-11-19 の修正）：
-    先端 ＝ min（稼働合計（分） ÷ est_minutes × 100、79）。
-    稼働合計は subtaskWorkedElapsedSec（中断時間を除いた実働）
-    を使う。先端が実績（progress_pct、未記録は0として扱う）を
-    超える場合だけ先端値を返し、それ以外は null を返す。
-    推定時間を過ぎても淡い部分は消さず、79% で飽和して残り
-    続ける（80%以上は従来どおり担当の記録でのみ付く）。
-    出す条件（すべて満たす時だけ）：
-    - 開始済み・未完了
-    - 件数方式でない（件数方式では done/total が正）
-    - est_minutes がある（0 でない）
-    - 中断中でない・差し戻し中でない
-    - 「確認が必要」の状態でない（判定は subtaskNeedsCheck と
-      同じ参照時刻・同じ3時間を使う）
-    計算は描画時点の now で行い、既存のポーリング再描画に乗る
-    （独自タイマーは持たない）。
-    なおサーバー側の progress_anchor_at は維持ルール・payload
-    とも従来どおり残るが、この表示計算ではもう使わない
-    （2026-11-19 の一本化で稼働経過ベースに切り替えた）。 */
-function subtaskTimeGuideTip(
-  s: SubtaskProgressFields,
-  now: Date,
-  recorded: number,
-): number | null {
-  if (s.done) return null;
-  if (!subtaskProgressStarted(s.start_at, now)) return null;
-  if (subtaskIsCountBased(s)) return null;
-  if (s.est_minutes == null || s.est_minutes <= 0) return null;
-  if (s.paused_at != null) return null;
-  if (s.is_returned) return null;
-  if (subtaskNeedsCheck(s, now)) return null;
-  const workedMin = subtaskWorkedElapsedSec(s, now) / 60;
-  const tip = Math.min((workedMin / s.est_minutes) * 100, TIME_PROGRESS_CAP_PCT);
-  return tip > recorded ? tip : null;
-}
-
-type SubtaskProgressState = { color: string; reason: string | null };
-
-/** バーの色と理由文言。優先順位：差し戻し中 → 赤の時間条件 →
-    黄の時間条件 → 通常色。 */
-function subtaskProgressState(
-  s: SubtaskProgressFields,
-  now: Date,
-): SubtaskProgressState {
-  if (s.done) return { color: "var(--working)", reason: null };
-  if (s.is_returned)
-    return { color: "var(--prio-high)", reason: "差し戻し" };
-  if (s.est_minutes != null && subtaskProgressStarted(s.start_at, now)) {
-    // 経過時間は壁時計（now − start_at）ではなく稼働合計（中断
-    // 時間を除いた実働）で測る（2026-11-19、計画的な中断）。
-    // 閾値（黄は推定の1.5倍超・赤は2倍超）は従来どおり。
-    const elapsedMin = subtaskWorkedElapsedSec(s, now) / 60;
-    if (elapsedMin > s.est_minutes * 2)
-      return { color: "var(--prio-high)", reason: "推定超過" };
-    if (elapsedMin > s.est_minutes * 1.5)
-      // 推定超過の黄は専用トークン（段1レビュー指摘1）。結果待ちの
-      // --bar-result とは分ける（色が連動して変わらないように）。
-      return { color: "var(--bar-over)", reason: "推定超過" };
-  }
-  return { color: "var(--working)", reason: null };
-}
-
-function formatEstMinutes(min: number): string {
-  return Number.isInteger(min) ? String(min) : String(Math.round(min));
-}
-
-/** サブタスク詳細の進捗バー。推定した進捗率には「約」を添える。
-    件数、状態の理由、見積もり時間は従来のラベル欄に表示する。
-    レイアウト（2026-11-19、subtask 517）：バーは行の幅いっぱい
-    （block・w-full）に固定し、％・件数・理由文言・中断中・
-    確認が必要・推定のラベル群はバーの下段に置く。従来はバーと
-    ラベルを横並びにしていたため、ラベルの長さでバーの横幅が
-    行ごとに変わっていた。 */
-function SubtaskProgress({
-  s,
-  now,
-}: {
-  s: SubtaskProgressFields & { title: string };
-  now: Date;
+function BoardSubtaskDetail({ s, now, itemTitle }: {
+  s: Subtask | LiveSub; now: Date; itemTitle?: string;
 }) {
-  const { pct, estimated } = subtaskProgress(s, now);
-  const { color, reason } = subtaskProgressState(s, now);
-  // 通常・完了のフィルは緑のグラデーション（Z-16）。状態の意味色
-  // （差し戻し＝赤、推定超過＝黄）は単色のままキャプションと揃える。
-  const fillBackground =
-    color === "var(--working)"
-      ? "linear-gradient(90deg, var(--working), var(--working-2))"
-      : color;
-  // 淡い「時間目安」の先端（2026-11-19、item 97）：濃い部分と
-  // ％数字は実績のまま動かさず、先端の淡い部分だけが時間経過で
-  // 伸びる。色は現在の状態色と同じ色相を薄くしたもの。
-  const guideTip = estimated ? null : subtaskTimeGuideTip(s, now, pct);
-  const guideColor = `color-mix(in srgb, ${color} 35%, transparent)`;
-  const needsCheck = subtaskNeedsCheck(s, now);
-  const paused = subtaskIsPaused(s, now);
-  const showEst =
-    !s.done && s.est_minutes != null && subtaskProgressStarted(s.start_at, now);
-  const total = s.progress_total_count;
-  const countText = !s.done && subtaskIsCountBased(s)
-    ? total != null && Number.isFinite(total) && total > 0
-      ? `${Math.min(Math.max(0, s.progress_done_count ?? 0), total)}/${total}件`
-      : "件数未確定"
-    : null;
-  return (
-    <span className="mt-1 block" style={{ textDecoration: "none" }}>
-      <span
-        className="relative block h-1.5 w-full overflow-hidden rounded-full"
-        style={{ background: "var(--track)" }}
-        role="progressbar"
-        aria-valuenow={pct}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-label={`サブタスク「${s.title}」の進捗 ${pct}%${estimated ? "（目安）" : ""}`}
-      >
-        {/* 淡い時間目安は濃い実績の下に敷く：先端位置まで薄く
-            伸ばし、濃い部分がその上を実績分だけ覆う。幅は
-            AnimatedBarFill で遷移し、実績フィルには光の流れ
-            （段7-C-1 の 7C-2）も重ねる。%の数値表示は下の span
-            が AnimatedNumber で受信値までカウントアップする
-            （目安は数字には出さない）。 */}
-        {guideTip != null && (
-          <AnimatedBarFill
-            pct={guideTip}
-            background={guideColor}
-            className="absolute inset-y-0 left-0 block rounded-full"
-          />
-        )}
-        <AnimatedBarFill
-          pct={pct}
-          background={fillBackground}
-          className="relative block h-full rounded-full"
-          shine
-        />
-      </span>
-      <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
-        <span
-          className="vis-num vis-progress-pct shrink-0 text-[11px] font-bold"
-          style={{ color }}
-        >
-          {estimated && "約"}
-          <AnimatedNumber value={pct} />%
-        </span>
-        {countText && (
-          <span className="shrink-0 text-[11px] tabular-nums text-[var(--dim)]">
-            {countText}
-          </span>
-        )}
-        {/* 進捗バーの凡例（段4で最小限の手がかりを置き、段6-2
-            ＝§9.5 で凡例として整備）：淡い帯（時間目安）が出て
-            いる時だけ、濃い帯＝進捗（実績）と薄い帯＝経過の
-            目安の対応を1行で添える。キュー行ではこの部品自体を
-            使わない（凡例の説明はキューの見出しの ⓘ へ移した。
-            キュー行の作業中表示は subtask 1827 で色＋担当アイコン
-            だけに絞った）。 */}
-        {guideTip != null && (
-          <span className="shrink-0 text-[11px] text-[var(--dim)]">
-            濃い帯＝進捗（実績）・薄い帯＝経過の目安
-          </span>
-        )}
-        {reason && (
-          <span
-            className="shrink-0 text-[11px] font-bold"
-            style={{ color }}
-          >
-            {reason}
-          </span>
-        )}
-        {paused && (
-          <span
-            className="shrink-0 text-[11px] font-bold text-[var(--dim)]"
-            title="計画的な中断中です。進捗は保持されています"
-          >
-            中断中
-          </span>
-        )}
-        {needsCheck && (
-          <span
-            className="shrink-0 text-[11px] font-bold"
-            style={{ color: "var(--prio-mid)" }}
-            title="開始から3時間以上更新がありません。継続・中断・終了の確認を"
-          >
-            確認が必要
-          </span>
-        )}
-        {showEst && (
-          <span className="shrink-0 text-[11px] text-[var(--dim)]">
-            推定 約{formatEstMinutes(s.est_minutes ?? 0)}分
-          </span>
-        )}
-      </span>
-    </span>
-  );
-}
-
-/** キュー行の作業中表示（subtask 1827、2026-11-29 本人指示）：
-    作業中の表示は「色＋アイコン」だけに絞る。subtask 1824 で入れた
-    タイル同形のブロック（QueueRowWorkingSub：肖像・名前・種別
-    チップ・作業文・進捗数字・進捗バー・推定）は、「いま動いている
-    人」のライブ面タイルと二重になるため廃止した。キュー行に残す
-    作業中表示は次の2つだけ。
-    - 行の作業中色：ヘッダー部の緑面（.working-face、subtask
-      1841 で薄い染みから「いま動いている人」と同じ緑グラデー
-      ションへ変更）＋タイトル横の InboxWorkingBadge（「作業中」
-      ラベルの状態色）。どちらも従来からの行側の要素で、この
-      部品ではない。
-    - 担当のアイコン：この部品。作業中サブタスクの主担当の
-      PersonAvatar を重複なしで並べる。
-    誰が何をしているか・進捗は「いま動いている人」側に一本化する
-    （名前・作業文・進捗数字・バー・推定はキュー行に出さない）。
-    異常系の表示は従来どおり分かる形を残す：パルスは担当ごとに
-    「確認が必要」なサブタスクがある間は止め（ライブ面タイルと
-    同じ規則）。行全体の「⚠ 確認が必要」は C1 で畳んだキュー
-    カードのメタ行が無くなったため、順位なしの行のメタ行にだけ
-    残り、キューカード側は詳細のサブタスクごとの表示で伝える。
-    担当の帰属は sWorkingAssignmentCount と同じ規則
-    （サブタスクに担当が無ければ案件の主担当、ひろむは
-    PEOPLE_STRIP_EXCLUDED で顔も出さない）。アイコンの大きさは
-    行に収まる 32px（タイルの 44px より一段小さく、顔として
-    読める下限）。 */
-function QueueRowWorkingFaces({
-  item,
-  subs,
-  now,
-  showBar,
-}: {
-  item: SummaryItem;
-  subs: LiveSub[];
-  now: Date;
-  /** 順位あり行だけバーを出す。順位なし行は顔だけ（C1 の従来形）。 */
-  showBar: boolean;
-}) {
-  const itemMain = parsePeople(item.people).main;
-  // 担当名 → その担当の作業中サブタスク一覧。担当の帰属は
-  // sWorkingAssignmentCount と同じ規則（担当なしは案件の主担当へ
-  // 寄せ、ひろむは出さない）。
-  const byName = new Map<string, LiveSub[]>();
-  for (const s of subs) {
-    const main = parsePeople(s.people).main ?? itemMain;
-    if (!main || main === PEOPLE_STRIP_EXCLUDED) continue;
-    const list = byName.get(main) ?? [];
-    list.push(s);
-    byName.set(main, list);
-  }
-  // sub 2017（2026-11-30 くろにゃん案 回答①）：作業中の行だけ、
-  // 最下段の左端に32の肖像タイル、その右に進捗バーを伸ばす。
-  // 複数人が別サブタスクをやる場合は1人1段、表示は2段までで
-  // 残りは「+N」で畳む。各段のバーはその担当の最も遅く開始した
-  // 1件（latestStartedLiveSub）の進捗で、タイル側の進捗表示と
-  // 同じ物差し・同じ値になる。顔だけの並び（1827 の形）は
-  // この段の形へ置き換える。
-  const rows = [...byName.entries()].map(([name, list]) => {
-    const lead = latestStartedLiveSub(list) ?? list[0]!;
-    const needsCheck = list.some((sub) =>
-      subtaskNeedsCheck({ ...sub, done: false }, now),
-    );
-    return { name, needsCheck, lead };
-  });
-  if (rows.length === 0) return null;
-  const shownRows = rows.slice(0, 2);
-  const restCount = rows.length - shownRows.length;
-  return (
-    <span
-      className="mt-1.5 flex flex-col gap-1.5"
-      role="img"
-      aria-label={`作業中の担当：${rows.map((row) => row.name).join("、")}`}
-    >
-      {shownRows.map(({ name, needsCheck, lead }) => (
-        <span key={name} className="flex items-center gap-2">
-          <PersonAvatar
-            name={name}
-            variant="working"
-            size={32}
-            pulse={!needsCheck}
-          />
-          {showBar && (
-            <QueueRowProgressBar item={item} sub={lead} now={now} />
-          )}
-        </span>
-      ))}
-      {restCount > 0 && (
-        <span className="text-xs text-[var(--dim)]">+{restCount}</span>
-      )}
-    </span>
-  );
+  const queryClient = useQueryClient();
+  return <ProgressDetail row={s} title={s.title} itemTitle={itemTitle} now={now}
+    workedMinutes={subtaskWorkedElapsedSec(s, now) / 60} estimate={s.est_minutes} legacy={s.progress_pct}
+    write={async (action, value) => {
+      const id = s.id;
+      const result = await (async () => {
+        switch (action) {
+          case "plan": return api.planSteps({ subtask_id: id, steps: String(value).split(/\r?\n/).map((title) => title.trim()).filter(Boolean) });
+          case "add": return api.addStep({ subtask_id: id, title: String(value) });
+          case "check": return api.checkStep({ subtask_id: id, step_id: Number(value) });
+          case "continue": return api.continueSubtask({ id });
+          case "pause": return api.updateSubtask({ id, pause_at: new Date().toISOString(), suspend_reason: String(value) });
+          case "done": return api.updateSubtask({ id, done: true });
+        }
+      })();
+      await queryClient.invalidateQueries({ queryKey: ["items"] });
+      return result;
+    }} />;
 }
 
 // 成果物ファイル一覧の表示順は「新しい順」：本人がダウンロードするのは
@@ -4479,7 +3867,6 @@ export function SubtaskList({
   const [editActionId, setEditActionId] = useState("");
   const [editRoute, setEditRoute] = useState("");
   const [editAttempts, setEditAttempts] = useState("1");
-  const [editProgress, setEditProgress] = useState("");
   const [editEstMinutes, setEditEstMinutes] = useState("");
   const [editDoneCount, setEditDoneCount] = useState("");
   const [editTotalCount, setEditTotalCount] = useState("");
@@ -4730,7 +4117,6 @@ export function SubtaskList({
       est_end_at?: string | null;
       route?: "直接" | "サブエージェント" | "ブラウザ" | "ぴーたん" | null;
       attempts?: number;
-      progress_pct?: number | null;
       est_minutes?: number | null;
       progress_done_count?: number | null;
       progress_total_count?: number | null;
@@ -5040,9 +4426,6 @@ export function SubtaskList({
                     setEditEstEnd(s.est_end_at ?? "");
                     setEditRoute(s.route ?? "");
                     setEditAttempts(String(s.attempts));
-                    setEditProgress(
-                      s.progress_pct != null ? String(s.progress_pct) : "",
-                    );
                     setEditEstMinutes(
                       s.est_minutes != null ? String(s.est_minutes) : "",
                     );
@@ -5086,7 +4469,7 @@ export function SubtaskList({
                         est_end_at: s.est_end_at ?? null,
                         route: s.route ?? null,
                         attempts: s.attempts,
-                        progress_pct: s.progress_pct ?? null,
+
                         est_minutes: s.est_minutes ?? null,
                         progress_done_count: s.progress_done_count ?? null,
                         progress_total_count: s.progress_total_count ?? null,
@@ -5171,13 +4554,6 @@ export function SubtaskList({
             ? editRoute
             : null,
         attempts: Math.max(1, Math.floor(Number(editAttempts)) || 1),
-        progress_pct:
-          editProgress.trim() === ""
-            ? null
-            : Math.min(
-                100,
-                Math.max(0, Math.floor(Number(editProgress)) || 0),
-              ),
         est_minutes:
           editEstMinutes.trim() === "" || !(Number(editEstMinutes) > 0)
             ? null
@@ -5285,7 +4661,7 @@ export function SubtaskList({
           est_end_at: existing.est_end_at ?? null,
           route: existing.route ?? null,
           attempts: existing.attempts,
-          progress_pct: existing.progress_pct ?? null,
+
           est_minutes: existing.est_minutes ?? null,
           progress_done_count: existing.progress_done_count ?? null,
           progress_total_count: existing.progress_total_count ?? null,
@@ -5518,19 +4894,6 @@ export function SubtaskList({
                   onChange={(e) => setEditAttempts(e.target.value)}
                 />
                 回
-              </label>
-              <label className="flex items-center gap-1 text-xs text-[var(--dim)]">
-                進捗
-                <input
-                  {...FIELDS.updateSubtask.progress_pct}
-                  aria-label="サブタスクの進捗率を編集"
-                  type="number"
-                  className="w-16 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
-                  value={editProgress}
-                  onChange={(e) => setEditProgress(e.target.value)}
-                  placeholder="未設定"
-                />
-                %
               </label>
               <label className="flex items-center gap-1 text-xs text-[var(--dim)]">
                 推定
@@ -5884,7 +5247,10 @@ export function SubtaskList({
           )}
           {editingId !== s.id && (
             <div className="min-w-0 basis-full">
-              <SubtaskProgress s={s} now={now} />
+              <details>
+                <summary className="hdot-detail-toggle">進捗詳細</summary>
+                <BoardSubtaskDetail s={s} now={now} itemTitle={item.title} />
+              </details>
             </div>
           )}
         </li>
@@ -10113,10 +9479,7 @@ export function ItemCard({
                   空のバーを出さない（subtask 2028 の処方③で消した
                   「特大の 0/1 と空っぽのバー」へ戻さない）。 */}
               {item.subtask_count > 0 && (
-                <SubtaskProgressBar
-                  done={item.subtask_done_count}
-                  total={item.subtask_count}
-                />
+                <ItemSegments done={item.subtask_done_count} total={item.subtask_count} />
               )}
               {showSubs && (
                 <SubtaskList
@@ -12071,7 +11434,7 @@ function sIsStaleWorking(item: SummaryItem, now: Date): boolean {
   return (
     sIsWorkingNow(item) &&
     sWorkingSubtasks(item).some((s) =>
-      subtaskNeedsCheck({ ...s, done: false }, now),
+      signalState(s, now) === "stale",
     )
   );
 }
@@ -12408,7 +11771,7 @@ function ActionGroupsSection({
                       </select>
                       <button type="button" aria-label={`サブタスク「${s.title}」をアクション「${g.name}」から外す`} onClick={() => assign.mutate({ subtask_id: s.id, action_id: null })} className="shrink-0 rounded-md px-1.5 py-0.5 text-xs text-[var(--dim)]">外す</button>
                       <div className="min-w-0 basis-full">
-                        <SubtaskProgress s={s} now={now} />
+                        <BoardSubtaskDetail s={s} now={now} itemTitle={item.title} />
                       </div>
                     </li>
                     </Fragment>
@@ -13042,11 +12405,8 @@ export function queueRowPropsEqual(
   if (prevMs === nextMs) return true;
   if (prev.expanded && !prev.suppressInlineDetail) return false;
   if (Math.floor(prevMs / 60_000) !== Math.floor(nextMs / 60_000)) return false;
-  return (
-    (prev.displayRank ?? prev.item.rank) == null ||
-    queueRowProgress(prev.item, prev.now)?.pct ===
-      queueRowProgress(next.item, next.now)?.pct
-  );
+  const primary = latestStartedLiveSub(prev.item.live_subtasks);
+  return primary == null || signalState(primary, prev.now) === signalState(primary, next.now);
 }
 
 /** 順位ロック切替ボタンの鍵アイコン（guide43、2026-11-20 本人希望）：
@@ -13085,30 +12445,6 @@ function RankLockIcon({
   );
 }
 
-/** キュー行の代表を先に決めてから、その1件の進捗を計算する。
-    作業中は最新着手、作業中がなければ詳細一覧の先頭の未完了
-    （全件完了なら先頭の完了済み）。完了済みを代表にすると、
-    未完了が残っていてもバーが100%満タンに見えてしまうため、
-    未完了が1件でもあれば完了済みは代表にしない（subtask 2328
-    のあいすたんレビュー指摘で明示化。subtasksInOrder も完了
-    済みを後ろへ送るが、この前提だけに依存させない）。 */
-export function queueRowProgress(
-  item: Pick<SummaryItem, "live_subtasks" | "subtasks">,
-  now: Date,
-) {
-  const working = latestStartedLiveSub(item.live_subtasks);
-  const ordered = subtasksInOrder(item.subtasks ?? []);
-  const primary =
-    working ?? ordered.find((s) => s.done !== true) ?? ordered[0];
-  if (primary == null) return null;
-  return {
-    ...subtaskProgress(primary, now),
-    label: working
-      ? "作業中のサブタスクの進捗"
-      : `サブタスク「${primary.title}」の進捗`,
-  };
-}
-
 /** 「次」の1行表示用の先頭行（C1）。複数行の次ステップ文は先頭
     の空でない行だけを使い、残りは出さない（全文は詳細の「次」
     セクションへ）。空文字・空白だけ・null のときは null。 */
@@ -13119,58 +12455,6 @@ export function firstNextLine(text: string | null | undefined): string | null {
     if (trimmed !== "") return trimmed;
   }
   return null;
-}
-
-/** 畳んだキュー行には代表サブタスクの進捗を細いバーで表示する。
-    代表は queueRowProgress（作業中は最新着手、無ければ詳細一覧の
-    先頭の未完了）で、進捗は共通の subtaskProgress（記録が無ければ
-    そのサブタスク自身の目安）。数字は出さない。展開時は詳細側の
-    表示が担うため、呼び出し側で出さない。
-    sub 2017（2026-11-30 くろにゃん案 回答①）：太さ6の角丸、
-    進んだ分は落ち着いたオリーブ #9DB86A、残り #38422D。
-    グラデーションは使わない。更新時は300msで滑らかに伸ばす。
-    バーは顔（32px）の中央の高さにそろえて右端まで伸ばすため、
-    呼び出し側（QueueRowWorkingFaces）の1人1段の行の中で
-    flex-1 として置く。sub を渡すとそのサブタスク1件の進捗を
-    出す（担当ごとの段用）。渡さなければ従来どおり
-    queueRowProgress(item, now) の代表を使う。待ち行にはバーを
-    出さない（呼び出し側が作業中行だけに絞る）。 */
-function QueueRowProgressBar({
-  item,
-  now,
-  sub,
-}: {
-  item: SummaryItem;
-  now: Date;
-  sub?: LiveSub;
-}) {
-  const progress =
-    sub != null
-      ? { ...subtaskProgress(sub, now), label: "作業中のサブタスクの進捗" }
-      : queueRowProgress(item, now);
-  if (progress == null) return null;
-  const { pct, estimated, label } = progress;
-  const description = `${label} ${pct}%${estimated ? "（目安）" : ""}`;
-  return (
-    <span
-      className="relative block h-1.5 min-w-0 flex-1 overflow-hidden rounded-full"
-      style={{ background: "#38422D" }}
-      role="progressbar"
-      aria-valuenow={pct}
-      aria-valuemin={0}
-      aria-valuemax={100}
-      aria-label={description}
-      title={estimated ? description : undefined}
-    >
-      <span
-        className="absolute inset-y-0 left-0 [transition:width_.3s_ease]"
-        style={{
-          width: `${pct}%`,
-          background: "#9DB86A",
-        }}
-      />
-    </span>
-  );
 }
 
 function QueueRowView({
@@ -13190,7 +12474,6 @@ function QueueRowView({
   moveDownDisabled,
   moveUpBlockedByLock,
   moveDownBlockedByLock,
-  isNextCandidate,
   suppressInlineDetail,
   inSheet,
   onToggleRankLock,
@@ -13216,29 +12499,9 @@ function QueueRowView({
   // ではなく遷移の通知）。
   const flash = useWorkingFlash(working);
   const workingSubs = sWorkingSubtasks(item);
-  // Z-4：開始から3時間以上更新のない作業中サブタスクがある行は、
-  // メタ行に「⚠ 確認が必要」の文字で気づけるようにする（段4で
-  // 左端バーの色分けは廃止したため）。C1 で畳んだキューカード
-  // のメタ行は無くなったため、キューカード側ではこの表示は出ず、
-  // 順位なしの行のメタ行にだけ残る。キューカード側の陳腐化は
-  // 詳細のサブタスクごとの表示と顔のパルス停止で伝える。
-  const checkNeeded =
-    working && workingSubs.some((s) => subtaskNeedsCheck({ ...s, done: false }, now));
-  // 作業中バッジの件数は割り当て単位（案件×担当者）で出す
-  // （2026-11-19、レビュー指摘1）。1件のときは従来どおりバッジだけ。
-  const workingAssignCount = working
-    ? sWorkingAssignmentCount(item)
-    : 0;
-  // 行の「次」（C1）：1行だけ出す。未開始サブタスクの先頭
-  // （next_title）で、「次に着手」の印が付く行は着手可の先頭
-  // （next_startable_title）を優先し、印と「次」が同じタスクを
-  // 指す。未開始が無ければ次ステップ文（next_step）に落とす。
-  // 表示は先頭の1行だけ（firstNextLine）。全文は詳細
-  // （QueueDetail）の「次」セクションへ。
-  const rowNextText = isNextCandidate
-    ? (item.next_startable_title ?? item.next_title ?? item.next_step ?? null)
-    : (item.next_title ?? item.next_step ?? null);
-  const rowNextLine = firstNextLine(rowNextText);
+  const lead = latestStartedLiveSub(workingSubs);
+  const rowNote = lead && queueProgressNote(lead, now,
+    lead.est_minutes != null && subtaskWorkedElapsedSec(lead, now) > lead.est_minutes * 90);
   const urgency = item.deadline ? deadlineUrgency(item.deadline, now) : null;
   const shownRank = displayRank ?? item.rank;
   // 行内詳細を展開中かどうか（subtask 1834）：展開中は行側の
@@ -13349,7 +12612,7 @@ function QueueRowView({
           緑面自体を付けない（▾ と … は通常面に残す）。畳んだ
           作業中行の緑面（subtask 1841）は従来どおり。 */}
       <div
-        className={`flex items-stretch${working && !detailOpen ? " working-face" : ""}`}
+        className={`hdot-queue-row flex items-stretch${working && !detailOpen ? " working-face" : ""}`}
       >
         {/* 左列（sub 2017、2026-11-30 本人決定 20:05、くろにゃん案
             回答①）：順位数字だけにし、グリップは数字の真下に
@@ -13453,42 +12716,6 @@ function QueueRowView({
                 統一した。作業中はタイトル横のバッジで伝える。 */}
             <span className="block break-words text-base font-bold leading-snug text-[var(--text)] line-clamp-2">
               {item.title}
-              {working && (
-                <span className="ml-2 inline-block align-middle">
-                  <InboxWorkingBadge assignCount={workingAssignCount} />
-                </span>
-              )}
-              {isNextCandidate && !working && (
-                /* C1：稼働状況の印（「次に着手」）はタイトル行へ。
-                   メタ行に置くと2段目が増えるため。 */
-                <span className="ml-2 inline-block align-middle">
-                  <span
-                    className="rounded-full border px-1.5 py-px text-[11px] font-bold"
-                    style={{
-                      borderColor: "var(--accent)",
-                      color: "var(--accent)",
-                    }}
-                  >
-                    次に着手
-                  </span>
-                </span>
-              )}
-              {shownRank != null && item.waiting_request != null && (
-                /* C1：未回答の確認依頼がある時だけ、タイトル横に
-                   小さな「確認待ち」の印を出す。全文と日時は展開
-                   時の確認依頼セクションへ。順位なしの行はメタ行
-                   に「対応待ち」が出るため、ここでは出さない
-                   （二重表示防止。subtask 1904 再レビュー指摘）。 */
-                <span
-                  className="ml-2 inline-block shrink-0 rounded-full px-2 py-px align-middle text-[11px] font-bold"
-                  style={{
-                    background: "var(--waiting-chip-bg)",
-                    color: "var(--waiting-deep)",
-                  }}
-                >
-                  確認待ち
-                </span>
-              )}
             </span>
           </span>
           )}
@@ -13499,30 +12726,9 @@ function QueueRowView({
             {expanded ? "▾" : "▸"}
           </span>
           </span>
-            {/* 作業中の担当の顔アイコン＋進捗バー（sub 2017、2026-11-30
-                くろにゃん案 回答①）：タイトル直下の顔の並び（subtask
-                1827 の形）は廃止し、最下段の1人1段の行（顔＋バー）へ
-                移した。呼び出しは下の最下段（進捗バーのあった場所）
-                にある。 */}
-            {/* C1：畳んだキューカード（順位あり）は2段だけ（タイトル行＋
-                「次」1行＋バー）にするため、メタ行は順位なしの行
-                （その他の案件）だけに残す。「次に着手」はタイトル行
-                へ移し、「固定中」は展開時の詳細ヘッダーへ（情報は
-                落とさない）。順位なし行の薄い一覧化は 2026-11-30
-                の相談 回答④の範囲で、ここでは変えない。 */}
             {!detailOpen && shownRank == null && (
             <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[var(--dim)]">
               <InboxStatusLabel status={eff} small />
-              {checkNeeded && (
-                /* 段4：左端バーの代わりに文字＋アイコンで出す
-                   （§10.4 の異常チップの常時表示に相当）。 */
-                <span
-                  className="font-bold"
-                  style={{ color: "var(--prio-mid)" }}
-                >
-                  ⚠ 確認が必要
-                </span>
-              )}
               {item.rank_restore_pending && item.rank == null && (
                 <span
                   className="font-bold"
@@ -13553,47 +12759,10 @@ function QueueRowView({
               )}
             </span>
             )}
-            {/* 確認依頼のライフサイクル状態行（応答待ち／完了
-                などの1行表示）と、その部品が持つ「応答を取り消す」
-                は、重複整理（subtask 2013、三者一致 2・6＋本人決定
-                C案1）で行から外し、詳細（QueueDetail）へ集約した。
-                行には出さない（未回答の依頼がある時だけタイトル横
-                に小さな「確認待ち」の印を出す。C1）。
-                「次」は C1 で1行だけ行へ戻した（全文は詳細へ）。
-                subtask 1824 のヒーロー例外と 1844 の展開時抑制は、
-                この全面集約で役割を終えたため配線ごと廃止した。
-                掃除表示（待避・復帰待ちの明示）は状態表示として
-                行に残す。 */}
-            {/* C1：畳んだキューカードの2段目。「次」は1行だけ
-                （先頭行を切り詰め表示。全文は詳細の「次」セク
-                ションへ）。順位なしの行には出さない。 */}
-            {!detailOpen && shownRank != null && rowNextLine && (
-              <span className="mt-1 flex min-w-0 items-baseline gap-1 text-xs leading-snug">
-                <span
-                  className="shrink-0 font-bold"
-                  style={{ color: "var(--dim)" }}
-                >
-                  次：
-                </span>
-                <span className="min-w-0 flex-1 truncate text-[var(--text)]">
-                  {rowNextLine}
-                </span>
-              </span>
-            )}
+            {!detailOpen && lead && <span className="mt-1 block w-full truncate text-xs">{lead.title}</span>}
+            {!detailOpen && <ItemSegments done={item.subtask_done_count} total={item.subtask_count} />}
+            {!detailOpen && rowNote && <span className="hdot-queue-note" data-signal={lead ? signalState(lead, now) : undefined}>{rowNote}</span>}
             {!detailOpen && <QueueCleanupDisplay item={item} />}
-            {/* キュー行の最下段（sub 2017、2026-11-30 くろにゃん案
-                回答①）：作業中の行だけ、顔アイコン（32px）と進捗
-                バーを1人1段で出す。待ち行にはバーを出さない。
-                順位なし行は顔だけでバーは出さない（C1 の従来形）。
-                展開時は詳細側の表示が担う。 */}
-            {workingSubs.length > 0 && !detailOpen && (
-              <QueueRowWorkingFaces
-                item={item}
-                subs={workingSubs}
-                now={now}
-                showBar={shownRank != null}
-              />
-            )}
           </button>
         {/* 操作の入口（…）の置き場所（sub 2017、2026-11-30 本人決定
             20:05、くろにゃん案 回答①）：畳んだ行の … は右上へ
@@ -14674,7 +13843,7 @@ function NowNext({
                 "行をタップすると詳細が開きます。",
                 "前へ／後ろへ・固定・待避・キューから外すは、行の「…」の操作シートからできます。",
                 "ドラッグでの並べ替えは、行の左端（順位の列）を掴んでそのまま動かせます。",
-                "行の進捗バーは代表サブタスクの進み具合です。件数や進捗の記録がないときは、着手や実働時間をもとにした目安を表示します。",
+                "点は案件の完了件数を表します。作業中の行では次の手や最後の動きを表示します。",
               ]}
             />
           </div>
@@ -15847,7 +15016,7 @@ export function Timeline({
                           />
                         </span>
                       </div>
-                      <SubtaskProgress s={s} now={now} />
+                      <BoardSubtaskDetail s={s} now={now} itemTitle={item.title} />
                       <div
                         className="mt-0.5"
                         style={
@@ -22654,6 +21823,9 @@ export function App() {
             既読化は従来どおり全件一覧（確認ビュー）の表示で行う。 */}
         {tab === "概要" && itemsQuery.data && (
           <InboxHome
+            todayProgress={itemsQuery.data.today_progress}
+            now={now}
+            staleCount={items.filter((item) => sIsStaleWorking(item, now)).length}
             waitingCount={waitingItems.length}
             workingCount={workingItemCount}
             unreadReportCount={unreadReportCount}
@@ -22680,7 +21852,7 @@ export function App() {
             waitingSlot={
               <WaitingList
                 key={demoMode ? "demo" : "real"}
-                items={waitingItems.slice(0, 3)}
+                items={waitingItems.slice(0, 1)}
                 allItems={items}
                 now={now}
                 onEdit={openEdit}

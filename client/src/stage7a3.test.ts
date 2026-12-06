@@ -67,14 +67,8 @@ describe("ライブの緑面化（段7-A-3・§10.5）", () => {
     );
   });
 
-  test("作業中グリッドは .vis-live-surface の内側に置かれる", () => {
-    expect(workingSectionBlock).toContain("vis-live-surface");
-    expect(workingSectionBlock).toContain(
-      "workingEntries.map((entry) => renderCard(entry))",
-    );
-    // 面の中に名簿（待機中）の描画は入らない。
-    expect(workingSectionBlock).not.toContain("renderRosterRow");
-    expect(workingSectionBlock).not.toContain("renderGroupRow");
+  test("いまのカードは2列", () => {
+    expect(workingSectionBlock).toContain("grid-cols-2");
   });
 
   test("タイル（.vis-live-card）は面を持たず内側のセルになる", () => {
@@ -84,46 +78,24 @@ describe("ライブの緑面化（段7-A-3・§10.5）", () => {
     expect(rule).toContain("inset 0 0 0 1px rgba(255, 255, 255, 0.13)");
   });
 
-  test("数値仕様：名前11px・作業名15px・進捗数字28px（subtask 1838 で比較モック値へ）", () => {
-    expect(renderCardBlock).toContain("text-[11px] font-semibold");
-    expect(renderCardBlock).toContain("text-[15px] font-bold");
-    expect(renderCardBlock).toContain("line-clamp-2");
-    expect(renderCardBlock).toContain("text-[28px] font-extrabold");
-    // 肖像は比較モックの 48px。
-    expect(renderCardBlock).toContain("size={48}");
-  });
 
-  test("進捗バーは6px（h-1.5）で .vis-live-track/.vis-live-fill を使う", () => {
-    expect(renderCardBlock).toContain("vis-live-track");
-    expect(renderCardBlock).toContain("vis-live-fill");
-    expect(renderCardBlock).toContain("h-1.5");
-    const fill = cssRuleOf(themeSource, ".vis-live-fill");
-    // 両端の色は subtask 1838 で比較モックのフィルに合わせた。
-    expect(fill).toContain("linear-gradient(90deg, #93b34a, #d5ea83)");
+
+  test("作業カードに24点のリングを配置する", () => {
+    expect(renderCardBlock).toContain("<StepRing");
   });
 
   // subtask 2114（項目5）：代表サブタスクは手動順の先頭では
   // なく最も遅く開始したもの（latestStartedLiveSub）。
   // subtask 2328：進捗％は共通の subtaskProgress で決める
   // （記録が無い場合はそのサブタスク自身の目安を出す）。
-  test("進捗％は最新に着手した代表サブタスクの subtaskProgress で決める", () => {
-    expect(renderCardBlock).toContain(
-      "latestStartedLiveSub(entry.liveSubs)",
-    );
-    expect(renderCardBlock).toContain(
-      "subtaskProgress(leadSub, now)",
-    );
+  test("最新着手の進捗記録をリングに渡す", () => {
+    expect(renderCardBlock).toContain("latestStartedLiveSub(entry.liveSubs)");
+    expect(renderCardBlock).toContain("progress={lead?.board_progress}");
   });
 
-  test("確認が必要は subtaskNeedsCheck を全 liveSubs に当て、パルスを止める", () => {
-    expect(renderCardBlock).toContain(
-      "entry.liveSubs.some((s) =>",
-    );
-    expect(renderCardBlock).toContain(
-      "subtaskNeedsCheck({ ...s, done: false }, now)",
-    );
-    expect(renderCardBlock).toContain("pulse={!needsCheck}");
-    expect(renderCardBlock).toContain("⚠ 確認が必要");
+  test("最後の動きからタイル状態を決める", () => {
+    expect(renderCardBlock).toContain("signalState(lead, now)");
+    expect(renderCardBlock).toContain("<LastSignal");
   });
 
   test("パルスリングの周期は約2.4秒", () => {
