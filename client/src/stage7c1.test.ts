@@ -59,15 +59,14 @@ describe("済確定の祝福（7C-1）", () => {
 });
 
 describe("カウントアップと光の流れ（7C-2）", () => {
-  test("AnimatedNumber が 450ms の補間で定義されている", () => {
-    expect(appSource).toContain("function AnimatedNumber(");
-    expect(appSource).toContain("const duration = 450;");
+  test("リングは受信した段や手をそのまま描く", () => {
+    expect(appSource).toContain("<StepRing progress={lead?.board_progress}");
+    expect(appSource).not.toContain("function AnimatedNumber(");
   });
 
-  test("ライブ面とサブタスクの進捗数字がカウントアップする", () => {
-    expect(appSource).toContain("<AnimatedNumber value={pct} />");
-    expect(appSource).toContain("vis-live-fill vis-fill-shine");
-    expect(appSource).toContain("shine");
+  test("ライブ面とサブタスクの詳細は同じ最後の動きを使う", () => {
+    expect(appSource).toContain("<LastSignal row={lead} now={now}");
+    expect(appSource).toContain("<BoardSubtaskDetail key={lead.id}");
   });
 
   test("光の流れは transform 方式（レイアウトを揺らさず、再描画も伴わない）", () => {

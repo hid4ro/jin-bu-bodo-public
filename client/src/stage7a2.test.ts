@@ -142,6 +142,11 @@ describe("作業中の特大カードの廃止（段7-A-2・§10.4、本人の�
 
   test("作業中の行は案件名の下に作業名を出す", () => {
     expect(queueRowBlock).toContain("{lead.title}");
+    expect(queueRowBlock).toContain("{working && <span");
+    expect(queueRowBlock).toContain("<InboxWorkingBadge");
+    expect(queueRowBlock).toContain("<QueueRowWorkingFaces");
+    expect(queueRowBlock).not.toContain("<QueueRowWorkingSub");
+    expect(appSource).not.toContain("function QueueRowWorkingSub(");
   });
 
   test("キューは案件の完了件数と作業状態を表示する", () => {

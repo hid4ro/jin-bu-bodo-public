@@ -66,18 +66,14 @@ describe("例外トークンと角丸トークン（段7-B-1・定義）", () =>
 });
 
 describe("角丸の適用（段7-B-1・面の格）", () => {
-  test("確認依頼カードは格「大」、ライブ面は比較モックの28px（subtask 1838／2007）", () => {
+  test("確認依頼カードは格「大」、いまはカードごとに角丸", () => {
     // 【対応待ち練り直し・subtask 2007】確認依頼カードは全面
     // オレンジ（.vis-hero-card）をやめ、.vis-waiting-card へ。
     // 角丸の格「大」は維持する。【subtask 2051】地は本人の
     // 再決定で元のオレンジ（--waiting-grad）へ復帰済み
     // （クラス名は .vis-waiting-card のまま）。
     expect(appSource).toContain("vis-waiting-card rounded-[var(--radius-lg)]");
-    // ライブ面の角丸は subtask 1838 で比較モックのタイル維持版の
-    // 28px へ寄せたため、格「中」（--radius-md）の例外になった。
-    expect(appSource).toContain(
-      "vis-live-surface mt-2 rounded-[28px]",
-    );
+    expect(appSource).toContain("hdot-tile");
   });
 
   test("白シート群（詳細ペイン・タイムライン・報告）は格「中」", () => {

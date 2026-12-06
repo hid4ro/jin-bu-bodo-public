@@ -67,12 +67,12 @@ describe("キュー行の作業中表示は色＋アイコンだけ（subtask 18
   test("異常系は残る（確認が必要はメタ行に常時表示、顔のパルスが止まる）", () => {
     expect(queueRowBlock).toContain("⚠ 確認が必要");
     expect(queueRowBlock).toContain("checkNeeded");
-    expect(facesBlock).toContain("pulse={!needsCheck}");
-    expect(facesBlock).toContain("subtaskNeedsCheck");
+    expect(facesBlock).toContain('data-signal={live ? "live"');
+    expect(facesBlock).toContain('!states.includes("stale")');
   });
 
   test("担当の帰属は割り当て単位の規則と同じ（主担当へ寄せ、ひろむは出さない）", () => {
-    expect(facesBlock).toContain("parsePeople(s.people).main ?? itemMain");
+    expect(facesBlock).toContain("parsePeople(sub.people).main ?? itemMain");
     expect(facesBlock).toContain("PEOPLE_STRIP_EXCLUDED");
   });
 });

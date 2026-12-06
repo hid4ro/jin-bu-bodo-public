@@ -23,7 +23,7 @@
 //   後の復帰など）は、呼び出し側の明示の意思決定として再評価
 //   しない。
 import { describe, expect, test } from "bun:test";
-import { createClient } from "@libsql/client";
+import { createClient, type InStatement } from "@libsql/client";
 import { drizzle } from "drizzle-orm/libsql";
 import { eq } from "drizzle-orm";
 import { readdirSync, readFileSync } from "node:fs";
@@ -2428,7 +2428,7 @@ describe("応答方式の競合と原子性（item 139 subtask 1294）", () => {
     const racingClient = new Proxy(client, {
       get(target, prop, receiver) {
         if (prop === "execute") {
-          return async (statement: Parameters<typeof client.execute>[0]) => {
+          return async (statement: InStatement) => {
             const query = typeof statement === "string" ? statement : statement.sql;
             if (query.startsWith('insert into "waiting_request_mode_judgments"')) {
               intervened = true;

@@ -69,6 +69,11 @@ function liveSub(overrides: Partial<LiveSub> = {}): LiveSub {
     worked_seconds: 0,
     updated_at: "2026-12-01T23:30:00.000Z",
     content_updated_at: null,
+    board_progress: {
+      stage: "working", last_signal_at: NOW.getTime() - 600_000,
+      suspend_reason: null, est_source: null, waiting_at: null, waiting_for_you: false,
+      events: [], steps: [], count: null,
+    },
     ...overrides,
   } as LiveSub;
 }
@@ -144,16 +149,12 @@ function spansWith(text: string): HTMLSpanElement[] {
 }
 
 describe("タイル下段ラベルの潰れ防止（subtask 2201）", () => {
-  test("長い状態文でも進捗の目安数字は shrink-0 で潰れず、状態文は min-w-0 で吸収する", () => {
+  test("段と長い所在状態が両方読める", () => {
     renderStrip([assignment()]);
 
     // 左の進捗表示：目安の数字（vis-num）が shrink-0 で潰れない。
-    const num = Array.from(container!.querySelectorAll("span")).find((s) =>
-      s.className.includes("vis-num"),
-    );
-    expect(num).toBeDefined();
-    expect(num!.className).toContain("shrink-0");
-    expect(num!.textContent).toContain("5%");
+    const num = container!.querySelector(".hdot-ring-value");
+    expect(num?.textContent).toContain("2/5段");
 
     // 右の状態文：最長形（「活動文が古い」まで含む）が出ていること。
     const status = spansWith("活動文が古い")
@@ -164,21 +165,18 @@ describe("タイル下段ラベルの潰れ防止（subtask 2201）", () => {
     // 状態文は縮小を担う側：shrink-0 を持たず、min-w-0 で縮める。
     expect(status!.className).not.toContain("shrink-0");
     expect(status!.className).toContain("min-w-0");
-    expect(status!.className).toContain("break-words");
+
   });
 
-  test("進捗％表示でも数字側は shrink-0 で潰れず、状態文は min-w-0 のまま", () => {
+  test("旧記録があっても段と所在状態が両方読める", () => {
     renderStrip([
       assignment({
         liveSubs: [liveSub({ progress_pct: 40 })],
       }),
     ]);
 
-    const num = Array.from(container!.querySelectorAll("span")).find((s) =>
-      s.className.includes("vis-num"),
-    );
-    expect(num).toBeDefined();
-    expect(num!.className).toContain("shrink-0");
+    const num = container!.querySelector(".hdot-ring-value");
+    expect(num?.textContent).toContain("2/5段");
 
     const status = spansWith("活動文が古い")
       .filter((s) => (s.textContent ?? "").startsWith("作業中"))

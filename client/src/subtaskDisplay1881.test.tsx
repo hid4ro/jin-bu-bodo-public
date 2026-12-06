@@ -186,17 +186,13 @@ describe("W3：通常行（描画）", () => {
     );
   });
 
-  test("ひろむ担当にも詳細一覧でそのサブタスクの進捗を出す", () => {
-    // 旧仕様ではひろむ担当のバーが非表示だった。担当に関わらず
-    // 個々のサブタスクで進捗を確認できるようにする。
+  test("ひろむ担当の詳細一覧はあなたの番を出す", () => {
     const html = renderSubtaskList([
       makeSub({ start_at: "2026-11-28T00:30:00+09:00", est_minutes: 60 }),
     ]);
     expect(html).toContain('title="ひろむ"');
-    expect(html).toContain('aria-valuenow="50"');
-    expect(html).toContain(
-      'aria-label="サブタスク「確認サブタスク」の進捗 50%（目安）"',
-    );
+    expect(html).toContain("あなたの番");
+    expect(html).not.toContain('aria-label="段の履歴"');
   });
 });
 

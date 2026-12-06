@@ -1,4 +1,4 @@
-import { ActivityDots, ItemSegments, LastSignal, nextStep, ProgressDetail, queueProgressNote, relativeSignal, signalState, StepRing } from "./inbox/BoardProgress";
+import { ActivityDots, ItemSegments, LastSignal, nextStep, ProgressDetail, queueProgressNote, signalState, StepRing } from "./inbox/BoardProgress";
 import { medianOf } from "../../server/src/median";
 import {
 createContext,
@@ -202,6 +202,7 @@ import {
   InboxRankNumber,
   InboxStatusDot,
   InboxStatusLabel,
+  InboxWorkingBadge,
 } from "./inbox/QueueRow";
 import { linkHref, LinkifiedText, stripUrlTrailing, URL_SPLIT_RE } from "./inbox/linkify";
 import { WaitingRequestSummary, waitingNewestFirst } from "./inbox/WaitingCard";
@@ -216,6 +217,7 @@ import {
   ItemDetailJump,
   ItemDetailProgress,
   itemDetailWaitingAnchorId,
+  SubtaskProgressBar,
 } from "./inbox/ItemDetail";
 import {
   consumeWaitingSwitchDiscard,
@@ -2235,32 +2237,55 @@ export function PeopleStrip({
   // 作業ログ（「（自動）」・保存時刻の生
   // 表示）は初期表示に出さず、更新時刻だけを「○分前に更新」の形
   // で状態行に残す。
+  const assignmentSignal = (entry: WorkingAssignment) => {
+    if (entry.presenceStale) return "stale";
+    const lead = latestStartedLiveSub(entry.liveSubs);
+    const state = lead ? signalState(lead, now) : "none";
+    if (state === "waiting" || state === "paused") return state;
+    return entry.liveSubs.some((sub) => signalState(sub, now) === "stale") ? "stale" : state;
+  };
   const renderCard = (entry: WorkingAssignment) => {
     const key = `${entry.name}#${entry.itemId}`;
     const lead = latestStartedLiveSub(entry.liveSubs);
-    const state = lead ? signalState(lead, now) : entry.presenceStale ? "stale" : "none";
+    const state = assignmentSignal(entry);
+    const labelAt = resolveTileUpdateAt(
+      entry.activity, storedByAssignment.get(key), lead,
+      entry.presenceHeartbeatAt, entry.activityStale,
+    );
+    const labelAtMs = labelAt == null ? Number.NaN : Date.parse(labelAt);
+    const updateLabel = Number.isFinite(labelAtMs) ? updatedLabel(labelAtMs, now) : null;
+    const staleMinutes = entry.presenceStale && entry.presenceHeartbeatAt != null
+      ? Math.max(0, Math.floor((now.getTime() - Date.parse(entry.presenceHeartbeatAt)) / 60_000))
+      : null;
     const next = nextStep(lead?.board_progress);
     const revealed = revealedCardKey === key;
     return (
-      <li key={key} className={`hdot-tile${revealed ? " hdot-tile-expanded" : ""}`} data-signal={state}>
+      <li key={key} className={`hdot-tile${revealed ? " col-span-2" : ""}`} data-signal={state}>
         <button type="button" className="hdot-tile-toggle" aria-expanded={revealed}
-          onClick={() => setRevealedCardKey(revealed ? null : key)}>
+          onClick={() => setRevealedCardKey((cur) => (cur === key ? null : key))}>
           <span className="hdot-tile-head">
-            <strong className={state === "live" ? "hdot-live-mark" : undefined}>{entry.name}</strong>
-            {lead ? <LastSignal row={lead} now={now} /> : entry.presenceStale ? <span>稼働未確認</span>
-              : entry.presenceHeartbeatAt ? <span>{relativeSignal(Date.parse(entry.presenceHeartbeatAt), now)}</span> : null}
+            <strong className={`line-clamp-2 break-words text-[11px] font-semibold ${state === "live" ? "hdot-live-mark" : ""}`}>{entry.name}</strong>
+            {lead && <LastSignal row={lead} now={now} />}
           </span>
-          <StepRing progress={lead?.board_progress} avatar={<PersonAvatar name={entry.name} variant="working" size={48} />} />
-          <span className="hdot-tile-task">{lead?.title ?? entry.activity}</span>
+          {entry.name === PEOPLE_STRIP_EXCLUDED ? <span>あなたの番</span> :
+            <StepRing progress={lead?.board_progress} avatar={<PersonAvatar name={entry.name} variant="working" size={48} />} />}
+          <span className="hdot-tile-task text-[15px] font-bold">
+            <span className={revealed ? "text-[var(--text)]" : "line-clamp-2 text-[var(--text)]"}>{entry.activity}</span>
+          </span>
           <span className="hdot-tile-channels">{renderKindChips(entry.name, entry.channels)}</span>
+          <span className="hdot-tile-presence min-w-0 break-words">
+            {entry.presenceStale
+              ? `稼働未確認${staleMinutes != null ? `（最終確認 ${staleMinutes}分前）` : ""}`
+              : <>作業中{updateLabel ? `・${updateLabel}` : ""}</> }
+            {state === "stale" && !entry.presenceStale && "・止まってる？"}
+            {entry.locating && "・所在確認中"}
+            {entry.activityStale && "・活動文が古い"}
+          </span>
           {next && <span className="hdot-tile-next">次：{next.title}</span>}
           {entry.secondaryNames.size > 0 && <small>監督：{[...entry.secondaryNames].join("、")}</small>}
         </button>
         {lead?.board_progress && <ActivityDots progress={lead.board_progress} now={now} compact />}
-        {revealed && <>
-          {entry.activity !== lead?.title && <p>{entry.activity}</p>}
-          {lead && <BoardSubtaskDetail key={lead.id} s={lead} now={now} itemTitle={entry.title} />}
-        </>}
+        {revealed && lead && <BoardSubtaskDetail key={lead.id} s={lead} now={now} itemTitle={entry.title} />}
       </li>
     );
   };
@@ -2455,20 +2480,19 @@ export function PeopleStrip({
     </button>
   );
 
+  const signalOrder = ["stale", "waiting", "live", "quiet", "paused", "none"];
+  workingEntries.sort((a, b) => signalOrder.indexOf(assignmentSignal(a)) - signalOrder.indexOf(assignmentSignal(b)));
+
   return (
     <section aria-label="いま動いている人" className="mb-4">
       <h2 className="hdot-section-heading">いま</h2>
       {workingEntries.length > 0 ? (
-        <ul className="grid grid-cols-2 gap-2">
-          {[...workingEntries].sort((a, b) => {
-            const order = ["stale", "waiting", "live", "quiet", "paused", "none"];
-            const state = (entry: WorkingAssignment) => {
-              const lead = latestStartedLiveSub(entry.liveSubs);
-              return lead ? signalState(lead, now) : entry.presenceStale ? "stale" : "none";
-            };
-            return order.indexOf(state(a)) - order.indexOf(state(b));
-          }).map(renderCard)}
-        </ul>
+        <div>
+          <h3 className="hdot-working-count">作業中の担当割り当て <span>{workingEntries.length}件</span></h3>
+          <ul className="grid grid-cols-2 gap-2">
+            {workingEntries.map((entry) => renderCard(entry))}
+          </ul>
+        </div>
       ) : <p className="mt-2 text-sm text-[var(--dim)]">いま作業中の人はいません</p>}
       {/* 待機中（subtask 1775、2026-11-29 本人依頼で再構成）：通常
           メンバーは従来どおり個別の行で出し、サブエージェントと
@@ -2967,25 +2991,7 @@ function QueueSkeleton() {
   );
 }
 
-/* ---- サブタスクの進捗バー ----
-   キュー行、作業中タイル、詳細は subtaskProgress の値を表示する。
-   開始済み（実績の開始が現在以前）で est_minutes がある行には
-   「推定 約○分」も併記する。
-   バーの色は手入力せず表示側で自動判定する。優先順位は厳密に
-   「差し戻し中 → 赤の時間条件（経過が推定の2倍超）→ 黄の時間条件
-   （1.5倍超）→ 通常色（アクセント）」。差し戻し中は現在状態フラグ
-   is_returned だけで判定する（2026-11-18、Codex先生レビュー対応：
-   過去の実行記録 first_pass=false では判定しない。フラグが立って
-   いる間だけ赤＋「差し戻し」を出し、下りればその時点の経過時間で
-   再判定する）。
-   未着手と完了は時間超過判定の対象外で、完了は通常色・100%。
-   色だけでなく理由文言も併記する：差し戻し中は「差し戻し」、
-   時間条件の赤・黄は「推定超過」。通常色では理由は出さない。
-   色判定は now（ルートが5秒ごとに進める現在時刻）に対して毎回
-   行うので、進捗の再取得がなくても開いたまま時間が進めば
-   切り替わる。
-   詳細では、記録済みの％を使う場合に淡い時間の目安も出せる
-   （subtaskTimeGuideTip、2026-11-19、item 97）。 */
+// 実働は累積済みの区間と、現在の稼働区間を合わせる。
 type BoardTimeInput = Pick<LiveSub, "start_at" | "paused_at" | "active_since" | "worked_seconds" | "board_progress">
   & { done?: boolean };
 
@@ -3000,7 +3006,7 @@ function subtaskWorkedElapsedSec(
   const start = timelinePoint(s.start_at);
   if (start == null || start.ms > nowMs) return base;
   const since = s.active_since == null ? start : timelinePoint(s.active_since);
-  const reviewAt = s.board_progress?.waiting_at;
+  const reviewAt = s.board_progress?.stage === "review" ? s.board_progress.waiting_at : null;
   const until = reviewAt == null ? nowMs : Math.min(nowMs, reviewAt);
   return since == null ? base : base + Math.max(0, (until - since.ms) / 1000);
 }
@@ -3026,6 +3032,33 @@ function BoardSubtaskDetail({ s, now, itemTitle }: {
       await queryClient.invalidateQueries({ queryKey: ["items"] });
       return result;
     }} />;
+}
+
+function QueueRowWorkingFaces({ item, subs, now }: {
+  item: SummaryItem; subs: LiveSub[]; now: Date;
+}) {
+  const itemMain = parsePeople(item.people).main;
+  const byName = new Map<string, LiveSub[]>();
+  for (const sub of subs) {
+    const name = parsePeople(sub.people).main ?? itemMain;
+    if (!name || name === PEOPLE_STRIP_EXCLUDED) continue;
+    const list = byName.get(name) ?? [];
+    list.push(sub);
+    byName.set(name, list);
+  }
+  const rows = [...byName];
+  if (rows.length === 0) return null;
+  return <span className="hdot-queue-faces" role="img"
+    aria-label={`作業中の担当：${rows.map(([name]) => name).join("、")}`}>
+    {rows.slice(0, 2).map(([name, list]) => {
+      const states = list.map((sub) => signalState(sub, now));
+      const live = states.includes("live") && !states.includes("stale");
+      return <span key={name} data-signal={live ? "live" : undefined}>
+        <PersonAvatar name={name} variant="working" size={32} />
+      </span>;
+    })}
+    {rows.length > 2 && <small>+{rows.length - 2}</small>}
+  </span>;
 }
 
 // 成果物ファイル一覧の表示順は「新しい順」：本人がダウンロードするのは
@@ -4469,7 +4502,6 @@ export function SubtaskList({
                         est_end_at: s.est_end_at ?? null,
                         route: s.route ?? null,
                         attempts: s.attempts,
-
                         est_minutes: s.est_minutes ?? null,
                         progress_done_count: s.progress_done_count ?? null,
                         progress_total_count: s.progress_total_count ?? null,
@@ -4661,7 +4693,6 @@ export function SubtaskList({
           est_end_at: existing.est_end_at ?? null,
           route: existing.route ?? null,
           attempts: existing.attempts,
-
           est_minutes: existing.est_minutes ?? null,
           progress_done_count: existing.progress_done_count ?? null,
           progress_total_count: existing.progress_total_count ?? null,
@@ -9479,7 +9510,7 @@ export function ItemCard({
                   空のバーを出さない（subtask 2028 の処方③で消した
                   「特大の 0/1 と空っぽのバー」へ戻さない）。 */}
               {item.subtask_count > 0 && (
-                <ItemSegments done={item.subtask_done_count} total={item.subtask_count} />
+                <SubtaskProgressBar done={item.subtask_done_count} total={item.subtask_count} />
               )}
               {showSubs && (
                 <SubtaskList
@@ -12363,7 +12394,7 @@ type QueueRowProps = {
 
 /** QueueRow の再描画が要るのは「その行の見た目が変わり得る差分」が
     ある時だけ。item は React Query の構造共有で内容が同じなら参照
-    が保たれるので参照比較で足りる。畳んだ行は同じ分の中では進捗率
+    が保たれるので参照比較で足りる。畳んだ行は同じ分の中では信号の状態
     が変わった時だけ描画を更新する。展開中の詳細は各サブタスクの
     進捗を揃えるため、ルートと同じ5秒単位で更新する。 */
 export function queueRowPropsEqual(
@@ -12405,8 +12436,9 @@ export function queueRowPropsEqual(
   if (prevMs === nextMs) return true;
   if (prev.expanded && !prev.suppressInlineDetail) return false;
   if (Math.floor(prevMs / 60_000) !== Math.floor(nextMs / 60_000)) return false;
-  const primary = latestStartedLiveSub(prev.item.live_subtasks);
-  return primary == null || signalState(primary, prev.now) === signalState(primary, next.now);
+  return prev.item.live_subtasks.every((sub) =>
+    signalState(sub, prev.now) === signalState(sub, next.now),
+  );
 }
 
 /** 順位ロック切替ボタンの鍵アイコン（guide43、2026-11-20 本人希望）：
@@ -12474,6 +12506,7 @@ function QueueRowView({
   moveDownDisabled,
   moveUpBlockedByLock,
   moveDownBlockedByLock,
+  isNextCandidate,
   suppressInlineDetail,
   inSheet,
   onToggleRankLock,
@@ -12499,9 +12532,19 @@ function QueueRowView({
   // ではなく遷移の通知）。
   const flash = useWorkingFlash(working);
   const workingSubs = sWorkingSubtasks(item);
+  const workingAssignCount = working ? sWorkingAssignmentCount(item) : 0;
+  const checkNeeded = working && workingSubs.some((sub) => signalState(sub, now) === "stale");
+  const rowNextText = isNextCandidate
+    ? (item.next_startable_title ?? item.next_title ?? item.next_step ?? null)
+    : (item.next_title ?? item.next_step ?? null);
+  const rowNextLine = firstNextLine(rowNextText);
   const lead = latestStartedLiveSub(workingSubs);
-  const rowNote = lead && queueProgressNote(lead, now,
-    lead.est_minutes != null && subtaskWorkedElapsedSec(lead, now) > lead.est_minutes * 90);
+  const noteSub = workingSubs.find((sub) => sub.is_returned)
+    ?? workingSubs.find((sub) => signalState(sub, now) === "stale")
+    ?? workingSubs.find((sub) => signalState(sub, now) === "waiting")
+    ?? lead;
+  const rowNote = noteSub && queueProgressNote(noteSub, now,
+    noteSub.est_minutes != null && subtaskWorkedElapsedSec(noteSub, now) > noteSub.est_minutes * 90);
   const urgency = item.deadline ? deadlineUrgency(item.deadline, now) : null;
   const shownRank = displayRank ?? item.rank;
   // 行内詳細を展開中かどうか（subtask 1834）：展開中は行側の
@@ -12717,6 +12760,11 @@ function QueueRowView({
             <span className="block break-words text-base font-bold leading-snug text-[var(--text)] line-clamp-2">
               {item.title}
             </span>
+            <span className="hdot-queue-cues">
+              {working && <span className="hdot-queue-cue"><InboxWorkingBadge assignCount={workingAssignCount} /></span>}
+              {isNextCandidate && !working && <small className="hdot-queue-cue">次に着手</small>}
+              {shownRank != null && item.waiting_request != null && <small className="hdot-queue-cue">確認待ち</small>}
+            </span>
           </span>
           )}
           <span
@@ -12729,6 +12777,7 @@ function QueueRowView({
             {!detailOpen && shownRank == null && (
             <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[var(--dim)]">
               <InboxStatusLabel status={eff} small />
+              {checkNeeded && <strong className="hdot-over">⚠ 確認が必要</strong>}
               {item.rank_restore_pending && item.rank == null && (
                 <span
                   className="font-bold"
@@ -12760,8 +12809,12 @@ function QueueRowView({
             </span>
             )}
             {!detailOpen && lead && <span className="mt-1 block w-full truncate text-xs">{lead.title}</span>}
-            {!detailOpen && <ItemSegments done={item.subtask_done_count} total={item.subtask_count} />}
-            {!detailOpen && rowNote && <span className="hdot-queue-note" data-signal={lead ? signalState(lead, now) : undefined}>{rowNote}</span>}
+            {!detailOpen && shownRank != null && <ItemSegments done={item.subtask_done_count} total={item.subtask_count} />}
+            {!detailOpen && shownRank != null && rowNextLine && (
+              <span className="flex min-w-0 gap-1 text-xs"><strong>次：</strong><span className="truncate">{rowNextLine}</span></span>
+            )}
+            {workingSubs.length > 0 && !detailOpen && <QueueRowWorkingFaces item={item} subs={workingSubs} now={now} />}
+            {!detailOpen && rowNote && <span className="hdot-queue-note" data-signal={noteSub ? signalState(noteSub, now) : undefined}>{rowNote}</span>}
             {!detailOpen && <QueueCleanupDisplay item={item} />}
           </button>
         {/* 操作の入口（…）の置き場所（sub 2017、2026-11-30 本人決定
@@ -21852,7 +21905,7 @@ export function App() {
             waitingSlot={
               <WaitingList
                 key={demoMode ? "demo" : "real"}
-                items={waitingItems.slice(0, 1)}
+                items={itemsQuery.data.today_progress ? waitingItems.slice(0, 1) : waitingItems.slice(0, 3)}
                 allItems={items}
                 now={now}
                 onEdit={openEdit}

@@ -145,3 +145,54 @@ test("queue skips unchanged polls within the same minute", () => {
   const props = { item, now: NOW, expanded: false, onToggle: () => {}, onEdit: () => {} };
   expect(queueRowPropsEqual(props, { ...props, now: new Date(NOW.getTime() + 5_000) })).toBe(true);
 });
+
+test("queue chooses the latest valid start and keeps its own last signal", () => {
+  const earlier = workingSub({ id: 1, title: "先の作業", board_progress: progress });
+  const later = workingSub({
+    id: 2, title: "後の作業", start_at: "2026-12-01T03:15:00+09:00",
+    board_progress: { ...progress, last_signal_at: NOW.getTime() - 120_000 },
+  });
+  const invalid = workingSub({ id: 3, title: "無効な開始", start_at: "invalid" });
+  const html = renderQueueRow(makeItem({ live_subtasks: [earlier, invalid, later] }));
+  expect(html).toContain("後の作業");
+  expect(html).toContain("2分前");
+  expect(html).not.toContain("先の作業");
+  expect(html).not.toContain("無効な開始");
+});
+
+test("queue portraits use distinct main assignees and show their count", () => {
+  const live_subtasks = [
+    workingSub({ id: 1, people: "はなちゃん" }),
+    workingSub({ id: 2, people: null }),
+    workingSub({ id: 3, people: "みゅーちゃん" }),
+    workingSub({ id: 4, people: "ひろむ" }),
+  ];
+  const html = renderQueueRow(makeItem({ live_subtasks }));
+  expect(html).toContain("作業中の担当：はなちゃん、みゅーちゃん");
+  expect(html).toMatch(/作業中(?:<[^>]+>)*[\s　]*2件/);
+});
+
+test("queue recomputes when a signal changes during the same clock minute", () => {
+  const now = new Date(NOW.getTime() - 20_000);
+  const sub = workingSub({ board_progress: { ...progress, last_signal_at: NOW.getTime() - 15 * 60_000 - 30_000 } });
+  expect(signalState(sub, now)).toBe("quiet");
+  const before = new Date(now.getTime() - 20_000);
+  expect(signalState(sub, before)).toBe("live");
+  const item = makeItem({ live_subtasks: [sub] });
+  const props = { item, now: before, expanded: false, onToggle: () => {}, onEdit: () => {} };
+  expect(queueRowPropsEqual(props, { ...props, now })).toBe(false);
+  expect(queueRowPropsEqual({ ...props, expanded: true }, { ...props, expanded: true, now })).toBe(false);
+});
+
+test("queue note gives stale, waiting and over-estimate priority over the next hand", () => {
+  const row = workingSub({
+    board_progress: {
+      ...progress, steps: [{ id: 1, ord: 1, title: "最初の手", done_at: null, added_after_start: false }],
+    },
+  });
+  expect(queueProgressNote(row, NOW, false)).toBe("次：最初の手");
+  expect(queueProgressNote(row, NOW, true)).toBe("目安超え");
+  expect(queueProgressNote(row, new Date(started + 180 * 60_000), true)).toBe("止まってる？ 3時間 動きなし");
+  expect(queueProgressNote({ ...row, board_progress: { ...row.board_progress!, stage: "review", waiting_for_you: true } }, NOW, true)).toBe("ひろむ待ち");
+  expect(queueProgressNote({ ...row, paused_at: "2026-12-01T03:15", board_progress: { ...row.board_progress!, suspend_reason: "回答待ち" } }, NOW, false)).toBe("中断：回答待ち");
+});

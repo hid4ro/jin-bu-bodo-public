@@ -178,12 +178,9 @@ describe("段4の表示構造（ソース照合）", () => {
     expect(app).toContain("⚠ 確認が必要");
   });
 
-  test("進捗バーの淡い帯に注釈が付く", () => {
-    expect(app).toContain("薄い帯＝経過の目安");
-    expect(app).toContain("vis-progress-pct");
-    // 段7-A-2：先頭行だけ％を大きくする .working-lead の上書きは
-    // 特大カードと一緒に廃止した（％の大きさは全行で統一）。
-    expect(theme).not.toContain(".working-lead .vis-progress-pct");
+  test("作業中タイルは最後の動きと段のリングを表示する", () => {
+    expect(app).toContain("<LastSignal row={lead} now={now}");
+    expect(app).toContain("<StepRing progress={lead?.board_progress}");
   });
 
   test("「次」の本文は2行で省略する", () => {

@@ -86,9 +86,9 @@ expect(confirmTabBlock).toContain("<WaitingList");
     expect(appSource).toContain("waitingCheckTextSummary(items, now)");
 });
 
-test("概要タブの確認依頼スロット（先頭3件）には影響しない", () => {
+test("概要の今日パネルでは先頭の確認依頼を表示する", () => {
 expect(appSource).toContain(
-"items={waitingItems.slice(0, 3)}",
+"waitingItems.slice(0, 1)",
 );
 });
 });

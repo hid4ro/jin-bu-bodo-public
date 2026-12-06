@@ -74,6 +74,11 @@ function liveSub(overrides: Partial<LiveSub> = {}): LiveSub {
     // 使わない。値は 2026-12-02 08:30 JST（now の30分前）。
     updated_at: "2026-12-01T23:30:00.000Z",
     content_updated_at: null,
+    board_progress: {
+      stage: "working", last_signal_at: NOW.getTime() - 600_000,
+      suspend_reason: null, est_source: null, waiting_at: null, waiting_for_you: false,
+      events: [], steps: [], count: null,
+    },
     ...overrides,
   } as LiveSub;
 }
@@ -160,7 +165,7 @@ function expandSubRoster() {
 }
 
 describe("ライブタイルの文面（subtask 2114）", () => {
-  test("古い活動文ではなく live サブタスク名を出し、進捗未記録は目安を出す", () => {
+  test("古い活動文ではなく live サブタスク名を出し、手が未宣言なら段を出す", () => {
     const text = renderStrip(
       [assignment()],
       new Map([
@@ -178,11 +183,8 @@ describe("ライブタイルの文面（subtask 2114）", () => {
     // 古い活動文はタイルにも名簿行にも出ない。
     expect(text).not.toContain("古い作業のメモ");
     expect(text).not.toContain("sub 2035");
-    // 進捗未記録でも、そのサブタスク自身の目安（約5%）を出す
-    // （subtask 2328 で旧「進捗未取得」表示を置き換え）。
-    expect(text).toContain("約5%");
-    expect(text).not.toContain("進捗未取得");
-    expect(text).not.toContain("0%");
+    expect(text).toContain("2/5段");
+    expect(text).toContain("10分前");
     // 更新漏れの検知マーカーが出る。
     expect(text).toContain("活動文が古い");
     // 更新時刻ラベルは古い活動文の時刻ではなく lead の更新時刻。
@@ -190,7 +192,7 @@ describe("ライブタイルの文面（subtask 2114）", () => {
     expect(text).toContain("30分前に更新");
   });
 
-  test("進捗が記録されていれば % を出し、「進捗未取得」は出ない", () => {
+  test("旧記録があっても進捗は段で表す", () => {
     const text = renderStrip(
       [
         assignment({
@@ -210,8 +212,7 @@ describe("ライブタイルの文面（subtask 2114）", () => {
       ]),
     );
     expect(text).toContain("v3.9.44をレビュー中");
-    expect(text).toContain("40");
-    expect(text).not.toContain("進捗未取得");
+    expect(text).toContain("2/5段");
     expect(text).not.toContain("活動文が古い");
   });
 
