@@ -17,6 +17,7 @@ type CSSProperties,
 type Dispatch,
 type FormEvent,
 type ReactNode,
+type RefObject,
 type SetStateAction,
 } from "react";
 import { flushSync } from "react-dom";
@@ -5832,6 +5833,8 @@ type WaitingResponseProps = {
    latest が無くなるため、effect で入力を破棄してピンを外す。 */
 const OTHER_OPTION_LABEL = "その他";
 
+type QuestionSubmission = "unanswered" | "ready" | "blocked";
+
 function WaitingQuestionsForm({
   item,
   latestRequest,
@@ -5845,6 +5848,7 @@ function WaitingQuestionsForm({
   onClose,
   idSuffix,
   editingOwnerId,
+  compactControls,
 }: {
   item: SummaryItem;
   /** 【item 69 subtask 2045 fix3、くろにゃん再レビュー指摘】
@@ -5884,6 +5888,11 @@ function WaitingQuestionsForm({
       の useId）。入力の有無の登録と、案件単位の切り替え
       （waitingEditingStore）の起点・起点判定に使う。 */
   editingOwnerId: string;
+  compactControls?: {
+    submitRef: RefObject<HTMLButtonElement | null>;
+    questionsRef: RefObject<HTMLDivElement | null>;
+    onSubmissionChange: (state: QuestionSubmission) => void;
+  };
 }) {
   const queryClient = useQueryClient();
   const demoMode = useDemoMode();
@@ -6135,6 +6144,12 @@ function WaitingQuestionsForm({
   // られる）。解決済みのときは disabled 側（buttonsDisabled）
   // が既に真のため、ここでは差し替え分だけ足す。
   const submitDisabled = disabled || requestReplaced;
+  const submission = unansweredCount > 0 ? "unanswered" : submitDisabled ? "blocked" : "ready";
+  const onSubmissionChange = compactControls?.onSubmissionChange;
+  useEffect(() => {
+    onSubmissionChange?.(submission);
+    return () => onSubmissionChange?.("unanswered");
+  }, [onSubmissionChange, submission]);
   const submit = async () => {
     // 必須ゲート（段7-A-1、仕様 §10.3）：未回答の質問が残って
     // いる間は送信しない（ボタン側の disabled と二重に守る）。
@@ -6225,7 +6240,7 @@ function WaitingQuestionsForm({
     );
   }
   return (
-    <div className="mt-2">
+    <div ref={compactControls?.questionsRef} tabIndex={compactControls ? -1 : undefined} className="mt-2">
       {/* 【item 69 subtask 2045 fix3、くろにゃん再レビュー指摘】
           依頼の差し替えのお知らせ。表示中の依頼が最新の依頼と
           違う（request_id か target_version が変わった）ときは、
@@ -6274,7 +6289,7 @@ function WaitingQuestionsForm({
           </div>
         </div>
       )}
-      {!expanded && (
+      {!expanded && !compactControls && (
         <>
           {!panelOpen && (
             <p className="mb-3 text-xs font-bold text-[var(--text)] opacity-80" role="status">
@@ -6484,16 +6499,19 @@ function WaitingQuestionsForm({
       )}
       <div className="vis-confirm-area">
         <div className="mt-3 flex gap-2">
+          {!compactControls && (
+            <button
+              type="button"
+              aria-label={`「${item.title}」のやり直しを依頼する`}
+              disabled={buttonsDisabled || requestReplaced}
+              onClick={onOpenRedo}
+              className="vis-redo-btn min-h-[44px] flex-1 rounded-full px-3 text-[15px] font-extrabold disabled:opacity-50"
+            >
+              ↩ やり直し
+            </button>
+          )}
           <button
-            type="button"
-            aria-label={`「${item.title}」のやり直しを依頼する`}
-            disabled={buttonsDisabled || requestReplaced}
-            onClick={onOpenRedo}
-            className="vis-redo-btn min-h-[44px] flex-1 rounded-full px-3 text-[15px] font-extrabold disabled:opacity-50"
-          >
-            ↩ やり直し
-          </button>
-          <button
+            ref={compactControls?.submitRef}
             type="button"
             aria-label={`「${item.title}」の質問への回答を送る`}
             disabled={submitDisabled || unansweredCount > 0}
@@ -6518,7 +6536,8 @@ function WaitingResponseActions({
   onExpand,
   onCollapse,
   answerBarFixed = false,
-}: WaitingResponseProps & { item: SummaryItem }) {
+  compactDetails,
+}: WaitingResponseProps & { item: SummaryItem; compactDetails?: ReactNode }) {
   // 【item 69 subtask 2045 fix4、くろにゃん再レビュー指摘(d)後半】
   // この部品の item は、呼び出し側が渡す表示版（編集中ピンで凍結
   // された版。一覧側は WaitingList の displayItems、詳細側は
@@ -6543,6 +6562,16 @@ function WaitingResponseActions({
   // ない。フォーム・パネル・クリーンアップはすべてこの持ち主付き
   // のコールバックでピンを触る。
   const ownerId = useId();
+  const questionsRef = useRef<HTMLDivElement>(null);
+  const questionSubmitRef = useRef<HTMLButtonElement>(null);
+  const [questionSubmission, setQuestionSubmission] = useState<QuestionSubmission>("unanswered");
+  const openQuestions = () => {
+    onExpand?.();
+    window.requestAnimationFrame(() => {
+      questionsRef.current?.focus({ preventScroll: true });
+      questionsRef.current?.scrollIntoView?.({ block: "start" });
+    });
+  };
   // id の接尾辞用に useId の記号を落とす（:r0: → r0）。
   const instanceSuffix = ownerId.replace(/[^a-zA-Z0-9_-]/g, "");
   const setEditing = useCallback(
@@ -7698,6 +7727,8 @@ function WaitingResponseActions({
   // 開くパネル・aria-label）は両方で同じ。並びは JSX の順＝画面
   // の順（左＝やり直し、右＝済み）で Tab 順を表示順に合わせる
   // （subtask 1663、レビュー指摘9）。
+  const answering = Boolean(compactDetails) && hasQuestions;
+  const needsAnswers = answering && questionSubmission === "unanswered";
   const answerButtons = (
     <>
       {/* 【item 69 subtask 2045 fix8】カード側で差し替えを検知して
@@ -7724,26 +7755,24 @@ function WaitingResponseActions({
       </button>
       <button
         type="button"
-        aria-label={`「${item.title}」を済みにする`}
-        disabled={buttonsDisabled || cardRequestChanged}
-        onClick={() => openPanel("done")}
+        aria-label={needsAnswers ? undefined : `「${item.title}」を済みにする`}
+        disabled={!needsAnswers && (buttonsDisabled || cardRequestChanged || (answering && questionSubmission === "blocked"))}
+        onClick={() => {
+          if (!answering) openPanel("done");
+          else if (needsAnswers) openQuestions();
+          else questionSubmitRef.current?.click();
+        }}
         className={
           useFixedBar
             ? "vis-done-btn h-[52px] flex-[6] rounded-xl px-3 text-base font-extrabold disabled:opacity-50"
             : "vis-done-btn min-h-[44px] flex-1 rounded-full px-3 text-[15px] font-extrabold disabled:opacity-50"
         }
       >
-        ✓ 済み
+        {needsAnswers ? "答える" : "✓ 済み"}
       </button>
     </>
   );
-  return (
-    <div
-      ref={rootRef}
-      className="mt-5 border-t border-[var(--border)] pt-3"
-    >
-      {!panelOpen && notices}
-      {hasQuestions ? (
+  const responseContent = hasQuestions ? (
         /* 構造化質問はカード内に直置き（item 69 subtask 2045、
            ディベート統合案）：フォームと「回答して済みにする」
            ボタンをこの場で出す。「やり直し」もフォーム内に並べ
@@ -7767,6 +7796,11 @@ function WaitingResponseActions({
           onClose={onCollapse}
           idSuffix={instanceSuffix}
           editingOwnerId={ownerId}
+          compactControls={compactDetails ? {
+            submitRef: questionSubmitRef,
+            questionsRef,
+            onSubmissionChange: setQuestionSubmission,
+          } : undefined}
         />
       ) : (
         <>
@@ -7808,7 +7842,7 @@ function WaitingResponseActions({
               ていない間はバーだけ出さず、インライン行へは戻さ
               ない（sub 2217、レビュー指摘1の修正。戻すと行の
               挿入・消滅で高さが変わりガタつく）。 */}
-          {useFixedBar ? (
+          {!compactDetails && (useFixedBar ? (
             // 固定バー方式のときは、詳細が画面外に出てもインライン
             // へ戻さない。見えていない間はバーだけ描かない。
             showFixedBar && (
@@ -7836,7 +7870,7 @@ function WaitingResponseActions({
             <div className="vis-confirm-area">
               <div className="flex gap-2">{answerButtons}</div>
             </div>
-          )}
+          ))}
           {/* 【fix7、ディベート統合案の質問なし仕様】「コメント
               を添える」を、済／やり直しの主ボタンより控えめな
               独立した導線として確認エリアの下に置く。押した時
@@ -7876,7 +7910,32 @@ function WaitingResponseActions({
             </div>
           </CollapsibleRegion>
         </>
-      )}
+      );
+  return (
+    <div
+      ref={rootRef}
+      className={compactDetails ? "mt-3" : "mt-5 border-t border-[var(--border)] pt-3"}
+    >
+      {!panelOpen && notices}
+      {compactDetails ? (
+        <>
+          <div className="vis-confirm-area"><div className="flex gap-2">{answerButtons}</div></div>
+          <details className="mt-3" open={expanded}>
+            <summary
+              className="cursor-pointer text-xs font-bold"
+              onClick={(event) => {
+                event.preventDefault();
+                if (expanded) onCollapse?.();
+                else onExpand?.();
+              }}
+            >
+              くわしい情報
+            </summary>
+            {compactDetails}
+            {responseContent}
+          </details>
+        </>
+      ) : responseContent}
       {useFixedBar ? (
         /* 【item 69 subtask 1882、W4】固定バーのタップでは、
            コメント欄をカード内のインライン展開ではなく下から
@@ -9140,13 +9199,16 @@ export function WaitingDetailMeta({
   item,
   now,
   defaultOpen = false,
+  inline = false,
 }: {
   item: SummaryItem;
   now: Date;
   /** テスト用：初期状態で「くわしい情報」を開いておく。 */
   defaultOpen?: boolean;
+  inline?: boolean;
 }) {
-  const [open, setOpen] = useState(defaultOpen);
+  const [expanded, setOpen] = useState(defaultOpen);
+  const open = inline || expanded;
   const effStatus = effectiveStatus(item, now);
   const range = sItemRange(item, now);
   const urgency = item.deadline ? deadlineUrgency(item.deadline, now) : null;
@@ -9156,14 +9218,14 @@ export function WaitingDetailMeta({
   // の全文はここ（くわしい情報）に残す。
   return (
     <div className="mt-5">
-      <button
+      {!inline && <button
         type="button"
         aria-expanded={open}
         onClick={() => setOpen(!open)}
         className="text-xs font-bold text-[var(--dim)]"
       >
         {open ? "▾" : "▸"} くわしい情報
-      </button>
+      </button>}
       {open && (
         <p className="mt-1.5 text-xs text-[var(--dim)]">
           案件名：{item.title}
@@ -9222,6 +9284,7 @@ export function ItemCard({
   rowLeaving,
   rowEnter,
   waitingResponse,
+  yourTurn = false,
   // W1（subtask 1884）：waitingResolved prop は廃止した
   // （WaitingList 側も外し済み）。展開の外部保持（段7-C-2）は残す。
   expandedOverride,
@@ -9250,6 +9313,7 @@ export function ItemCard({
   rowLeaving?: boolean;
   rowEnter?: boolean;
   waitingResponse?: WaitingResponseProps;
+  yourTurn?: boolean;
 }) {
   const queryClient = useQueryClient();
   // 非表示からの復帰：状態を「ステータスなし」に戻し、実績の終了を
@@ -9278,6 +9342,8 @@ export function ItemCard({
   // 見た目ラウンド §4.2：確認依頼カード（応答フロー付き）は全面
   // オレンジのヒーローカードにする。通常カードは白シート＋影。
   const hero = waitingResponse != null;
+  const compactTurn = yourTurn && hero && compact;
+  const receivedAt = (item.waiting_request ?? item.waiting_lifecycle)?.created_at;
   // W1（subtask 1884）：段階表示はタイトルの直下に1か所だけ出す
   // （旧来の「ヒーロー時はカード下部」は廃止）。畳んだ状態でも
   // 展開した状態でも、応答の前後でも同じ位置のため、ノードは
@@ -9608,7 +9674,11 @@ export function ItemCard({
               処方③】タイトル下の副題を消した代わりに案件名の全文
               をここに残すため、対応待ち詳細（compact）ではヒー
               ローでなくても出す。 */}
-          {(hero || compact) && <WaitingDetailMeta item={item} now={now} />}
+          {compactTurn ? (
+            <WaitingDetailMeta item={item} now={now} inline />
+          ) : (
+            (hero || compact) && <WaitingDetailMeta item={item} now={now} />
+          )}
           <div
             className={`${compact ? "mt-5" : "mt-2"} flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs`}
           >
@@ -9710,6 +9780,141 @@ export function ItemCard({
       )}
     </button>
   );
+  const waitingHeader = (
+    <div className="mb-3 flex h-14 items-center justify-between">
+      <button
+        type="button"
+        onClick={() => setExpanded(false)}
+        aria-label="対応待ち一覧へ戻る"
+        className="flex min-h-12 items-center gap-1 rounded-lg px-2 text-[15px] font-bold text-[var(--text)]"
+      >
+        <span aria-hidden="true">〈</span> 対応待ち
+      </button>
+      <div className="relative">
+        <button
+          type="button"
+          aria-haspopup="menu"
+          aria-expanded={headerMenuOpen}
+          aria-label="その他の操作"
+          onClick={() => setHeaderMenuOpen((v) => !v)}
+          className="grid min-h-12 min-w-12 place-items-center rounded-lg text-lg font-bold text-[var(--text)]"
+        >
+          …
+        </button>
+        {headerMenuOpen && (
+          <>
+            <button
+              type="button"
+              aria-label="メニューを閉じる"
+              onClick={() => setHeaderMenuOpen(false)}
+              className="fixed inset-0 z-10 cursor-default"
+            />
+            <div
+              role="menu"
+              className="absolute right-0 z-20 mt-1 w-44 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-[var(--sheet-shadow)]"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={async () => {
+                  const ok = await copyToClipboard(
+                    itemCheckTextSummary(item, now),
+                  );
+                  setHeaderCopied(ok);
+                  if (headerCopyTimerRef.current != null) {
+                    window.clearTimeout(headerCopyTimerRef.current);
+                  }
+                  headerCopyTimerRef.current = window.setTimeout(() => {
+                    setHeaderMenuOpen(false);
+                    setHeaderCopied(false);
+                  }, 1200);
+                }}
+                className="block w-full px-3 py-2.5 text-left text-sm font-bold text-[var(--text)]"
+              >
+                {headerCopied ? "コピーしました" : "確認用にコピー"}
+              </button>
+              {/* 【subtask 2028、くろにゃん処方③】タイトル行の
+                  ⋯（操作シート）にあった項目をここへ移す。前へ／
+                  後ろへは押してもメニューを閉じない（操作シート
+                  と同じ扱い）。編集はメニューを閉じてから開く。 */}
+              <button
+                type="button"
+                role="menuitem"
+                disabled={moveRank.isPending}
+                onClick={() => moveRank.mutate("up")}
+                className="block w-full px-3 py-2.5 text-left text-sm font-bold text-[var(--text)] disabled:opacity-40"
+              >
+                前へ
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                disabled={moveRank.isPending}
+                onClick={() => moveRank.mutate("down")}
+                className="block w-full px-3 py-2.5 text-left text-sm font-bold text-[var(--text)] disabled:opacity-40"
+              >
+                後ろへ
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setHeaderMenuOpen(false);
+                  onEdit(item);
+                }}
+                className="block w-full px-3 py-2.5 text-left text-sm font-bold text-[var(--text)]"
+              >
+                編集
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+  const waitingSummary = (
+    <>
+      {cardContent.kind === "request" ? (
+        <>
+          <WaitingRequestSummary
+            request={cardContent.request}
+            instructionText={
+              headlineSplit ? headlineSplit.rest : undefined
+            }
+            hideTarget={headlineIsTarget}
+          />
+          {/* instruction が短いタイトルだけのときは、案件の
+              next_step（確認手順）も要約に併記する
+              （subtask 1319、中4）。手順が要約から消える
+              と、畳んだままでは何を確認するか分からない。
+              【subtask 2007、本人決定 C】手順の開閉は項目数
+              で分ける（5項目以下は全開、6項目以上は畳む）
+              ため、描画は WaitingProcedureText へ委ねる。 */}
+          {cardContent.supplement && (
+            <div className="mt-1.5">
+              <WaitingProcedureText
+                text={cardContent.supplement}
+                blocks={procedureBlocks}
+              />
+            </div>
+          )}
+        </>
+      ) : cardContent.kind === "next_step" ? (
+        headlineSplit?.rest ? (
+          <WaitingProcedureText
+            text={headlineSplit.rest}
+            blocks={procedureBlocks}
+          />
+        ) : null
+      ) : cardContent.kind === "status_note" ? (
+        headlineSplit?.rest ? (
+          <span className="block whitespace-pre-wrap text-sm leading-snug text-[var(--text)]">
+            <LinkifiedText text={headlineSplit.rest} />
+          </span>
+        ) : null
+      ) : null}
+    </>
+  );
   return (
     <li
       data-flip-key={item.id}
@@ -9728,98 +9933,36 @@ export function ItemCard({
           1個に集約する。タイトル行の ⋯ の項目（前へ／後ろへ／
           編集）もここへ移す。
           【同・処方④】ヘッダーの下境界（細かい仕切り線）は廃止。 */}
-      {compact && expanded && (
-        <div className="mb-3 flex h-14 items-center justify-between">
-          <button
-            type="button"
-            onClick={() => setExpanded(false)}
-            aria-label="対応待ち一覧へ戻る"
-            className="flex min-h-12 items-center gap-1 rounded-lg px-2 text-[15px] font-bold text-[var(--text)]"
-          >
-            <span aria-hidden="true">〈</span> 対応待ち
-          </button>
-          <div className="relative">
-            <button
-              type="button"
-              aria-haspopup="menu"
-              aria-expanded={headerMenuOpen}
-              aria-label="その他の操作"
-              onClick={() => setHeaderMenuOpen((v) => !v)}
-              className="grid min-h-12 min-w-12 place-items-center rounded-lg text-lg font-bold text-[var(--text)]"
-            >
-              …
-            </button>
-            {headerMenuOpen && (
+      {compact && expanded && !compactTurn && waitingHeader}
+      {compactTurn ? (
+        <>
+          <h3 className="hdot-you-title">{titleText}</h3>
+          <p className="mt-1 truncate text-xs">
+            {[
+              item.people && canonicalPeopleLabel(item.people),
+              receivedAt && relativeAgo(receivedAt, now),
+            ].filter(Boolean).join("・")}
+          </p>
+          <WaitingResponseActions
+            item={item}
+            {...waitingResponse}
+            okLine={procedureOkLine}
+            expanded={expanded}
+            onExpand={() => setExpanded(true)}
+            onCollapse={() => setExpanded(false)}
+            compactDetails={
               <>
-                <button
-                  type="button"
-                  aria-label="メニューを閉じる"
-                  onClick={() => setHeaderMenuOpen(false)}
-                  className="fixed inset-0 z-10 cursor-default"
-                />
-                <div
-                  role="menu"
-                  className="absolute right-0 z-20 mt-1 w-44 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-[var(--sheet-shadow)]"
-                >
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={async () => {
-                      const ok = await copyToClipboard(
-                        itemCheckTextSummary(item, now),
-                      );
-                      setHeaderCopied(ok);
-                      if (headerCopyTimerRef.current != null) {
-                        window.clearTimeout(headerCopyTimerRef.current);
-                      }
-                      headerCopyTimerRef.current = window.setTimeout(() => {
-                        setHeaderMenuOpen(false);
-                        setHeaderCopied(false);
-                      }, 1200);
-                    }}
-                    className="block w-full px-3 py-2.5 text-left text-sm font-bold text-[var(--text)]"
-                  >
-                    {headerCopied ? "コピーしました" : "確認用にコピー"}
-                  </button>
-                  {/* 【subtask 2028、くろにゃん処方③】タイトル行の
-                      ⋯（操作シート）にあった項目をここへ移す。前へ／
-                      後ろへは押してもメニューを閉じない（操作シート
-                      と同じ扱い）。編集はメニューを閉じてから開く。 */}
-                  <button
-                    type="button"
-                    role="menuitem"
-                    disabled={moveRank.isPending}
-                    onClick={() => moveRank.mutate("up")}
-                    className="block w-full px-3 py-2.5 text-left text-sm font-bold text-[var(--text)] disabled:opacity-40"
-                  >
-                    前へ
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    disabled={moveRank.isPending}
-                    onClick={() => moveRank.mutate("down")}
-                    className="block w-full px-3 py-2.5 text-left text-sm font-bold text-[var(--text)] disabled:opacity-40"
-                  >
-                    後ろへ
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setHeaderMenuOpen(false);
-                      onEdit(item);
-                    }}
-                    className="block w-full px-3 py-2.5 text-left text-sm font-bold text-[var(--text)]"
-                  >
-                    編集
-                  </button>
-                </div>
+                {waitingHeader}
+                <WaitingLifecycleDisplay item={item} now={now} compact expanded />
+                <QueueCleanupDisplay item={item} />
+                <div className="mt-1">{waitingSummary}<CollapsedItemLinks item={item} now={now} /></div>
+                {detailBody}
               </>
-            )}
-          </div>
-        </div>
-      )}
+            }
+          />
+        </>
+      ) : null}
+      {!compactTurn && (
       <div className="flex items-start gap-2.5">
         {/* 順位数字の大きさ（段6-3、仕様 §9.7）：一覧ではキュー行と
             同じ 52px に統一する。確認依頼カード（ヒーロー）では
@@ -10006,49 +10149,7 @@ export function ItemCard({
                の同じ位置。旧来の開閉ボタンは廃止し、開閉はタイトル
                （上）とヘッダーの戻る（展開時）で行う。 */
             <div className="mt-1">
-              {expanded ? (
-                <>
-                  {cardContent.kind === "request" ? (
-                    <>
-                      <WaitingRequestSummary
-                        request={cardContent.request}
-                        instructionText={
-                          headlineSplit ? headlineSplit.rest : undefined
-                        }
-                        hideTarget={headlineIsTarget}
-                      />
-                      {/* instruction が短いタイトルだけのときは、案件の
-                          next_step（確認手順）も要約に併記する
-                          （subtask 1319、中4）。手順が要約から消える
-                          と、畳んだままでは何を確認するか分からない。
-                          【subtask 2007、本人決定 C】手順の開閉は項目数
-                          で分ける（5項目以下は全開、6項目以上は畳む）
-                          ため、描画は WaitingProcedureText へ委ねる。 */}
-                      {cardContent.supplement && (
-                        <div className="mt-1.5">
-                          <WaitingProcedureText
-                            text={cardContent.supplement}
-                            blocks={procedureBlocks}
-                          />
-                        </div>
-                      )}
-                    </>
-                  ) : cardContent.kind === "next_step" ? (
-                    headlineSplit?.rest ? (
-                      <WaitingProcedureText
-                        text={headlineSplit.rest}
-                        blocks={procedureBlocks}
-                      />
-                    ) : null
-                  ) : cardContent.kind === "status_note" ? (
-                    headlineSplit?.rest ? (
-                      <span className="block whitespace-pre-wrap text-sm leading-snug text-[var(--text)]">
-                        <LinkifiedText text={headlineSplit.rest} />
-                      </span>
-                    ) : null
-                  ) : null}
-                </>
-              ) : procedureStepCount > 0 ? (
+              {expanded ? waitingSummary : procedureStepCount > 0 ? (
                 /* 畳んだカードの手順（subtask 2007）：一覧では件数
                    だけを出し、タップでカード内に手順を展開する
                    （全文常時表示は一覧を押し出すため廃止）。 */
@@ -10145,6 +10246,7 @@ export function ItemCard({
           )}
         </div>
       </div>
+      )}
       {/* 操作シート（段6-3、仕様 §9.7）：ヘッダーの ⋯ から開く。
           項目はキュー行の操作シートと同じシート行の形に統一す
           る。前へ／後ろへは押してもシートを閉じず、ヘッダーの
@@ -10284,6 +10386,7 @@ export function WaitingList({
   onDisplayed,
   onDisplayCountChange,
   suppressEmptyMessage,
+  yourTurn = false,
 }: {
   items: SummaryItem[];
   // 表示件数と最新状態の参照元を分ける（ステージ7指摘2・中、subtask
@@ -10303,6 +10406,7 @@ export function WaitingList({
   onDisplayCountChange?: (count: number) => void;
   // 空状態の文面を呼び出し側が担う場合は true（ホーム）。
   suppressEmptyMessage?: boolean;
+  yourTurn?: boolean;
 }) {
   // 【item 69 subtask 2045】編集中ピンはモジュール共用のストア
   // （waitingEditingStore）で持つ。詳細内の応答カード（QueueDetail）
@@ -10563,14 +10667,15 @@ export function WaitingList({
     resolvedIds.has(id) && !displayById.has(id);
   const firstUnresolvedId =
     displayItems.find((i) => !isKeptResolved(i.id))?.id ?? null;
+  const defaultExpandedId = yourTurn ? null : firstUnresolvedId;
   const effectiveExpandedId = !expandedTouched
-    ? firstUnresolvedId
+    ? defaultExpandedId
     : waitingExpandedId == null
       ? null
       : displayItems.some((i) => i.id === waitingExpandedId) &&
           !isKeptResolved(waitingExpandedId)
         ? waitingExpandedId
-        : firstUnresolvedId;
+        : defaultExpandedId;
 
   if (displayItems.length === 0) {
     if (suppressEmptyMessage) return null;
@@ -10600,6 +10705,7 @@ export function WaitingList({
           onEdit={onEdit}
           activityMap={activityMap}
           compact
+          yourTurn={yourTurn}
           waitingUnread={isUnread(item)}
           rowLeaving={leavingIds.has(item.id)}
           rowEnter={enterIds.has(item.id)}
@@ -12546,10 +12652,13 @@ function QueueRowView({
     ?? workingSubs.find((sub) => signalState(sub, now) === "stale")
     ?? workingSubs.find((sub) => signalState(sub, now) === "waiting")
     ?? lead;
+  const noteSignal = noteSub ? signalState(noteSub, now) : undefined;
   const rowNote = noteSub && queueProgressNote(noteSub, now,
     noteSub.est_minutes != null && subtaskWorkedElapsedSec(noteSub, now) > noteSub.est_minutes * 90);
   const urgency = item.deadline ? deadlineUrgency(item.deadline, now) : null;
   const shownRank = displayRank ?? item.rank;
+  const staleNote = rowNote?.startsWith("止まってる？");
+  const rankedPreview = staleNote ? null : rowNextLine;
   // 行内詳細を展開中かどうか（subtask 1834）：展開中は行側の
   // 順位・案件名・状態の表示を詳細ヘッダーへ置き換える。
   // suppressInlineDetail（ワイドペイン表示）の時は行側を残す。
@@ -12763,18 +12872,13 @@ function QueueRowView({
             <span className="block break-words text-base font-bold leading-snug text-[var(--text)] line-clamp-2">
               {item.title}
             </span>
-            <span className="hdot-queue-cues">
-              {working && <span className="hdot-queue-cue"><InboxWorkingBadge assignCount={workingAssignCount} /></span>}
-              {isNextCandidate && !working && <small className="hdot-queue-cue">次に着手</small>}
-              {shownRank != null && item.waiting_request != null && <small className="hdot-queue-cue">確認待ち</small>}
-            </span>
           </span>
           )}
           {!detailOpen && shownRank != null && item.subtask_count > 0 && (
             <b className="hdot-queue-count" aria-hidden="true">{item.subtask_done_count}/{item.subtask_count}</b>
           )}
           <span
-            className="mt-1 shrink-0 text-sm text-[var(--dim)]"
+            className="hdot-queue-chevron mt-1 shrink-0 text-sm"
             aria-hidden="true"
           >
             {expanded ? "▾" : "▸"}
@@ -12814,13 +12918,30 @@ function QueueRowView({
               )}
             </span>
             )}
-            {!detailOpen && lead && <span className="mt-1 block w-full truncate text-xs">{lead.title}</span>}
+            {!detailOpen && lead && shownRank == null && (
+              <span className="mt-1 block w-full truncate text-xs">{lead.title}</span>
+            )}
             {!detailOpen && shownRank != null && <ItemSegments done={item.subtask_done_count} total={item.subtask_count} />}
-            {!detailOpen && shownRank != null && rowNextLine && (
-              <span className="flex min-w-0 gap-1 text-xs"><strong>次：</strong><span className="truncate">{rowNextLine}</span></span>
+            {!detailOpen && shownRank != null && rankedPreview && (
+              <span className="hdot-queue-preview"><strong>次：</strong><span className="truncate">{rankedPreview}</span></span>
+            )}
+            {!detailOpen && rowNote && (shownRank == null || !rankedPreview) && (
+              <span className="hdot-queue-note" data-over={rowNote === "目安超え"} data-signal={noteSignal}>{rowNote}</span>
+            )}
+            {!detailOpen && (
+              <span className="hdot-queue-cues">
+                {working && <span className="hdot-queue-cue"><InboxWorkingBadge assignCount={workingAssignCount} /></span>}
+                {isNextCandidate && !working && <small className="hdot-queue-cue">次に着手</small>}
+                {shownRank != null && item.waiting_request != null && <small className="hdot-queue-cue">確認待ち</small>}
+              </span>
             )}
             {workingSubs.length > 0 && !detailOpen && <QueueRowWorkingFaces item={item} subs={workingSubs} now={now} />}
-            {!detailOpen && rowNote && <span className="hdot-queue-note" data-over={rowNote === "目安超え"} data-signal={noteSub ? signalState(noteSub, now) : undefined}>{rowNote}</span>}
+            {!detailOpen && shownRank != null && lead && lead.title !== rankedPreview && (
+              <span className="mt-1 block w-full truncate text-xs">{lead.title}</span>
+            )}
+            {!detailOpen && shownRank != null && rankedPreview && rowNote && !rowNote.startsWith("次：") && (
+              <span className="hdot-queue-note" data-over={rowNote === "目安超え"} data-signal={noteSignal}>{rowNote}</span>
+            )}
             {!detailOpen && <QueueCleanupDisplay item={item} />}
           </button>
         {/* 操作の入口（…）の置き場所（sub 2017、2026-11-30 本人決定
@@ -21948,6 +22069,7 @@ export function App() {
                 isUnread={waitingIsUnread}
                 onDisplayCountChange={setHomeWaitingDisplayCount}
                 suppressEmptyMessage
+                yourTurn={Boolean(itemsQuery.data.today_progress)}
               />
             }
             liveSlot={

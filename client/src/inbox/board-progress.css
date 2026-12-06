@@ -262,7 +262,6 @@
 
 .hdot-queue-cue {
   display: inline-block;
-  margin-inline-start: 6px;
   font-size: 11px;
 }
 .hdot-queue-faces {
@@ -288,6 +287,13 @@
 }
 .hdot-step i {
   flex: none;
+}
+.hdot-queue-cues {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin-top: 4px;
 }
 .hdot-queue-cues:empty {
   display: none;
@@ -341,6 +347,7 @@ div:has(> main > .hdot-home) { --bg-grad: none; background-color: var(--bg); }
 }
 .hdot-you-head { width: 100%; min-height: 44px; text-align: start; }
 .hdot-you-head b { font: 900 60px/.9 var(--font-dot); }
+.hdot-you-title { font-size: 18px; font-weight: 700; line-height: 1.4; overflow-wrap: anywhere; }
 .hdot-you .vis-waiting-card,
 .hdot-you .vis-row-surface {
   background: transparent;
@@ -419,6 +426,8 @@ div:has(> main > .hdot-home) { --bg-grad: none; background-color: var(--bg); }
   --border: var(--rule);
   --dim: #6f6f6b;
   --faint: var(--dim);
+  --working-ink: var(--ink-2);
+  color: var(--ink);
   background: transparent;
   box-shadow: none;
 }
@@ -434,6 +443,18 @@ div:has(> main > .hdot-home) { --bg-grad: none; background-color: var(--bg); }
 .hdot-queue-cues .live-dot { animation: none; }
 .hdot-queue-faces :is(img,span[aria-hidden]) { background: var(--ink) !important; color: white !important; }
 .hdot-queue-count { flex: none; font: 900 18px/1 var(--font-dot); }
+.hdot-queue-count,.hdot-queue-chevron { color: var(--ink); }
+.hdot-queue-preview {
+  display: flex;
+  gap: 4px;
+  min-width: 0;
+  width: 100%;
+  margin-top: 5px;
+  color: var(--ink-2);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.hdot-queue-note { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hdot-queue-note,.hdot-detail-status { color: var(--ink-2); }
 
 .hdot-times dd b { font: 900 34px/1 var(--font-dot); }
