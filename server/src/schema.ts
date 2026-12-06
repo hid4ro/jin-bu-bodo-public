@@ -1137,6 +1137,13 @@ export const actionGroups = sqliteTable("action_groups", {
 // bar on the timeline. Subtasks are deleted together with their parent.
 // `priority` はサブタスク単位の優先度（未設定可）。`actionId` は所属
 // アクション（最大1つ、未所属は null）。
+export const SUBTASK_STAGES = ["todo", "working", "artifact", "review", "done"] as const;
+export const SUBTASK_EVENT_KINDS = [
+  "started", "step_planned", "step_done", "artifact", "report", "waiting_created",
+  "waiting_resolved", "returned", "suspended", "resumed", "done", "skipped",
+] as const;
+export const ESTIMATE_SOURCES = ["route_worktype", "route", "manual"] as const;
+
 export const subtasks = sqliteTable("subtasks", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   itemId: integer("item_id").notNull(),
@@ -1168,6 +1175,10 @@ export const subtasks = sqliteTable("subtasks", {
   // estMinutes は開始時に記録する推定時間（分、表示用。未記録は null
   // で表示しない）。バーの色は表示側が経過時間と推定から自動判定する。
   progressPct: integer("progress_pct"),
+  lastSignalAt: integer("last_signal_at"),
+  stage: text("stage", { enum: SUBTASK_STAGES }).notNull().default("todo"),
+  suspendReason: text("suspend_reason"),
+  estSource: text("est_source", { enum: ESTIMATE_SOURCES }),
   estMinutes: real("est_minutes"),
   // 件数方式の進捗（2026-11-18、Codex先生レビューで正に変更）：個数で
   // 数えられる作業は割合ではなく件数を正として保持し、割合は表示側が
@@ -1326,4 +1337,23 @@ export const workPresence = sqliteTable("work_presence", {
   updatedAt: integer("updated_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
+});
+
+export const subtaskSteps = sqliteTable("subtask_steps", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  subtaskId: integer("subtask_id").notNull().references(() => subtasks.id, { onDelete: "cascade" }),
+  ord: integer("ord").notNull(),
+  title: text("title").notNull(),
+  doneAt: integer("done_at"),
+  addedAfterStart: integer("added_after_start").notNull().default(0),
+  createdAt: integer("created_at").notNull(),
+});
+
+export const subtaskEvents = sqliteTable("subtask_events", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  subtaskId: integer("subtask_id").notNull().references(() => subtasks.id, { onDelete: "cascade" }),
+  kind: text("kind", { enum: SUBTASK_EVENT_KINDS }).notNull(),
+  atMs: integer("at_ms").notNull(),
+  actor: text("actor"),
+  detail: text("detail"),
 });
