@@ -951,7 +951,8 @@ export function InboxHome({
     // しまうため、常時確保で開閉時のスクロール位置補正を不要に
     // している（統合案 §6）。バー非表示中の再表示タブ（下端・
     // 中央の細いタブ）も同じ余白の中に収まる。
-    <div className={todayProgress ? `hdot-home pb-20${hasTurn ? " hdot-has-turn" : ""}` : "pb-20"}>
+    // 2026-12-07 赤いカードが無いときは今日すすんだ手を全幅に（処理中のカードだけ残る時を含む）
+    <div className={todayProgress ? `hdot-home pb-20${waitingCount > 0 ? " hdot-has-turn" : ""}` : "pb-20"}>
       {todayProgress && now && <>
         <header className="hdot-home-head"><h1>進捗ボード</h1><time>{boardClock(now)}</time></header>
         <TodayPanel today={todayProgress} now={now} />

@@ -495,6 +495,7 @@ div:has(> main > .hdot-home) { --bg-grad: none; background-color: var(--bg); }
   .hdot-home {
     display: grid;
     grid-template-columns: minmax(0, 1fr) 360px;
+    grid-template-rows: auto auto auto 1fr;
     gap: 0 28px;
     align-items: start;
   }
@@ -511,19 +512,26 @@ div:has(> main > .hdot-home) { --bg-grad: none; background-color: var(--bg); }
     margin-top: auto;
     padding-top: 16px;
   }
-  .hdot-home > #chapter-now {
+  .hdot-home.hdot-has-turn > #chapter-now {
     grid-area: 2 / 2;
     align-self: stretch;
     display: flex;
     flex-direction: column;
     margin-block-end: 0;
   }
-  .hdot-home > #chapter-now .hdot-you {
+  .hdot-home.hdot-has-turn > #chapter-now .hdot-you {
     flex: 1;
     margin-block: 0;
   }
-  .hdot-home > .hdot-main { grid-area: 3 / 1; }
-  .hdot-home > .hdot-side { grid-area: 3 / 2; }
+  .hdot-home > .hdot-main { grid-area: 4 / 1; }
+  .hdot-home > .hdot-side { grid-area: 3 / 2 / 5 / 3; }
+  .hdot-home:not(.hdot-has-turn) > #chapter-now {
+    grid-area: 3 / 1;
+    align-self: start;
+    display: block;
+    padding-top: 24px;
+    margin-block-end: 0;
+  }
   /* 第1章の下余白を3行目に移し、2行目のカードの高さをそろえる。 */
   .hdot-has-turn > :is(.hdot-main, .hdot-side) { padding-top: 24px; }
   .hdot-side .hdot-side-actions,
