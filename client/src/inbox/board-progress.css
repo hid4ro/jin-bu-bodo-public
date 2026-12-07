@@ -487,6 +487,56 @@ div:has(> main > .hdot-home) { --bg-grad: none; background-color: var(--bg); }
 @keyframes hdot-pop { from { transform: scale(0); } }
 @keyframes hdot-blink { 50% { opacity: .2; } }
 
+@media (width < 1024px) {
+  .hdot-home > :is(.hdot-main, .hdot-side) { display: contents; }
+}
+
+@media (min-width: 1024px) {
+  .hdot-home {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 360px;
+    gap: 0 28px;
+    align-items: start;
+  }
+  .hdot-home-head { grid-area: 1 / 1 / 2 / -1; }
+  .hdot-home > .hdot-today {
+    grid-area: 2 / 1 / 3 / -1;
+    align-self: stretch;
+    display: flex;
+    flex-direction: column;
+    margin-block: 0;
+  }
+  .hdot-home.hdot-has-turn > .hdot-today { grid-column-end: 2; }
+  .hdot-today .hdot-today-grid {
+    margin-top: auto;
+    padding-top: 16px;
+  }
+  .hdot-home > #chapter-now {
+    grid-area: 2 / 2;
+    align-self: stretch;
+    display: flex;
+    flex-direction: column;
+    margin-block-end: 0;
+  }
+  .hdot-home > #chapter-now .hdot-you {
+    flex: 1;
+    margin-block: 0;
+  }
+  .hdot-home > .hdot-main { grid-area: 3 / 1; }
+  .hdot-home > .hdot-side { grid-area: 3 / 2; }
+  /* 第1章の下余白を3行目に移し、2行目のカードの高さをそろえる。 */
+  .hdot-has-turn > :is(.hdot-main, .hdot-side) { padding-top: 24px; }
+  .hdot-side .hdot-side-actions,
+  .hdot-main .hdot-queue-panes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .hdot-side .hdot-side-actions > .lg\:col-span-2 { grid-column: 1 / -1; }
+  .hdot-main .hdot-queue-panes { gap: 24px; }
+  .hdot-you > ul { display: block; }
+  .hdot-you > ul > li + li { margin-block-start: 8px; }
+  .hdot-you .vis-waiting-card { padding-bottom: 12px; }
+}
+
 @media (max-width: 390px) {
   .hdot-tile { padding-inline: 8px; }
   .hdot-ring-row { gap: 4px; }

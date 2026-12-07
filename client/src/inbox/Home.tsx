@@ -714,8 +714,8 @@ export function InboxHome({
   // 入っているもののうち最も上に近いものを現在位置とする。第1章は
   // 両方0件だと描画自体が無く、件数の変化で出入りするため、件数
   // が変わるたびに観察対象を組み直す。
-  const chapter1Present =
-    waitingCount > 0 || waitingHasDisplay || unreadReportCount > 0;
+  const hasTurn = waitingCount > 0 || waitingHasDisplay;
+  const chapter1Present = hasTurn || unreadReportCount > 0;
   useEffect(() => {
     if (typeof IntersectionObserver === "undefined") return;
     const targets = new Map(
@@ -940,6 +940,9 @@ export function InboxHome({
         );
     }
   };
+  // 【2026-12-07 ひろむ「PC幅が間延び」】H-dot の広幅表示を2列にする。
+  const wrapColumn = (className: string, content: ReactNode) =>
+    todayProgress ? <div className={className}>{content}</div> : content;
   return (
     // 下端バー分の下余白を常時確保する（subtask 2000）：バーは
     // 高さ52pxで画面下端に固定されるため、本文末尾がバーに
@@ -948,7 +951,7 @@ export function InboxHome({
     // しまうため、常時確保で開閉時のスクロール位置補正を不要に
     // している（統合案 §6）。バー非表示中の再表示タブ（下端・
     // 中央の細いタブ）も同じ余白の中に収まる。
-    <div className={todayProgress ? "hdot-home pb-20" : "pb-20"}>
+    <div className={todayProgress ? `hdot-home pb-20${hasTurn ? " hdot-has-turn" : ""}` : "pb-20"}>
       {todayProgress && now && <>
         <header className="hdot-home-head"><h1>進捗ボード</h1><time>{boardClock(now)}</time></header>
         <TodayPanel today={todayProgress} now={now} />
@@ -1029,7 +1032,7 @@ export function InboxHome({
           「報告（未読）」の数字タップで全文一覧シートが直接開く
           （subtask 2034）ため、タイトル一覧は二重表示で不要と
           本人が判断した。未読の有無だけでは第1章は出ない。 */}
-      {(waitingCount > 0 || waitingHasDisplay) && (
+      {hasTurn && (
         <section
           id="chapter-now"
           ref={nowRef}
@@ -1042,7 +1045,7 @@ export function InboxHome({
               の見出しは見出し整理 subtask 2005／2007 で撤去済みで、
               第1章だけ残っていたのを本人指摘 2026-12-01 で揃えた）。
               章の名前は aria-label と章 id が引き続き担う。 */}
-          {(waitingCount > 0 || waitingHasDisplay) && (
+          {hasTurn && (
             <div className={todayProgress && waitingCount > 0 ? "hdot-you" : "mb-4"}>
               {/* 【段7-A-5、仕様 §10.8、subtask 1806】最長待ち時間は
                   要約帯のセルからこの見出しへ移した（分離方式：
@@ -1096,6 +1099,7 @@ export function InboxHome({
         </section>
       )}
 
+      {wrapColumn("hdot-main", <>
       {/* 第2章「進行中」（T1）：いま動いている人（緑タイル維持）と
           キューを1ブロックに統合する。キューが空なら手が空いたら
           プールの先頭をここに出す。
@@ -1123,7 +1127,9 @@ export function InboxHome({
         {queueSlot}
         {queueCount === 0 && poolHeadSlot}
       </section>
+      </>)}
 
+      {wrapColumn("hdot-side", <>
       {/* 第3章「今日」（T1）：今日の予定（リスト形式、時間・案件名・
           担当のみ）＋手が空いたらプール。今日の予定が無い日は
           予定の欄を1行に縮める。プールはキューがあるときにだけ
@@ -1297,6 +1303,7 @@ export function InboxHome({
           はタブ集約で第2章・第3章へ移したため、この位置の旧
           homeworkSlot は廃止した。 */}
       {sectionsSlot}
+      </>)}
 
       {/* 章へ飛ぶ下端バー（タブ集約T4・subtask 1861 → subtask 2000
           で画面下端の横並びバーへ作り替え）：フラグがON・要約帯が

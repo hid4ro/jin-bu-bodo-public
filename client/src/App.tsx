@@ -13992,7 +13992,7 @@ function NowNext({
           と一致）。スマホ幅では従来どおりキュー → サイドの順に
           1カラムで積み、詳細は行内に展開する（DOM 順は同じで、
           一覧のデータと行コンポーネントは単一のまま）。 */}
-      <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(360px,430px)] lg:items-start lg:gap-8">
+      <div className="hdot-queue-panes lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(360px,430px)] lg:items-start lg:gap-8">
       {/* キュー：先頭も含め全て同じ行形式。掴んで並べ替え。
           rank 順の一列で出し、作業中かどうかは行の発光とバッジ
           だけで区別する（subtask 612）。ブロック分けの小見出しは
@@ -22165,7 +22165,7 @@ export function App() {
               });
             }}
             sectionsSlot={
-              <div className="lg:grid lg:grid-cols-2 lg:items-start lg:gap-x-8">
+              <div className="hdot-side-actions lg:grid lg:grid-cols-2 lg:items-start lg:gap-x-8">
                 {/* アクション（サブタスクの束） */}
                 <div className="min-w-0 lg:col-span-2">
                   <ActionGroupsSection items={baseItems} now={now} />
