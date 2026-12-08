@@ -352,9 +352,9 @@ const itemCardBlock = blockOf(
 );
 
 describe("ItemCard のソース（展開時の構成）", () => {
-  test("56pxヘッダー：戻る＋「…」", () => {
+  test("56pxヘッダーは「…」を右端に残す", () => {
     expect(itemCardBlock).toContain("h-14");
-    expect(itemCardBlock).toContain("〈 対応待ち");
+    expect(itemCardBlock).not.toContain("対応待ち一覧へ戻る");
     expect(itemCardBlock).toContain('aria-label="その他の操作"');
     expect(itemCardBlock).toContain("確認用にコピー");
   });

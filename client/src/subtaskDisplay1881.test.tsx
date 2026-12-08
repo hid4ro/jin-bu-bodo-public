@@ -261,7 +261,7 @@ describe("W3：編集モードの gating（ソース）", () => {
   });
 });
 
-describe("W3：「0/1」＋高さ4pxの細いバー", () => {
+describe("サブタスクの開閉行と詳細の集計バー", () => {
   test("進捗バーは4px（h-1）の共用部品", () => {
     expect(itemDetailSource).toContain(
       "export function SubtaskProgressBar({",
@@ -276,7 +276,7 @@ describe("W3：「0/1」＋高さ4pxの細いバー", () => {
     expect(itemDetailSource).not.toContain("h-1.5 overflow-hidden");
   });
 
-  test("対応待ち詳細の開閉行の下に4pxバーが出る（描画）", () => {
+  test("対応待ち詳細では開閉行だけを出す（描画）", () => {
     const item = makeItem({ subtask_count: 1, subtask_done_count: 0 });
     const html = renderItemCard(item, {
       compact: true,
@@ -285,8 +285,7 @@ describe("W3：「0/1」＋高さ4pxの細いバー", () => {
       waitingResponse: { latestItem: item, onEditingChange: () => {} },
     });
     expect(html).toContain("サブタスク 0/1");
-    expect(html).toContain("サブタスク進捗 0/1");
-    expect(html).toContain('role="progressbar"');
+    expect(html).not.toContain('role="progressbar"');
   });
 
   test("0件のときは空のバーを出さない（描画）", () => {

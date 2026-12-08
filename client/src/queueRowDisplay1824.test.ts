@@ -1,34 +1,3 @@
-// subtask 1824（最終検品 sub 1811 の残差1・4＋本人の追加希望）の
-// 回帰テスト。
-//
-// 受け入れ条件：
-// 1. 進捗バーの凡例キャプション「濃い帯＝進捗（実績）・薄い帯＝
-//    経過の目安」は、詳細側などの SubtaskProgress に残る。
-//    キューの見出しの ⓘ（「キューの見方」シート）では、キュー行に
-//    出る実績と目安を説明する。
-// 2. 【subtask 2013 で置き換え】確認依頼のライフサイクル文は、
-//    当初はヒーロー案件の行でのみ出さない出し分け（1824）だった
-//    が、重複整理（三者一致2・6＋本人決定 C案1）でキュー行からは
-//    全面廃止し、詳細（QueueDetail）へ集約した。「次」（next_step
-//    表示）も同様に行から外し、詳細にだけ残す。ItemCard の
-//    compact（対応待ちカード、subtask 2007 の A1 表示）は対象外
-//    で残す。
-//    【C1（subtask 1904）で置き換え】「次」は1行だけ行へ戻した
-//    （三者面談の統合確定＋2026-11-29 本人決定）。ライフサイクル
-//    文と「応答を取り消す」は引き続き詳細だけ。行の「次」は
-//    NextStepText ではなく1行表示（先頭行＋truncate）にする。
-// 3. 「いま動いている人」の「作業中の担当割り当て N件」は、
-//    グループ見出しだけに一本化され、h2 横の注記は無い。
-// 4. 【subtask 1827 で置き換え】当初はキュー行の作業中表示を
-//    ライブ面タイルと同じ部品・視覚言語に寄せたが、本人が実機を
-//    見て「二重すぎ。色だけでいい」と指示したため、キュー行の
-//    作業中表示は色＋担当アイコンだけに絞った（QueueRowWorkingSub
-//    は廃止）。現在の受け入れ条件は
-//    queueWorkingColorOnly1827.test.ts 側で固定する。
-//    【sub 2017（2026-12-06、2026-11-30 くろにゃん案 回答①）で
-//    置き換え】作業中行の最下段は顔＋バーの1人1段の行になり、
-//    バーは太さ6・角丸・#9DB86A／#38422D のフラットな色へ変わった。
-//    待ち行にはバーを出さない（下の「キュー行の進捗バー」で固定）。
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -48,18 +17,13 @@ const queueRowBlock = blockOf(
   "function QueueRowView(",
   "const QueueRow = memo",
 );
-const workingFacesBlock = blockOf(
-  appSource,
-  "function QueueRowWorkingFaces(",
-  "// 成果物ファイル一覧の表示順",
-);
 const nowNextBlock = blockOf(appSource, "function NowNext(", "export function Timeline(");
 const peopleStripBlock = blockOf(appSource, "export function PeopleStrip(", "function AnimatedBarFill(");
 const boardSource = readFileSync(join(__dirname, "inbox/BoardProgress.tsx"), "utf-8");
 
 test("キューの見方と詳細は点と段を説明する", () => {
-  expect(nowNextBlock).toContain("キューの見方");
-  expect(nowNextBlock).toContain("最後の動き");
+  expect(queueRowBlock).toContain('label="キューの見方"');
+  expect(queueRowBlock).toContain("最後の動き");
   expect(boardSource).toContain('aria-label="段の履歴"');
 });
 
@@ -93,11 +57,11 @@ describe("ライフサイクル文と「次」の詳細集約（subtask 2013）"
     expect(queueRowBlock).toContain("item.next_title");
     // 全文の NextStepText は行に出さない（詳細だけ）。
     expect(queueRowBlock).not.toContain("<NextStepText");
-    // 1行だけ：先頭行を取り、truncate で切る。
+    // 先頭行だけを表示する。
     expect(queueRowBlock).toContain("firstNextLine(rowNextText)");
     expect(queueRowBlock).toContain("rowNextLine");
     expect(queueRowBlock).toContain("次：");
-    expect(queueRowBlock).toContain("truncate");
+    expect(queueRowBlock).toContain("hdot-queue-note");
   });
 
   test("ライフサイクルと「次」は詳細（QueueDetail）に残る", () => {
@@ -109,7 +73,7 @@ describe("ライフサイクル文と「次」の詳細集約（subtask 2013）"
     expect(queueDetailBlock).not.toContain("<WaitingLifecycleDisplay");
   });
 
-  test("ItemCard の compact（対応待ちカード）の A1 表示は対象外で残る", () => {
+  test("対応待ちでは受付時刻と取り消しの導線を残す", () => {
     expect(itemCardBlock).toContain("<WaitingLifecycleDisplay");
     expect(itemCardBlock).toContain("compact");
   });
@@ -121,37 +85,13 @@ describe("ライフサイクル文と「次」の詳細集約（subtask 2013）"
   });
 });
 
-describe("キャプション二重表示の解消（残差4）", () => {
-  test("件数はグループ見出しだけに出て、h2 横の注記は無い", () => {
-    expect(peopleStripBlock).toContain(
-      '作業中の担当割り当て <span>{workingEntries.length}件',
-    );
-    expect(peopleStripBlock).not.toContain(
-      "作業中の担当割り当て {workingEntries.length}件",
-    );
-  });
+test("いまの見出しとリングを残し、件数の副題と重複する点列を省く", () => {
+  expect(peopleStripBlock).toContain("<StepRing");
+  expect(peopleStripBlock).not.toContain("hdot-working-count");
+  expect(peopleStripBlock).not.toContain("<ActivityDots");
 });
 
-test("畳んだ作業中の行にだけ担当者の肖像がある", () => {
-  expect(queueRowBlock).toContain("<QueueRowWorkingFaces");
-  expect(queueRowBlock).toContain("workingSubs.length > 0 && !detailOpen");
-  expect(workingFacesBlock).toContain('data-signal={live ? "live"');
-  expect(queueRowBlock).toContain("<ItemSegments");
-  expect(queueRowBlock).toContain("queueProgressNote(noteSub");
-});
-
-describe("作業中表示（subtask 1827 で置き換え）", () => {
-  test("タイル同形ブロック（QueueRowWorkingSub）は廃止されている", () => {
-    expect(appSource).not.toContain("function QueueRowWorkingSub(");
-    expect(queueRowBlock).not.toContain("<QueueRowWorkingSub");
-  });
-
-  test("キュー行は担当アイコン（QueueRowWorkingFaces）だけを出す", () => {
-    expect(queueRowBlock).toContain("<QueueRowWorkingFaces");
-    expect(workingFacesBlock).toContain("<PersonAvatar");
-    // 名前・作業文・進捗はキュー行に出さない（1827 の受け入れ条件
-    // の詳細は queueWorkingColorOnly1827.test.ts で固定する）。
-    expect(workingFacesBlock).not.toContain("AnimatedNumber");
-    expect(workingFacesBlock).not.toContain("vis-live-track");
-  });
+test("キューの件数は見出しの右側に1つだけ出す", () => {
+  expect(nowNextBlock).toContain('キュー <small>{ranked.length}件</small>');
+  expect(nowNextBlock).not.toContain("workingAssignmentTotal");
 });

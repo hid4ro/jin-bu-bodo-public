@@ -627,10 +627,10 @@ describe("ライブタイルの進捗バー下詰め（sub 1978）", () => {
     };
   }
 
-  test("タイルは作業名と段と直近3時間の動きを表示する", () => {
+  test("タイルは作業名と段と最後の動きを表示する", () => {
     const html = renderPeopleStrip([assignment([liveSub({})])]);
     expect(html).toContain("テスト作業中");
-    expect(html).toContain("直近3時間の動き");
+    expect(html).not.toContain("直近3時間の動き");
     expect(html).toContain('data-signal="live"');
     expect(html).toContain("2/5");
   });
@@ -656,13 +656,13 @@ describe("ライブタイルの進捗バー下詰め（sub 1978）", () => {
     expect(html).not.toContain("作業中の担当割り当て");
   });
 
-  test("稼働未確認には最終確認からの分数が残る", () => {
+  test("稼働未確認は上段のシグナルに経過時間を出す", () => {
     const html = renderPeopleStrip([{
       ...assignment([liveSub({})]),
       presenceStale: true,
       presenceHeartbeatAt: new Date(NOW.getTime() - 20 * 60_000).toISOString(),
     }]);
-    expect(html).toContain("稼働未確認（最終確認 20分前）");
+    expect(html).toContain("20分 動きなし");
     expect(html).toContain('data-signal="stale"');
   });
 

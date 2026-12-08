@@ -140,13 +140,10 @@ describe("作業中の特大カードの廃止（段7-A-2・§10.4、本人の�
     expect(appSource).not.toContain('size="lead"');
   });
 
-  test("作業中の行は案件名の下に作業名を出す", () => {
-    expect(queueRowBlock).toContain("{lead.title}");
-    expect(queueRowBlock).toContain("{working && <span");
-    expect(queueRowBlock).toContain("<InboxWorkingBadge");
-    expect(queueRowBlock).toContain("<QueueRowWorkingFaces");
-    expect(queueRowBlock).not.toContain("<QueueRowWorkingSub");
-    expect(appSource).not.toContain("function QueueRowWorkingSub(");
+  test("案件名の下の状態行は1か所だけ", () => {
+    expect(queueRowBlock.match(/className="hdot-queue-note"/g)).toHaveLength(1);
+    expect(queueRowBlock).not.toContain("<InboxWorkingBadge");
+    expect(queueRowBlock).not.toContain("<QueueRowWorkingFaces");
   });
 
   test("キューは案件の完了件数と作業状態を表示する", () => {
@@ -207,14 +204,10 @@ describe("グリリンの直接ドラッグ（subtask 1842、並べ替えモー�
   });
 
   test("左端の独立ハンドル列と固定行の空スロットは廃止した", () => {
-    // ハンドルは左列の順位数字の真下のグリップへ一本化したため、
-    // 行の左端に別立てしていた w-9 のハンドル列と、固定行の
-    // 整列用だった空スロットはもう無い。グリップ自体は16pxの
-    // 小さな表示にする（sub 2017）。
     expect(queueRowBlock).not.toContain(
       '<span aria-hidden="true" className="w-9 shrink-0" />',
     );
     expect(queueRowBlock).toContain("draggable && !item.rank_locked");
-    expect(queueRowBlock).toContain("<GripIcon size={16} />");
+    expect(queueRowBlock).not.toContain("<GripIcon");
   });
 });

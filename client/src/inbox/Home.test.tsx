@@ -633,10 +633,13 @@ describe("5章構成（タブ集約T1・subtask 1975）", () => {
     unread?: number;
     queueCount?: number;
     waitingHasDisplay?: boolean;
+    hdot?: boolean;
   }): string {
     const noop = () => {};
     return renderToStaticMarkup(
       <InboxHome
+        todayProgress={opts.hdot ? { hands: [], done: 0, start_at: 0 } : undefined}
+        now={opts.hdot ? new Date(0) : undefined}
         waitingCount={opts.waiting ?? 0}
         workingCount={0}
         unreadReportCount={opts.unread ?? 0}
@@ -663,6 +666,22 @@ describe("5章構成（タブ集約T1・subtask 1975）", () => {
       />,
     );
   }
+
+  test("H-dotホームはキューと報告の件数を残して下部の章を省く", () => {
+    for (const queueCount of [0, 2]) {
+      const html = renderHome({ hdot: true, waiting: 2, unread: 1, queueCount });
+      expect(html).toContain("hdot-mini");
+      expect(html).toContain("ほか 1件を見る");
+      expect(html).toContain("キュー スロット");
+      for (const id of ["chapter-today", "chapter-reports", "chapter-items"]) {
+        expect(html).not.toContain(`id="${id}"`);
+      }
+      expect(html).not.toContain("今日スロット");
+      expect(html).not.toContain("本日報告スロット");
+      expect(html).not.toContain("プール先頭スロット");
+      expect(html).not.toContain("プールスロット");
+    }
+  });
 
   test("5章が固定順で並ぶ", () => {
     const html = renderHome({ waiting: 1, unread: 1 });

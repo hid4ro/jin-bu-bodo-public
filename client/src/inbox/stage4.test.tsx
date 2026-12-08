@@ -119,9 +119,9 @@ describe("段4の表示構造（ソース照合）", () => {
     expect(grids!.length).toBeGreaterThanOrEqual(4);
   });
 
-  test("作業中タイルは活動文2行省略＋「作業中・○分前に更新」の状態行", () => {
+  test("作業中タイルの作業名は2行まで表示する", () => {
     expect(app).toContain("line-clamp-2 text-[var(--text)]");
-    expect(app).toContain("作業中{updateLabel");
+    expect(app).not.toContain("hdot-tile-presence");
   });
 
   test("手が空いたらプールは1枚の面、最近の動きは面を持たない（subtask 1999）", () => {
@@ -179,7 +179,7 @@ describe("段4の表示構造（ソース照合）", () => {
   });
 
   test("作業中タイルは最後の動きと段のリングを表示する", () => {
-    expect(app).toContain("<LastSignal row={lead} now={now}");
+    expect(app).toContain("<LastSignal row={signalSub} now={now}");
     expect(app).toContain("<StepRing progress={lead?.board_progress}");
   });
 

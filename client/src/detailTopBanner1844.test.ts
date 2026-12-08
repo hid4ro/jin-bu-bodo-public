@@ -54,7 +54,7 @@ describe("詳細の頭の緑バナーの解消（subtask 1844）", () => {
     expect(queueRowBlock).not.toContain("<WaitingLifecycleDisplay");
     expect(queueRowBlock).not.toContain("<NextStepText");
     expect(queueRowBlock).toContain(
-      "{!detailOpen && <QueueCleanupDisplay item={item} />}",
+      "{!detailOpen && shownRank == null && <QueueCleanupDisplay item={item} />}",
     );
   });
 

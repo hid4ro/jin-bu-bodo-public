@@ -107,7 +107,7 @@ test("queue shows 21 item dots and no percentage even when all work used to read
   const sub = workingSub({ progress_pct: 5, board_progress: progress });
   const html = renderQueueRow(makeItem({ live_subtasks: [sub] }));
   expect(html).not.toContain("5%");
-  expect(html).toContain("作業中のサブタスク");
+  expect(html).not.toContain("作業中のサブタスク");
   expect(html).toContain("1/2件 完了");
   expect(html.match(/data-dot=/g)).toHaveLength(21);
 });
@@ -153,14 +153,14 @@ test("queue chooses the latest valid start and keeps its own last signal", () =>
     board_progress: { ...progress, last_signal_at: NOW.getTime() - 120_000 },
   });
   const invalid = workingSub({ id: 3, title: "無効な開始", start_at: "invalid" });
-  const html = renderQueueRow(makeItem({ live_subtasks: [earlier, invalid, later] }));
-  expect(html).toContain("後の作業");
+  const html = renderQueueRow(makeItem({ next_title: null, next_step: null, live_subtasks: [earlier, invalid, later] }));
+  expect(html).not.toContain("後の作業");
   expect(html).toContain("2分前");
   expect(html).not.toContain("先の作業");
   expect(html).not.toContain("無効な開始");
 });
 
-test("queue portraits use distinct main assignees and show their count", () => {
+test("queue omits faces and assignment counts when several people are working", () => {
   const live_subtasks = [
     workingSub({ id: 1, people: "はなちゃん" }),
     workingSub({ id: 2, people: null }),
@@ -168,8 +168,8 @@ test("queue portraits use distinct main assignees and show their count", () => {
     workingSub({ id: 4, people: "ひろむ" }),
   ];
   const html = renderQueueRow(makeItem({ live_subtasks }));
-  expect(html).toContain("作業中の担当：はなちゃん、みゅーちゃん");
-  expect(html).toMatch(/作業中(?:<[^>]+>)*[\s　]*2件/);
+  expect(html).not.toContain("作業中の担当");
+  expect(html).not.toContain("hdot-queue-cue");
 });
 
 test("queue recomputes when a signal changes during the same clock minute", () => {

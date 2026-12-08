@@ -184,57 +184,44 @@ describe("firstNextLine（「次」は先頭の1行だけ）", () => {
 });
 
 describe("畳んだキューカードの最終形（C1）", () => {
-  test("順位あり：タイトル・作業中バッジ・顔・「次」1行・バーがある", () => {
-    const html = renderQueueRow(
-      makeItem({ live_subtasks: [workingSub()] }),
-    );
-    expect(html).toContain("進捗ボード UI改善");
-    expect(html).toContain("作業中");
-    expect(html).toContain("作業中の担当：はなちゃん");
-    expect(html).toContain("次：");
-    expect(html).toContain("次のサブタスク名");
-    expect(html).toContain('data-signal="live"');
-    expect(html).toContain("1/2件 完了");
+  test("タイトル、完了数、ドット、状態行の順に出す", () => {
+    const row = new Window().document.createElement("div");
+    row.innerHTML = renderQueueRow(makeItem({ live_subtasks: [workingSub()] }));
+    expect(row.textContent).toContain("進捗ボード UI改善");
+    const count = row.querySelector(".hdot-queue-count")!;
+    expect(count.textContent).toBe("1/2");
+    const dots = count.parentElement!.nextElementSibling!;
+    expect(dots.className).toContain("hdot-item-segments");
+    expect(dots.nextElementSibling?.textContent).toBe("次：次のサブタスク名");
+    expect(row.querySelector(".hdot-queue-cues, .hdot-queue-faces")).toBeNull();
   });
 
-  test("ドット・次の手・状態の印と担当者を独立した行に置く", () => {
-    const document = new Window().document;
-    const row = document.createElement("div");
-    for (const working of [true, false]) {
-      row.innerHTML = renderQueueRow(makeItem({
-        waiting_request: openWaitingRequest,
-        live_subtasks: working ? [workingSub()] : [],
-      }), { isNextCandidate: !working });
-      const count = row.querySelector(".hdot-queue-count")!;
-      const header = count.parentElement!;
-      const dots = row.querySelector(".hdot-item-segments")!;
-      const preview = row.querySelector(".hdot-queue-preview")!;
-      const cues = row.querySelector(".hdot-queue-cues")!;
-
-      expect(header.nextElementSibling).toBe(dots);
-      expect(dots.nextElementSibling).toBe(preview);
-      expect(preview.nextElementSibling).toBe(cues);
-      expect(cues.textContent).toContain("確認待ち");
-      expect(cues.textContent).toContain(working ? "作業中" : "次に着手");
-      expect(header.textContent).not.toContain("確認待ち");
-      if (working) {
-        expect(cues.nextElementSibling).toBe(row.querySelector(".hdot-queue-faces")!);
-        expect(cues.nextElementSibling).not.toBeNull();
-      }
-    }
-
+  test("状態行は差し戻し、停滞、ひろむ待ち、目安超え、次の順で1つ", () => {
+    const element = new Window().document.createElement("div");
     const sub = workingSub();
-    row.innerHTML = renderQueueRow(makeItem({ live_subtasks: [{
-      ...sub,
+    const stale = {
+      ...sub, id: 20,
       board_progress: { ...sub.board_progress!, last_signal_at: NOW.getTime() - 3 * 3_600_000 },
-    }] }));
-    const staleLine = row.querySelector(".hdot-item-segments")!.nextElementSibling!;
-    expect(staleLine.textContent).toContain("止まってる？");
-    expect(staleLine.nextElementSibling).toBe(row.querySelector(".hdot-queue-cues")!);
-    expect(row.querySelector(".hdot-queue-preview")).toBeNull();
+    };
+    const over = { ...sub, id: 21, est_minutes: 1 };
+    const returned = { ...sub, id: 22, is_returned: true };
+    const check = (live_subtasks: LiveSub[], waiting: boolean, expected: string) => {
+      element.innerHTML = renderQueueRow(makeItem({
+        live_subtasks,
+        waiting_request: waiting ? openWaitingRequest : null,
+      }));
+      const notes = element.querySelectorAll(".hdot-queue-note");
+      expect(notes).toHaveLength(1);
+      expect(notes[0]?.textContent).toBe(expected);
+    };
+    check([stale, over, returned], true, "差し戻し");
+    check([stale, over], true, "止まってる？ 3時間 動きなし");
+    check([over], true, "ひろむ待ち");
+    check([over], false, "目安超え");
+    check([sub], false, "次：次のサブタスク名");
   });
 
-  test("順位あり：N/M・締切・固定中・「⚠ 確認が必要」が出ない", () => {
+  test("順位あり：N/M は残り、締切や固定中の補足を並べない", () => {
     const html = renderQueueRow(
       makeItem({
         live_subtasks: [workingSub()],
@@ -242,6 +229,7 @@ describe("畳んだキューカードの最終形（C1）", () => {
         rank_locked: true,
       }),
     );
+    expect(html).toContain(">1/2</b>");
     expect(html).not.toContain("サブタスク 1/2");
     expect(html).not.toContain("締切");
     expect(html).not.toContain("固定中");
@@ -260,7 +248,7 @@ describe("畳んだキューカードの最終形（C1）", () => {
     expect(html).not.toContain("三行目");
   });
 
-  test("順位あり：「次に着手」の印の行は着手可の先頭を指す", () => {
+  test("次の着手候補は状態行で着手可の先頭を示す", () => {
     const html = renderQueueRow(
       makeItem({
         next_title: "次のサブタスク名",
@@ -268,33 +256,19 @@ describe("畳んだキューカードの最終形（C1）", () => {
       }),
       { isNextCandidate: true },
     );
-    expect(html).toContain("次に着手");
+    expect(html).not.toContain("次に着手");
     expect(html).toContain("着手可のサブタスク");
     expect(html).not.toContain("次のサブタスク名");
   });
 
-  test("未回答の確認依頼がある時だけタイトル横に「確認待ち」の印", () => {
-    const withRequest = renderQueueRow(
-      makeItem({
-        waiting_request_id: "r1",
-        waiting_request: openWaitingRequest,
-        waiting_listed: true,
-        waiting_lifecycle: awaitingLifecycle,
-      }),
-    );
-    expect(withRequest).toContain("確認待ち");
-    const withoutRequest = renderQueueRow(makeItem({}));
-    expect(withoutRequest).not.toContain("確認待ち");
-  });
-
-  test("サブタスクが存在しない行に作業状態が出ない", () => {
-    const html = renderQueueRow(makeItem({}));
+  test("次の手も作業も無い行は状態行を出さない", () => {
+    const html = renderQueueRow(makeItem({ next_title: null, next_step: null }));
     expect(html).not.toContain("hdot-queue-note");
   });
 
   test("旧進捗と見積もりがなくても作業中なら最後の動きが出る", () => {
     const html = renderQueueRow(
-      makeItem({ live_subtasks: [workingSub({ progress_pct: null })] }),
+      makeItem({ next_title: null, next_step: null, live_subtasks: [workingSub({ progress_pct: null })] }),
     );
     expect(html).toContain('data-signal="live"');
     expect(html).toContain("10分前");
@@ -312,6 +286,8 @@ describe("畳んだキューカードの最終形（C1）", () => {
     });
     const liveSubs = [earlier, primary];
     const item = makeItem({
+      next_title: null,
+      next_step: null,
       live_subtasks: liveSubs,
       subtasks: liveSubs.map((live) => detailSub(live)),
     });
@@ -368,14 +344,11 @@ describe("畳んだキューカードの最終形（C1）", () => {
     expect(detail).toContain('aria-current="step"');
   });
 
-  test("未着手のサブタスクだけの待ち行にはバーが出ない（sub 2017）", () => {
-    // sub 2017（2026-11-30 くろにゃん案 回答①、設計書⑥-②）：
-    // 待ち行にはバーを出さない。旧仕様の「未着手のサブタスクにも
-    // 0% のバーが出る」はこの決定で置き換えた。バーは作業中行の
-    // 最下段（顔＋バー）だけに出す。
+  test("未着手のサブタスクは次の手を1行で示す", () => {
     const sub = detailSub(workingSub({ start_at: null, progress_pct: null }));
     const html = renderQueueRow(makeItem({ subtasks: [sub] }));
-    expect(html).not.toContain("hdot-queue-note");
+    expect(html).toContain("次：次のサブタスク名");
+    expect(html).not.toContain('role="progressbar"');
   });
 
   test("展開時の「応答を取り消す」は畳んだ行に出ない", () => {
@@ -468,7 +441,7 @@ describe("畳んだキューカードのソース文面（C1）", () => {
 describe("§2.2・§3 の段と動き（旧進捗率に依存しない）", () => {
   test.each([0, 40, 150, -20, null])("旧記録 %s でも作業中の信号は実際の時刻", (progress_pct) => {
     const sub = workingSub({ progress_pct });
-    const html = renderQueueRow(makeItem({ live_subtasks: [sub] }));
+    const html = renderQueueRow(makeItem({ next_title: null, next_step: null, live_subtasks: [sub] }));
     expect(html).toContain('data-signal="live"');
     expect(html).toContain("10分前");
   });
@@ -483,21 +456,21 @@ describe("§2.2・§3 の段と動き（旧進捗率に依存しない）", () =
     expect(html).toContain("止まってる？ 3時間 動きなし");
   });
 
-  test("同時に開始した作業のうち小さいIDの作業名と信号を選ぶ", () => {
+  test("次の手が無い場合は同時に開始した作業のうち小さいIDの信号を選ぶ", () => {
     const first = workingSub({ id: 2, title: "先に表示する作業" });
     const second = workingSub({
       id: 3, title: "後ろの作業",
       board_progress: { ...first.board_progress!, last_signal_at: NOW.getTime() - 40 * 60_000 },
     });
-    const html = renderQueueRow(makeItem({ live_subtasks: [second, first] }));
-    expect(html).toContain("先に表示する作業");
+    const html = renderQueueRow(makeItem({ next_title: null, next_step: null, live_subtasks: [second, first] }));
+    expect(html).not.toContain("先に表示する作業");
     expect(html).toContain("10分前");
     expect(html).not.toContain("後ろの作業");
     expect(html).not.toContain("40分前");
   });
 
   test("未着手や完了だけの案件は件数を出し、作業中の信号は出さない", () => {
-    const item = makeItem({ subtask_count: 2 });
+    const item = makeItem({ subtask_count: 2, next_title: null, next_step: null });
     for (const [done, total] of [[1, 2], [2, 2]] as const) {
       const html = renderQueueRow({ ...item, subtask_count: total, subtask_done_count: done });
       expect(html).toContain(`${done}/${total}件 完了`);

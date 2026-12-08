@@ -103,7 +103,7 @@ describe("ライブの緑面化（段7-A-3・§10.5）", () => {
   test("最後の動きからタイル状態を決める", () => {
     expect(appSource).toContain('entry.liveSubs.some((sub) => signalState(sub, now) === "stale")');
     expect(renderCardBlock).toContain('state === "live"');
-    expect(renderCardBlock).toContain("止まってる？");
+    expect(renderCardBlock).not.toContain("hdot-tile-presence");
     expect(renderCardBlock).toContain("<LastSignal");
   });
 

@@ -328,6 +328,8 @@
 div:has(> main > .hdot-home) { --bg-grad: none; background-color: var(--bg); }
 .hdot-home { background: var(--bg); }
 .hdot-section-heading { margin-block: 20px 8px; font-size: 16px; font-weight: 700; }
+.hdot-queue-heading { display: flex; justify-content: space-between; align-items: baseline; }
+.hdot-queue-heading small { color: var(--dim); font-size: 12px; font-weight: 400; }
 .hdot-working-count { margin-bottom: 6px; }
 .hdot-home-head time { font: 900 17px/1 var(--font-dot); }
 .hdot-axis, .hdot-events time, .hdot-stages time { font: 500 10px/1.4 var(--font-time); }
@@ -488,7 +490,7 @@ div:has(> main > .hdot-home) { --bg-grad: none; background-color: var(--bg); }
 @keyframes hdot-blink { 50% { opacity: .2; } }
 
 @media (width < 1024px) {
-  .hdot-home > :is(.hdot-main, .hdot-side) { display: contents; }
+  .hdot-home > .hdot-main { display: contents; }
 }
 
 @media (min-width: 1024px) {
@@ -523,23 +525,20 @@ div:has(> main > .hdot-home) { --bg-grad: none; background-color: var(--bg); }
     flex: 1;
     margin-block: 0;
   }
-  .hdot-home > .hdot-main { grid-area: 4 / 1; }
-  .hdot-home > .hdot-side { grid-area: 3 / 2 / 5 / 3; }
+  .hdot-home > .hdot-main { grid-area: 4 / 1 / 5 / -1; }
   .hdot-home:not(.hdot-has-turn) > #chapter-now {
-    grid-area: 3 / 1;
+    grid-area: 3 / 1 / 4 / -1;
     align-self: start;
     display: block;
     padding-top: 24px;
     margin-block-end: 0;
   }
-  /* 第1章の下余白を3行目に移し、2行目のカードの高さをそろえる。 */
-  .hdot-has-turn > :is(.hdot-main, .hdot-side) { padding-top: 24px; }
-  .hdot-side .hdot-side-actions,
+  /* 下の段に余白を持たせ、上の2枚のカードの高さをそろえる。 */
+  .hdot-has-turn > .hdot-main { padding-top: 24px; }
   .hdot-main .hdot-queue-panes {
     grid-template-columns: minmax(0, 1fr);
+    gap: 24px;
   }
-  .hdot-side .hdot-side-actions > .lg\:col-span-2 { grid-column: 1 / -1; }
-  .hdot-main .hdot-queue-panes { gap: 24px; }
   .hdot-you > ul { display: block; }
   .hdot-you > ul > li + li { margin-block-start: 8px; }
   .hdot-you .vis-waiting-card { padding-bottom: 12px; }

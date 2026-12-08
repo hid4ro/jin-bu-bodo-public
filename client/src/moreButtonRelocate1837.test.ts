@@ -69,15 +69,13 @@ const heroOpsBlock = blockOf(
 );
 
 describe("… ボタンの置き場所移し（subtask 1837、sub 2017）", () => {
-  test("キュー行の左列に … は無く、順位数字とその真下のグリップだけがある", () => {
+  test("キュー行の左列に … は無く、順位数字だけがある", () => {
     // 左列（順位＋グリップ）からボタン（</button>）までの範囲に
     // … の IconButton は無い。
     expect(queueLeftColumnBlock).not.toContain("<IconButton");
     const rankIdx = queueLeftColumnBlock.indexOf("<InboxRankNumber");
-    const gripIdx = queueLeftColumnBlock.indexOf("<GripIcon");
     expect(rankIdx).toBeGreaterThanOrEqual(0);
-    expect(gripIdx).toBeGreaterThan(rankIdx);
-    expect(queueLeftColumnBlock).toContain("GripIcon size={16}");
+    expect(queueLeftColumnBlock).not.toContain("<GripIcon");
   });
 
   test("畳んだ行の … は右上（タイトルと上端をそろえた右端列）にある", () => {

@@ -405,8 +405,8 @@ describe("処方③：「…」の集約", () => {
     const start = appSource.indexOf('aria-label="その他の操作"');
     const end = appSource.indexOf("const waitingSummary", start);
     const menu = appSource.slice(start, end);
-    // 確認用にコピー＋前へ／後ろへ／編集の4項目。
-    expect((menu.match(/role="menuitem"/g) ?? []).length).toBe(4);
+    // 共通4項目とホームの「くわしい情報」。
+    expect(menu.match(/role="menuitem"/g)).toHaveLength(5);
     expect(menu).toContain("確認用にコピー");
     expect(menu).toContain("前へ");
     expect(menu).toContain("後ろへ");
@@ -441,7 +441,7 @@ describe("処方③：タイトル下の副題", () => {
 });
 
 describe("処方③：サブタスクの開閉行", () => {
-  test("対応待ち詳細では「サブタスク 0/1 ›」＋4pxの細いバー（W3）", () => {
+  test("対応待ち詳細では「サブタスク 0/1 ›」を開ける", () => {
     const item = makeItem({ subtask_count: 1, subtask_done_count: 0 });
     const html = renderItemCard(item, {
       compact: true,
@@ -451,10 +451,7 @@ describe("処方③：サブタスクの開閉行", () => {
     });
     expect(html).toContain("サブタスク 0/1");
     expect(html).toContain("サブタスク（0/1）");
-    // 【item 69 subtask 1881、W3】開閉行の下に「0/1」と高さ4pxの
-    // 細いバー1本を残す（統合決定）。特大の数字は出ない。
-    expect(html).toContain('role="progressbar"');
-    expect(html).toContain("サブタスク進捗 0/1");
+    expect(html).not.toContain('role="progressbar"');
     expect(html).not.toContain("vis-num");
     expect(html).not.toContain("font-size:40");
     expect(html).not.toContain("▸ サブタスクを表示");
@@ -518,13 +515,8 @@ describe("処方④：色と余白", () => {
     expect(html).toContain("mt-5 border-t border-[var(--border)] pt-3");
   });
 
-  test("ライフサイクルの段は線なしで小さい（ソース）", () => {
-    expect(appSource).toContain(
-      'className="vis-lifecycle mt-2 flex items-center py-1"',
-    );
-    expect(appSource).not.toContain(
-      'className="vis-lifecycle mt-2 flex items-center border-y',
-    );
+  test("展開したカードはライフサイクルの段を描かない", () => {
+    expect(appSource).not.toContain("WAITING_LIFECYCLE_STEPS");
   });
 
   test("ヘッダーの下境界が無い（ソース）", () => {

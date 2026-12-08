@@ -42,38 +42,19 @@ appSource,
 );
 
 describe("対応待ちビューの戻る導線（subtask 1863）", () => {
-test("確認タブの先頭に概要へ戻るボタンがある", () => {
-expect(confirmTabBlock).toContain(
-'<InboxBackButton onBack={() => setTab("概要")} />',
-);
-expect(confirmTabBlock).toContain(
-'<section aria-label="対応待ちの確認"',
-);
+test("概要に戻る導線を確認タブから待ち一覧に渡す", () => {
+  expect(confirmTabBlock).toContain('onBackToOverview={() => setTab("概要")}');
+  expect(confirmTabBlock).toContain('<section aria-label="対応待ちの確認"');
 });
 
-test("戻るボタンはバナー・件数表示より前（画面の先頭）にある", () => {
-const backIdx = confirmTabBlock.indexOf("<InboxBackButton");
-const bannerIdx = confirmTabBlock.indexOf(
-"<PendingWaitingBannerDisplay />",
-);
-// 【見出し整理・subtask 2005／2007、2026-11-30 本人訂正】
-// 「対応待ち」の見出し文字は付けないため、見出しの代わりに
-// 件数表示（{waitingItems.length}）の位置で順序を確認する。
-const headingIdx = confirmTabBlock.indexOf("{waitingItems.length}");
-expect(backIdx).toBeGreaterThanOrEqual(0);
-expect(bannerIdx).toBeGreaterThan(backIdx);
-expect(headingIdx).toBeGreaterThan(backIdx);
-});
-
-test("戻る導線は検証・一覧タブと同じ「← 概要へ戻る」", () => {
-expect(otherScreensSource).toContain('aria-label="概要へ戻る"');
-// 矢印は SVG（ArrowLeftIcon）で、文言は「概要へ戻る」。
-    expect(otherScreensSource).toContain("<ArrowLeftIcon");
-    expect(otherScreensSource).toContain("概要へ戻る");
-// App.tsx 側でも予定・検証・一覧タブが同じボタンを使っていること。
-expect(appSource).toContain(
-'<InboxBackButton onBack={() => setTab("概要")} />',
-);
+test("カードを開くと同じ先頭のピルが一覧へ戻る", () => {
+  const list = blockOf(appSource, "export function WaitingList(", "async function copyToClipboard(");
+  expect(list).toContain('label={effectiveExpandedId == null ? undefined : "対応待ち"}');
+  expect(list).toContain("setWaitingExpandedId(null)");
+  expect(list).toMatch(/\{backPill\}\s*\{header\}\s*<ul/);
+  expect(appSource).not.toContain('aria-label="対応待ち一覧へ戻る"');
+  expect(otherScreensSource).toContain('label = "概要へ戻る"');
+  expect(otherScreensSource).toContain("<ArrowLeftIcon");
 });
 
 test("対応待ちの中身（バナー・見出し・まとめてコピー・一覧）は残る", () => {

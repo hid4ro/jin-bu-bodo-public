@@ -117,7 +117,7 @@ describe("ワイド時のはみ出し防止（stage 2 の残り）", () => {
     // 自体を行に出さなくなったため、行側のはみ出し要因は消えた。
     // 作業文の折り返しは「いま動いている人」のタイル側
     // （line-clamp-2）が担う。
-    expect(source).toContain("<QueueRowWorkingFaces");
+    expect(source).not.toContain("<QueueRowWorkingFaces");
     expect(source).not.toContain("<QueueRowWorkingSub");
   });
 

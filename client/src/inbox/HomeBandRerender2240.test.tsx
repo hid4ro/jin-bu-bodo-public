@@ -60,7 +60,11 @@ type BandCounts = {
   unread: number;
 };
 
-function renderHome(root: Root, counts: BandCounts): void {
+function renderHome(
+  root: Root,
+  counts: BandCounts,
+  overrides?: Partial<Parameters<typeof InboxHome>[0]>,
+): void {
   const noop = () => {};
   act(() => {
     root.render(
@@ -88,6 +92,7 @@ function renderHome(root: Root, counts: BandCounts): void {
         todayPlansSlot: null,
         poolSlot: null,
         todayReportsSlot: null,
+        ...overrides,
       }),
     );
   });
@@ -150,6 +155,29 @@ function mountHome(counts: BandCounts): {
 
 afterEach(() => {
   document.body.innerHTML = "";
+});
+
+test("H-dot の下端バーは今日・報告・案件と検証の画面を開く", () => {
+  const counts = { waiting: 0, working: 0, unread: 1 };
+  const { container, root } = mountHome(counts);
+  const opened: string[] = [];
+  try {
+    renderHome(root, counts, {
+      todayProgress: { hands: [], done: 0, start_at: 0 },
+      now: new Date(0),
+      onOpenPlans: () => opened.push("今日"),
+      onOpenReportsTab: () => opened.push("報告"),
+      onOpenValidation: () => opened.push("案件と検証"),
+    });
+    for (const label of ["今日", "報告", "案件と検証"]) {
+      const tab = container.querySelector<HTMLButtonElement>(`button[aria-label="「${label}」の章へ移動"]`);
+      expect(tab).not.toBeNull();
+      act(() => { tab!.click(); });
+    }
+    expect(opened).toEqual(["今日", "報告", "案件と検証"]);
+  } finally {
+    act(() => root.unmount());
+  }
 });
 
 describe("要約帯：マウント後の件数変化でもサイズは値に追従する（subtask 2240）", () => {

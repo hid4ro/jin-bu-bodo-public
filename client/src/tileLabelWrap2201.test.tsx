@@ -26,7 +26,6 @@ import {
   afterAll,
   afterEach,
   beforeAll,
-  describe,
   expect,
   test,
 } from "bun:test";
@@ -142,47 +141,12 @@ afterEach(() => {
   }
 });
 
-function spansWith(text: string): HTMLSpanElement[] {
-  return Array.from(container!.querySelectorAll("span")).filter((s) =>
-    (s.textContent ?? "").includes(text),
-  );
-}
+test("いまのタイルは作業名、シグナルと進捗を表示する", () => {
+  renderStrip([assignment()]);
 
-describe("タイル下段ラベルの潰れ防止（subtask 2201）", () => {
-  test("段と長い所在状態が両方読める", () => {
-    renderStrip([assignment()]);
-
-    // 左の進捗表示：目安の数字（vis-num）が shrink-0 で潰れない。
-    const num = container!.querySelector(".hdot-ring-value");
-    expect(num?.textContent).toContain("2/5段");
-
-    // 右の状態文：最長形（「活動文が古い」まで含む）が出ていること。
-    const status = spansWith("活動文が古い")
-      .filter((s) => (s.textContent ?? "").startsWith("作業中"))
-      .at(0);
-    expect(status).toBeDefined();
-    expect(status!.textContent).toContain("更新");
-    // 状態文は縮小を担う側：shrink-0 を持たず、min-w-0 で縮める。
-    expect(status!.className).not.toContain("shrink-0");
-    expect(status!.className).toContain("min-w-0");
-
-  });
-
-  test("旧記録があっても段と所在状態が両方読める", () => {
-    renderStrip([
-      assignment({
-        liveSubs: [liveSub({ progress_pct: 40 })],
-      }),
-    ]);
-
-    const num = container!.querySelector(".hdot-ring-value");
-    expect(num?.textContent).toContain("2/5段");
-
-    const status = spansWith("活動文が古い")
-      .filter((s) => (s.textContent ?? "").startsWith("作業中"))
-      .at(0);
-    expect(status).toBeDefined();
-    expect(status!.className).toContain("min-w-0");
-    expect(status!.className).not.toContain("shrink-0");
-  });
+  expect(container!.querySelector(".hdot-ring-value")?.textContent).toContain("2/5段");
+  expect(container!.querySelector(".hdot-tile-task")?.textContent).toBe("グロー同期C：前提実装");
+  expect(container!.querySelector(".hdot-tile-task .line-clamp-2")).not.toBeNull();
+  expect(container!.querySelector(".hdot-tile-head .hdot-signal")).not.toBeNull();
+  expect(container!.querySelector(".hdot-tile-presence")).toBeNull();
 });

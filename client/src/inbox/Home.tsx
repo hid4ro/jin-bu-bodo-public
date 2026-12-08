@@ -783,6 +783,11 @@ export function InboxHome({
   // 無ければ先頭へ戻る（第1章は両方0件だと描画自体が無く、その
   // 情報は要約帯に残っているため）。
   const jumpToChapter = (chapterId: ChapterRailId) => {
+    if (todayProgress) {
+      if (chapterId === "chapter-today") return onOpenPlans();
+      if (chapterId === "chapter-reports") return onOpenReportsTab();
+      if (chapterId === "chapter-items") return onOpenValidation();
+    }
     if (typeof document === "undefined") return;
     const existing = new Set(
       ["chapter-now", "chapter-progress", "chapter-today", "chapter-reports", "chapter-items"].filter(
@@ -814,7 +819,7 @@ export function InboxHome({
     writeRailEnabled(true);
   };
   // レールはフラグがON・要約帯が画面外・重なり表示なしのときだけ出す。
-  const railVisible = railEnabled && !bandVisible && !overlayOpen;
+  const railVisible = railEnabled && (Boolean(todayProgress) || !bandVisible) && !overlayOpen;
   // 再表示タブはフラグが OFF の間だけ出す（subtask 1998）。要約帯が
   // 見えている最上部でも出す：隠した直後に最上部へ戻っても、その場
   // で戻せることが目的のため。シート／フォーム表示中はレールと
@@ -1124,13 +1129,12 @@ export function InboxHome({
           </button>
         </div>}
         {liveSlot}
-        {todayProgress && <h2 className="hdot-section-heading">キュー</h2>}
         {queueSlot}
-        {queueCount === 0 && poolHeadSlot}
+        {!todayProgress && queueCount === 0 && poolHeadSlot}
       </section>
       </>)}
 
-      {wrapColumn("hdot-side", <>
+      {!todayProgress && <>
       {/* 第3章「今日」（T1）：今日の予定（リスト形式、時間・案件名・
           担当のみ）＋手が空いたらプール。今日の予定が無い日は
           予定の欄を1行に縮める。プールはキューがあるときにだけ
@@ -1148,7 +1152,6 @@ export function InboxHome({
           今日
         </h2>
         {/* 次の締切（subtask 1999、統合案 §5-1 の本人決定 C）：
-            締切セクション自体は現位置（最近の動きの下）のまま、
             ここには最も近い1件だけを1行で出す。タップで締切
             セクションへ飛ぶ。残り日数は暦日ベース（todayPlans.ts
             の calendarDaysUntil が基準）。 */}
@@ -1297,14 +1300,8 @@ export function InboxHome({
         </div>
       </section>
 
-      {/* 下部セクション群（アクション／最近の動き／締切が近い）は
-          現行のままホームの下に残す（タブ集約T1では章への組み替え
-          をしない。タブの中身ではないホーム固有の欄のため、5章の
-          後ろに置く形で機能を残す）。宿題一覧（手が空いたらプール）
-          はタブ集約で第2章・第3章へ移したため、この位置の旧
-          homeworkSlot は廃止した。 */}
       {sectionsSlot}
-      </>)}
+      </>}
 
       {/* 章へ飛ぶ下端バー（タブ集約T4・subtask 1861 → subtask 2000
           で画面下端の横並びバーへ作り替え）：フラグがON・要約帯が

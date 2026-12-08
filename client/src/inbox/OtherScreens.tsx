@@ -9,17 +9,23 @@ import { ArrowLeftIcon } from "./ActionSheet";
 // （§9.4）。一覧・検証の側には「概要へ戻る」ボタンを置き、
 // 下部バーの概要以外にも戻る導線を残す。
 
-export function InboxBackButton({ onBack }: { onBack: () => void }) {
+export function InboxBackButton({
+  onBack,
+  label = "概要へ戻る",
+}: {
+  onBack: () => void;
+  label?: string;
+}) {
   return (
     <button
       type="button"
       onClick={onBack}
-      aria-label="概要へ戻る"
+      aria-label={label}
       className="mb-3 inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface-raised)] px-3 py-1.5 text-xs font-bold text-[var(--text)]"
     >
       {/* 矢印は文字グリフではなく SVG（段5・§8.2、subtask 1799）。 */}
       <ArrowLeftIcon size={14} />
-      概要へ戻る
+      {label}
     </button>
   );
 }

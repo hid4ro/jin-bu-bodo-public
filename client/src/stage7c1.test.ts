@@ -65,7 +65,7 @@ describe("カウントアップと光の流れ（7C-2）", () => {
   });
 
   test("ライブ面とサブタスクの詳細は同じ最後の動きを使う", () => {
-    expect(appSource).toContain("<LastSignal row={lead} now={now}");
+    expect(appSource).toContain("<LastSignal row={signalSub} now={now}");
     expect(appSource).toContain("<BoardSubtaskDetail key={lead.id}");
   });
 

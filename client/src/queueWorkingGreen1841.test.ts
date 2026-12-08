@@ -47,11 +47,6 @@ const queueRowBlock = blockOf(
   "function QueueRowView(",
   "const QueueRow = memo",
 );
-const facesBlock = blockOf(
-  appSource,
-  "function QueueRowWorkingFaces(",
-  "// 成果物ファイル一覧の表示順",
-);
 
 describe("作業中キュー行の緑面（subtask 1841）", () => {
   test(".working-face が深いオリーブ #222A1C のフラットな面になる", () => {
@@ -127,12 +122,9 @@ describe("作業中キュー行の緑面（subtask 1841）", () => {
     expect(queueRowBlock).not.toContain("var(--live-grad)");
   });
 
-  test("情報量は増やさない（担当アイコン＋作業中バッジのまま）", () => {
-    expect(queueRowBlock).toContain("<QueueRowWorkingFaces");
-    expect(queueRowBlock).toContain("<InboxWorkingBadge");
-    expect(facesBlock).toContain("<PersonAvatar");
-    expect(facesBlock).not.toContain("AnimatedNumber");
-    expect(facesBlock).not.toContain("vis-live-track");
+  test("作業中の緑面に担当アイコンとバッジを重ねない", () => {
+    expect(queueRowBlock).not.toContain("<QueueRowWorkingFaces");
+    expect(queueRowBlock).not.toContain("<InboxWorkingBadge");
   });
 
   test("順位数字は作業中だけ薄い緑・それ以外は tone=ink の統一", () => {

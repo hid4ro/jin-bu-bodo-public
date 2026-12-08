@@ -186,10 +186,10 @@ describe("ライブタイルの文面（subtask 2114）", () => {
     expect(text).toContain("2/5段");
     expect(text).toContain("10分前");
     // 更新漏れの検知マーカーが出る。
-    expect(text).toContain("活動文が古い");
+    expect(text).not.toContain("活動文が古い");
     // 更新時刻ラベルは古い活動文の時刻ではなく lead の更新時刻。
     expect(text).not.toContain("22:05");
-    expect(text).toContain("30分前に更新");
+    expect(text).not.toContain("30分前に更新");
   });
 
   test("旧記録があっても進捗は段で表す", () => {
@@ -242,13 +242,12 @@ describe("ライブタイルの文面（subtask 2114）", () => {
     expandSubRoster();
     const text = container!.textContent ?? "";
     expect(text).toContain("差分をレビュー中");
-    // タイルの状態行と名簿行の両方にハートビート時刻が出る。
-    expect(text.match(/10分前に更新/g)?.length).toBe(2);
+    // 名簿行にハートビート時刻が出る。
+    expect(text.match(/10分前に更新/g)?.length).toBe(1);
     // lead の時刻も古い保存文の時刻も出ない。
     expect(text).not.toContain("30分前に更新");
     expect(text).not.toContain("22:05");
-    // 更新漏れの検知マーカーは引き続き出る。
-    expect(text).toContain("活動文が古い");
+    expect(text).not.toContain("活動文が古い");
   });
 
   test("保存分が無い新規 live 作業でも名簿行の更新時刻に lead の時刻が出る（sub 2177 必修正2）", () => {
@@ -267,7 +266,7 @@ describe("ライブタイルの文面（subtask 2114）", () => {
     );
     expandSubRoster();
     const text = container!.textContent ?? "";
-    // タイルの状態行と名簿行の両方に lead の時刻が出る。
-    expect(text.match(/30分前に更新/g)?.length).toBe(2);
+    // 名簿行に lead の時刻が出る。
+    expect(text.match(/30分前に更新/g)?.length).toBe(1);
   });
 });

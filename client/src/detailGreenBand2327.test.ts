@@ -68,8 +68,8 @@ describe("展開時の空の緑帯の解消（subtask 2327）", () => {
 
   test("畳んだ行の中身の出し分けは従来どおり（!detailOpen で出る）", () => {
     expect(queueRowBlock).toContain(
-      "{!detailOpen && <QueueCleanupDisplay item={item} />}",
+      "{!detailOpen && shownRank == null && <QueueCleanupDisplay item={item} />}",
     );
-    expect(queueRowBlock).toContain("workingSubs.length > 0 && !detailOpen");
+    expect(queueRowBlock).toContain("!detailOpen && rowNote");
   });
 });

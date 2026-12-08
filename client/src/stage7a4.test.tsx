@@ -229,7 +229,7 @@ describe("詳細ヘッダー（統合案イ・ソース）", () => {
     expect(appSource).toContain(
       "const detailOpen = expanded && !suppressInlineDetail;",
     );
-    expect(appSource).toContain("workingSubs.length > 0 && !detailOpen");
+    expect(appSource).toContain("!detailOpen && rowNote");
   });
 
   test("QueueDetail の入れ子余白は左右20px（px-5）に統一する", () => {

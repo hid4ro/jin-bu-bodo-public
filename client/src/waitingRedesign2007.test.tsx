@@ -201,22 +201,13 @@ describe("一覧カード（畳んだ状態）", () => {
 });
 
 describe("詳細（展開した状態）", () => {
-  test("ライフサイクルは A1 の細い1段（4ラベルを順に、現在地つき）", () => {
-    const html = renderHero(makeItem(), { expandedOverride: true });
-    const idx = ["受付", "あなたの番", "処理中", "完了"].map((label) =>
-      html.indexOf(`>${label}</span>`),
-    );
-    for (const i of idx) expect(i).toBeGreaterThanOrEqual(0);
-    expect(idx[0]!).toBeLessThan(idx[1]!);
-    expect(idx[1]!).toBeLessThan(idx[2]!);
-    expect(idx[2]!).toBeLessThan(idx[3]!);
-    // 現在地は支援技術にも1回で伝わる。
-    expect(html).toContain("確認依頼の進み具合：あなたの番");
-    // ドットは出ない。
-    expect(html).not.toContain("lc-dot");
-    // メタ行（受付 HH:MM ・ 経過）。
-    expect(html).toMatch(/受付 \d{2}:\d{2}/);
-    expect(html).toContain("vis-lifecycle-meta");
+  test("受付時刻を1回表示し、段階表示とタイトルの未読ドットは省く", () => {
+    const html = renderHero(makeItem(), { expandedOverride: true, waitingUnread: true });
+    expect(html).not.toContain("確認依頼の進み具合");
+    expect(html).not.toContain("未読の対応待ち");
+    expect(html).not.toContain("受付 ");
+    expect(html.match(/vis-lifecycle-meta/g)).toHaveLength(1);
+    expect(html).toMatch(/(?:今日|昨日|\d+\/\d+) \d{2}:\d{2}/);
   });
 
   test("大きな詳細ヘッダーは使わず、報告とメタは畳んだまま", () => {
@@ -312,7 +303,7 @@ describe("見出し整理（subtask 2005 分、ソース）", () => {
 
   test("件数などの情報は小さい行として残る", () => {
     // キューの件数行。
-    expect(appSource).toContain("全{ranked.length}件");
+    expect(appSource).toContain("キュー <small>{ranked.length}件</small>");
     // 確認タブの件数。
     expect(appSource).toContain("{waitingItems.length}");
     // 第1章の残り件数・最長待ち。

@@ -168,7 +168,12 @@ function unmountAll() {
   container = null;
 }
 
-function renderList(items: SummaryItem[], allItems: SummaryItem[], yourTurn = false) {
+function renderList(
+  items: SummaryItem[],
+  allItems: SummaryItem[],
+  yourTurn = false,
+  onBackToOverview?: () => void,
+) {
   const host = ensureRoot();
   act(() => {
     root!.render(
@@ -179,6 +184,7 @@ function renderList(items: SummaryItem[], allItems: SummaryItem[], yourTurn = fa
           items,
           allItems,
           yourTurn,
+          onBackToOverview,
           now: NOW,
           onEdit: () => {},
           activityMap: new Map(),
@@ -228,28 +234,75 @@ test("あなたの番は詳細を閉じて表示し、答えるで質問を開�
     }),
   });
   const host = renderList([item], [item], true);
-  const details = host.querySelector<HTMLDetailsElement>("details")!;
+  const details = host.querySelector<HTMLElement>(".hdot-you-details")!;
   const primary = host.querySelector<HTMLButtonElement>(".vis-confirm-area .vis-done-btn")!;
-  expect(details.open).toBe(false);
-  expect(details.querySelector("summary")?.textContent?.trim()).toBe("くわしい情報");
-  expect(host.querySelector("h3")?.textContent).toBe("これでいいか確認してほしい");
-  expect(host.querySelector("h3 + p")?.textContent).toContain("はなちゃん・");
+  expect(details.hidden).toBe(true);
+  const title = host.querySelector("h3");
+  const requesterRow = title?.nextElementSibling;
+  expect(title?.textContent).toBe("これでいいか確認してほしい");
+  const requesterParts = requesterRow?.querySelectorAll("p > span");
+  expect(requesterParts).toHaveLength(2);
+  expect(requesterParts?.[0]?.textContent).toBe("はなちゃん");
+  expect(requesterParts?.[0]?.classList.contains("inline-block")).toBe(true);
+  expect(requesterParts?.[1]?.textContent).toContain("00:00");
+  expect(requesterParts?.[1]?.matches(".ml-2.inline-block")).toBe(true);
+  expect(requesterRow?.querySelector('button[aria-label="その他の操作"]')).not.toBeNull();
   expect(primary.textContent?.trim()).toBe("答える");
   expect(primary.disabled).toBe(false);
   expect(details.contains(primary)).toBe(false);
   expect(details.querySelector("fieldset")?.textContent).toContain("余白は十分ですか？");
+  expect(details.querySelector("fieldset")?.textContent).not.toContain("未回答");
+  expect(details.querySelector("fieldset")?.textContent).toContain("Q1");
+  expect(details.querySelector("fieldset")?.textContent).toContain("その他");
   expect(details.textContent).toContain("サブタスク 1/4");
   expect(details.textContent).toContain("案件名：進捗ボード UI改善");
   expect(details.textContent).toContain("余白を確認する");
 
   clickButton(primary);
-  expect(details.open).toBe(true);
+  expect(details.hidden).toBe(false);
   await waitMs(30);
   expect(document.activeElement?.querySelector("fieldset")?.textContent).toContain("余白は十分ですか？");
   const option = Array.from(details.querySelectorAll("fieldset button"))
     .find((button) => button.textContent?.trim() === "はい") as HTMLButtonElement;
   clickButton(option);
   expect(primary.textContent?.trim()).toBe("✓ 済み");
+});
+
+test("対応待ちの先頭ピルで詳細から一覧、一覧から概要に戻る", () => {
+  const items = [makeItem(), makeItem({ id: 86, title: "次の案件" })];
+  let returned = false;
+  const host = renderList(items, items, false, () => { returned = true; });
+  const pill = () => host.querySelector<HTMLButtonElement>(
+    'button[aria-label="対応待ち"], button[aria-label="概要へ戻る"]',
+  )!;
+  expect(pill().getAttribute("aria-label")).toBe("概要へ戻る");
+  const request = host.querySelector<HTMLButtonElement>('button[aria-label$="の内容を確認する"]')!;
+  clickButton(request);
+  expect(pill().getAttribute("aria-label")).toBe("対応待ち");
+  expect(host.querySelectorAll("li[data-flip-key]:not([hidden])")).toHaveLength(1);
+  expect(host.querySelector('button[aria-label="対応待ち一覧へ戻る"]')).toBeNull();
+  expect(host.querySelector('button[aria-label="その他の操作"]')).not.toBeNull();
+  clickButton(pill());
+  expect(returned).toBe(false);
+  expect(host.querySelectorAll("li[data-flip-key]:not([hidden])")).toHaveLength(2);
+  expect(pill().getAttribute("aria-label")).toBe("概要へ戻る");
+  clickButton(pill());
+  expect(returned).toBe(true);
+});
+
+test("あなたの番の 詳細は くわしい情報メニューからも開ける", () => {
+  const item = makeItem();
+  const host = renderList([item], [item], true);
+  const details = host.querySelector<HTMLElement>(".hdot-you-details")!;
+  expect(details.hidden).toBe(true);
+  clickButton(host.querySelector<HTMLButtonElement>('button[aria-label="その他の操作"]')!);
+  const menu = host.querySelector('[role="menu"]')!;
+  expect(menu.textContent).toContain("確認用にコピー");
+  expect(menu.textContent).toContain("編集");
+  const open = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
+    .find((button) => button.textContent?.trim() === "くわしい情報")!;
+  clickButton(open);
+  expect(details.hidden).toBe(false);
 });
 
 function commentToggleButton(scope: HTMLElement): HTMLButtonElement | null {
