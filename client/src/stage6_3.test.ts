@@ -94,10 +94,9 @@ describe("面の分離（段6-3・§9.7／§10.1）", () => {
     );
     // 旧来の直書きの面（角丸20px＋地＋影）はカード側に残っていない。
     expect(itemCardBlock).not.toContain("rounded-[20px]");
-    // W1（subtask 1884）の展開時ヘッダーの「…」メニューだけが
-    // 面の地（bg-[var(--surface)]）を使う。カードの面自体は
-    // .vis-row-surface が担うため、メニュー以外に直書きの地はない。
-    expect(itemCardBlock.match(/bg-\[var\(--surface\)\]/g)?.length).toBe(1);
+    // 展開時ヘッダーの「…」はシート面、カードは .vis-row-surface を使う。
+    expect(itemCardBlock).toContain("popover-menu");
+    expect(itemCardBlock).not.toContain("bg-[var(--surface)]");
   });
 });
 

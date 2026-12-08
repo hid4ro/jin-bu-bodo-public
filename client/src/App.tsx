@@ -5170,7 +5170,7 @@ export function SubtaskList({
                   />
                   <div
                     role="menu"
-                    className="absolute right-0 z-20 mt-1 w-44 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-[var(--sheet-shadow)]"
+                    className="absolute right-0 z-20 mt-1 w-44 overflow-hidden rounded-xl border popover-menu shadow-[var(--sheet-shadow)]"
                   >
                     {confirmDeleteId === s.id ? (
                       <>
@@ -5188,7 +5188,7 @@ export function SubtaskList({
                             remove.mutate(s.id);
                           }}
                           className="block min-h-11 w-full px-3 py-2.5 text-left text-sm font-bold"
-                          style={{ color: "var(--prio-high)" }}
+                          style={{ color: "var(--popover-danger)" }}
                         >
                           削除する
                         </button>
@@ -5245,7 +5245,7 @@ export function SubtaskList({
                           aria-label={`サブタスク「${s.title}」を削除`}
                           onClick={() => setConfirmDeleteId(s.id)}
                           className="block min-h-11 w-full px-3 py-2.5 text-left text-sm font-bold"
-                          style={{ color: "var(--prio-high)" }}
+                          style={{ color: "var(--popover-danger)" }}
                         >
                           削除
                         </button>
@@ -9811,7 +9811,7 @@ export function ItemCard({
             />
             <div
               role="menu"
-              className="absolute right-0 z-20 mt-1 w-44 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-[var(--sheet-shadow)]"
+              className="absolute right-0 z-20 mt-1 w-44 overflow-hidden rounded-xl border popover-menu shadow-[var(--sheet-shadow)]"
             >
               <button
                 type="button"
@@ -19151,7 +19151,7 @@ function CompletionReviewRow({
               />
               <div
                 role="menu"
-                className="absolute right-0 z-20 mt-1 w-44 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-[var(--sheet-shadow)]"
+                className="absolute right-0 z-20 mt-1 w-44 overflow-hidden rounded-xl border popover-menu shadow-[var(--sheet-shadow)]"
               >
                 <button
                   type="button"

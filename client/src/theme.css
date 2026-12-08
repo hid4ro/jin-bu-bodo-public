@@ -331,6 +331,9 @@
      階調。シート内の入力欄は --surface のままで、シートに対して
      沈む面として階調を作る。 */
   --sheet-bg: #ffffff;
+  --popover-text: #262624;
+  --popover-border: #e5e2dc;
+  --popover-danger: var(--prio-high);
   /* カードの階調（段2、仕様 §5.2）：ライトは階調なし（単色のまま）。
      ダークだけ #191c25→#151720 の階調を .vis-queue-row の
      background-image として重ねる。 */
@@ -485,6 +488,8 @@
        【段6-2、§9.6】の濃淡4段への正式割当で廃止した。 */
     /* シートの階調（段2、仕様 §5.2）：#232632→#1a1c25。 */
     --sheet-bg: linear-gradient(180deg, #232632, #1a1c25);
+    --popover-text: #f2f3f7;
+    --popover-border: #2d2d2d;
     /* カードの階調（段2、仕様 §5.2）：#191c25→#151720。 */
     --card-grad: linear-gradient(180deg, #191c25, #151720);
     /* 面の上端の光（段2、仕様 §5.2）：影の先頭に白9%の内側1pxを
@@ -505,6 +510,15 @@
     --file-fold: #4d5266;
     --file-fold-bg: #101218;
   }
+}
+
+.popover-menu {
+  background: var(--sheet-bg);
+  border-color: var(--popover-border);
+  color: var(--popover-text);
+  --text: var(--popover-text);
+  --dim: var(--popover-text);
+  --border: var(--popover-border);
 }
 
 /* Live-activity dot: pulses while an item is actually being worked on. */
