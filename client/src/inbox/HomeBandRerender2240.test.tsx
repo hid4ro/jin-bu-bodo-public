@@ -157,7 +157,7 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-test("H-dot の下端バーは今日・報告・案件と検証の画面を開く", () => {
+test("いまの今日の帯と新しい報告が各タブへのショートカットになる", () => {
   const counts = { waiting: 0, working: 0, unread: 1 };
   const { container, root } = mountHome(counts);
   const opened: string[] = [];
@@ -169,12 +169,13 @@ test("H-dot の下端バーは今日・報告・案件と検証の画面を開�
       onOpenReportsTab: () => opened.push("報告"),
       onOpenValidation: () => opened.push("案件と検証"),
     });
-    for (const label of ["今日", "報告", "案件と検証"]) {
-      const tab = container.querySelector<HTMLButtonElement>(`button[aria-label="「${label}」の章へ移動"]`);
-      expect(tab).not.toBeNull();
-      act(() => { tab!.click(); });
-    }
-    expect(opened).toEqual(["今日", "報告", "案件と検証"]);
+    const today = container.querySelector<HTMLButtonElement>(".bplus-today-strip")!;
+    expect(today.querySelectorAll("i")).toHaveLength(24);
+    const reports = Array.from(container.querySelectorAll("button"))
+      .find((button) => button.textContent?.startsWith("新しい報告"))!;
+    act(() => { today.click(); reports.click(); });
+    expect(opened).toEqual(["今日", "報告"]);
+
   } finally {
     act(() => root.unmount());
   }
@@ -365,4 +366,39 @@ describe("要約帯：マウント後の件数変化でもサイズは値に追�
       container.remove();
     }
   });
+});
+
+test("案件とシートの履歴を戻ると、直前の画面が復元される", async () => {
+  const { useBoardNavigation } = await import("./boardNavigation");
+  window.history.replaceState(null, "", "#past/reports");
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  let navigation!: ReturnType<typeof useBoardNavigation>;
+  function Harness() {
+    navigation = useBoardNavigation();
+    return null;
+  }
+
+  try {
+    act(() => root.render(createElement(Harness)));
+    const start = window.history.length;
+    act(() => navigation.openItem(12));
+    expect(window.location.hash).toBe("#item-12");
+    expect(window.history.length).toBe(start + 1);
+    act(() => navigation.openSheet("edit"));
+    expect(window.location.hash).toBe("#item-12");
+    expect(navigation.route.sheet).toBe("edit");
+
+    await act(async () => { navigation.close(); });
+    expect(navigation.route.sheet).toBeUndefined();
+    expect(navigation.route.itemId).toBe(12);
+
+    await act(async () => { window.history.back(); });
+    expect(navigation.route).toEqual({ view: "past/reports" });
+    expect(window.location.hash).toBe("#past/reports");
+  } finally {
+    act(() => root.unmount());
+    window.history.replaceState(null, "", "#now");
+  }
 });

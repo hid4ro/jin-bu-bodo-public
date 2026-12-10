@@ -1,0 +1,698 @@
+/* B+ の見た目。ここから「実物のための追記」までは mock-bplus.html の <style> を .bp の中に閉じ込めた写しで、
+   値はモックと同じにしておく。実物だけに要るものと、モックと変えた所は、下の2つの区切りに書く。 */
+.bp{color-scheme:light dark;
+--bg:light-dark(#efefec,#0b0c10);--card:light-dark(#f8f8f6,#171a23);--ink:light-dark(#0d0d0d,#f2f3f7);--ink-2:light-dark(#4a4a47,#b4b7c6);--dim:light-dark(#6f6f6b,#9a9db0);--rule:light-dark(#d6d6d1,#2d3040);--off:light-dark(#d0d0ca,#3a3a40);
+--panel:#0d0d0d;--panel-off:#2a2a2a;--panel-ink:#cfcfca;--paper:#fbfbf8;--red:#e1251b;--red-text:light-dark(#e1251b,#f87171);--shade:light-dark(rgb(13 13 13 / .35),rgb(0 0 0 / .6));
+--font:"Geist","Noto Sans JP",system-ui,sans-serif;--dot:"Doto",ui-monospace,monospace;--mono:"Geist Mono","Noto Sans JP",ui-monospace,monospace}
+.bp[data-theme=light]{color-scheme:light}
+.bp[data-theme=dark]{color-scheme:dark}
+.bp *:where(:not(.legacy *)),.bp ::before,.bp ::after{box-sizing:border-box;min-width:0;margin:0;padding:0}
+.bp{overflow-x:clip}
+.bp{background:var(--bg);color:var(--ink);font:400 15px/1.5 var(--font)}
+.bp button:where(:not(.legacy *)){font:inherit;color:inherit;background:none;border:0;cursor:pointer;text-align:inherit}
+.bp :is(button,a,input,[tabindex]):focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+.bp img{display:block}
+.bp .wrap{max-width:1240px;margin:0 auto;padding:0 max(4vw,16px,env(safe-area-inset-right,0px)) 120px max(4vw,16px,env(safe-area-inset-left,0px))}
+.bp .bar{display:flex;align-items:center;gap:16px;padding:18px 0 12px}
+.bp .bar h1{font-size:28px;font-weight:700;letter-spacing:-.02em}
+.bp .bar time{margin-left:auto;font:900 20px/1 var(--dot)}
+.bp .tabs-top{display:none}
+.bp .note{font-size:13px;color:var(--dim);display:flex;gap:16px;flex-wrap:wrap;align-items:center;margin-top:28px}
+.bp .note button{text-decoration:underline;text-underline-offset:3px}
+.bp .view{display:grid;gap:14px;animation:in .32s cubic-bezier(.2,.8,.2,1)}
+@keyframes in{from{opacity:0;transform:translateY(8px)}}
+.bp .sec{display:flex;justify-content:space-between;align-items:baseline;font-size:16px;font-weight:700;margin-top:6px}
+.bp .sec small{font:900 20px/1 var(--dot)}
+.bp .face{width:36px;height:36px;border-radius:50%;object-fit:cover;background:var(--card);flex:none}
+.bp .face.s{width:26px;height:26px}
+.bp .face.l{width:46px;height:46px}
+.bp .you{background:var(--red);color:var(--paper);border-radius:24px;padding:16px;display:grid;gap:12px;overflow:hidden}
+.bp .you-head{display:flex;align-items:center;gap:12px}
+.bp .you-head b{font:900 46px/.9 var(--dot)}
+.bp .you-head div{display:grid}
+.bp .you-head strong{font-size:16px}
+.bp .you-head span{font-size:13px;opacity:.88}
+.bp .ask{display:grid;gap:10px;padding-top:12px;border-top:1px solid rgb(251 251 248 / .35)}
+.bp .ask.out{animation:out .34s ease-in forwards}
+@keyframes out{to{opacity:0;transform:translateX(40px)}}
+.bp .ask.next{animation:in .3s ease-out}
+.bp .who{display:flex;align-items:center;gap:10px}
+.bp .who div{display:grid}
+.bp .who b{font-size:15px}
+.bp .who span{font-size:12px;opacity:.88}
+.bp .ask p{font-size:16px;font-weight:500;line-height:1.5}
+.bp .acts{display:flex;gap:8px;flex-wrap:wrap}
+.bp .btn{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 18px;border-radius:999px;font-size:14px;font-weight:700;border:1.5px solid currentColor;transition:transform .12s ease-out,opacity .12s}
+.bp .btn:active{transform:translateY(1px)}
+.bp .you .btn.main{background:var(--paper);color:var(--red);border-color:var(--paper)}
+.bp .calm{background:var(--card);border:1px solid var(--rule);border-radius:24px;padding:18px;display:flex;align-items:center;gap:14px}
+.bp .calm b{font:900 46px/.9 var(--dot);color:var(--dim)}
+.bp .calm strong{display:block;font-size:16px}
+.bp .calm span{font-size:13px;color:var(--ink-2)}
+.bp .mini{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.bp .mini button{background:var(--card);border:1px solid var(--rule);border-radius:20px;padding:12px 14px;font-size:13px;color:var(--ink-2);display:grid;gap:2px}
+.bp .mini b{font:900 32px/1 var(--dot);color:var(--ink)}
+.bp .mini small{color:var(--red-text);font-weight:700;font-size:12px}
+.bp .cols{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(258px,1fr);gap:12px;overflow-x:auto;scroll-snap-type:x mandatory;padding-bottom:6px;scrollbar-width:thin;mask-image:linear-gradient(90deg,#000 calc(100% - 36px),transparent)}
+.bp .col{scroll-snap-align:start;background:var(--card);border:1px solid var(--rule);border-radius:20px;overflow:hidden;display:grid;grid-template-rows:auto 1fr}
+.bp .col[data-wait]{border-top:3px solid var(--red)}
+.bp .col{grid-template-rows:auto auto 1fr}
+.bp .meta{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;align-items:center;padding:0 14px 12px;font-size:12px;color:var(--ink-2)}
+.bp .pbar{height:6px;border-radius:3px;background:var(--off);overflow:hidden}
+.bp .pbar i{display:block;height:100%;background:var(--ink);transform-origin:left;animation:grow .6s cubic-bezier(.2,.8,.2,1) both}
+.bp .col[data-stall] .meta span:last-child{color:var(--red-text);font-weight:700}
+.bp .queue{list-style:none;background:var(--card);border:1px solid var(--rule);border-radius:20px;padding:2px 16px}
+.bp .queue li+li{border-top:1px solid var(--rule)}
+.bp .queue .row{display:grid;grid-template-columns:1.6em auto minmax(0,1fr);gap:10px;align-items:center;width:100%;padding:12px 0}
+.bp .queue li{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center}
+.bp .queue .more{width:44px;height:44px;border-radius:50%;display:grid;place-items:center;font-size:18px;font-weight:700;color:var(--ink-2)}
+.bp .queue .more[aria-expanded=true]{background:var(--bg);color:var(--ink)}
+.bp .qacts{grid-column:1/-1;display:flex;gap:8px;flex-wrap:wrap;padding:0 0 12px 2.6em;animation:in .2s ease-out}
+.bp .qacts .btn{min-height:38px;font-size:13px;padding:0 14px}
+.bp .queue em.pin{color:var(--ink)}
+.bp .prop{display:grid;gap:10px;background:var(--card);border:1.5px dashed var(--ink-2);border-radius:20px;padding:14px 16px}
+.bp .prop p{font-size:14px;line-height:1.5}
+.bp .prop small{display:block;font-size:12px;color:var(--ink-2)}
+.bp .prop .btn{min-height:38px;font-size:13px;padding:0 14px}
+.bp .prop .btn.ink{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.bp .queue li.moved{animation:in .35s ease-out}
+.bp .queue .rk{font:900 24px/1 var(--dot)}
+.bp .queue div{display:grid}
+.bp .queue b{font-size:14px}
+.bp .queue span{font-size:12px;color:var(--ink-2)}
+.bp .queue em{font-style:normal;font-size:12px;font-weight:700;color:var(--ink-2)}
+.bp .queue em.w{color:var(--red-text)}
+.bp .queue details summary{display:flex;justify-content:space-between;padding:12px 0;font-size:13px;font-weight:700;color:var(--ink-2);cursor:pointer;list-style:none}
+.bp .queue details summary::-webkit-details-marker{display:none}
+.bp .queue details p{font-size:13px;color:var(--ink-2);padding:0 0 12px}
+.bp .grp{background:var(--card);border:1px solid var(--rule);border-radius:20px;padding:0 16px}
+.bp .grp summary{display:flex;justify-content:space-between;align-items:baseline;padding:14px 0;font-size:15px;font-weight:700;cursor:pointer;list-style:none}
+.bp .grp summary::-webkit-details-marker{display:none}
+.bp .grp summary small{font:900 18px/1 var(--dot)}
+.bp .grp[open] summary{border-bottom:1px solid var(--rule)}
+.bp .grp>div{display:grid;gap:12px;padding:14px 0 16px}
+.bp .col>button{display:flex;justify-content:space-between;gap:8px;padding:13px 14px 10px;font-size:15px;font-weight:700;align-items:baseline}
+.bp .col>button em{font-style:normal;font-size:11px;font-weight:700;color:var(--paper);background:var(--red);border-radius:999px;padding:2px 9px;white-space:nowrap}
+.bp .col>button em.st{background:none;color:var(--red-text);padding:0}
+.bp .tree{display:grid;justify-items:center;align-content:start;gap:2px;padding:12px 8px 16px;border-top:1px solid var(--rule)}
+.bp .tier{display:flex;gap:10px;position:relative}
+.bp .pp{display:grid;justify-items:center;width:92px;text-align:center;gap:2px;border-radius:14px;padding:2px 0}
+.bp .pp:hover{background:color-mix(in srgb,var(--ink) 5%,transparent)}
+.bp .live{list-style:none;display:grid}
+.bp .live li{display:grid;gap:4px;padding:12px 6px;border-top:1px solid var(--rule);border-radius:14px}
+.bp .live li:first-child{border-top:0}
+.bp .live li[data-focus]{background:var(--bg);animation:in .3s ease-out}
+.bp .live .ring{position:relative;border-radius:50%;padding:2px;box-shadow:0 0 0 2px var(--ink);height:fit-content}
+.bp .live li[data-stall] .ring{box-shadow:0 0 0 2px var(--red)}
+.bp .live li[data-stall] img{filter:grayscale(1)}
+.bp .lrow{display:grid;grid-template-columns:auto minmax(0,1fr);gap:12px;width:100%;text-align:left}
+.bp .lrow>div{display:grid;gap:2px}
+.bp .live b{font-size:15px;display:flex;justify-content:space-between;gap:8px}
+.bp .live b small{font:500 11px var(--mono);color:var(--dim)}
+.bp .live span{font-size:13px}
+.bp .live .lc{font-size:12px;color:var(--ink-2)}
+.bp .live li[data-stall] .lc{color:var(--red-text);font-weight:700}
+.bp .live .pbar{margin-top:6px}
+.bp .lacts{display:flex;gap:8px;margin-top:6px;padding-left:62px}
+.bp .lacts .btn{min-height:36px;font-size:13px;padding:0 14px}
+.bp .pp .ring{position:relative;border-radius:50%;padding:2px;background:var(--card);box-shadow:0 0 0 1.5px var(--rule)}
+.bp .pp[data-live] .ring{box-shadow:0 0 0 2px var(--ink);animation:breathe 2.4s ease-in-out infinite}
+@keyframes breathe{50%{box-shadow:0 0 0 4px color-mix(in srgb,var(--ink) 30%,transparent)}}
+.bp .pp:not([data-live]) img{filter:grayscale(1);opacity:.7}
+.bp .pp[data-stall] .ring{box-shadow:0 0 0 2px var(--red)}
+.bp .pp b{font-size:12px}
+.bp .pp span{font-size:11px;color:var(--ink-2);line-height:1.3}
+.bp .pp[data-stall] span{color:var(--red-text);font-weight:700}
+.bp .tree{position:relative}
+.bp .wires{position:absolute;left:0;top:0;overflow:visible;pointer-events:none;fill:none}
+.bp .wire path{stroke:var(--ink);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.bp .wire.up path{stroke:var(--ink-2);stroke-width:1.5}
+.bp .wire.up path:first-child{stroke-dasharray:4 5}
+.bp .wire .dot{stroke-width:6;stroke-dasharray:.01 100;animation:flow 2.4s cubic-bezier(.5,0,.3,1) infinite}
+.bp .wire.up .dot{stroke-width:5}
+@keyframes flow{0%{stroke-dashoffset:0;opacity:0}8%,62%{opacity:1}72%,to{stroke-dashoffset:-100;opacity:0}}
+.bp .edge{position:relative;justify-self:stretch;height:68px}
+.bp .edge span{position:absolute;left:50%;top:24px;transform:translate(-50%,-50%);padding:3px 7px;border-radius:999px;background:var(--card);font-size:10px;font-weight:700;line-height:1;letter-spacing:.04em;color:var(--ink-2);white-space:nowrap}
+.bp .edge.up span{top:46px}
+.bp .panel{border:1px solid light-dark(transparent,#2d3040);background:var(--panel);color:var(--paper);border-radius:24px;padding:16px;display:grid;gap:10px}
+.bp .panel .h{display:flex;justify-content:space-between;align-items:end;font-size:12px;color:var(--panel-ink)}
+.bp .panel .h b{font:900 56px/.85 var(--dot);color:var(--paper)}
+.bp .panel .h b small{font:500 13px var(--font);color:var(--panel-ink);margin-left:4px}
+.bp .g24{display:grid;grid-template-columns:repeat(24,minmax(0,1fr));gap:3px}
+.bp .g24 i{aspect-ratio:1;border-radius:50%;background:var(--panel-off);animation:pop .35s ease-out both;animation-delay:calc(var(--n)*22ms)}
+.bp .g24 i.on{background:var(--paper)}
+.bp .g24 i.cur{background:var(--red);box-shadow:0 0 9px var(--red)}
+@keyframes pop{from{transform:scale(0)}}
+.bp .axis{display:flex;justify-content:space-between;font:500 10px/1 var(--mono);color:var(--panel-ink)}
+.bp .tl{list-style:none;display:grid;position:relative;padding-left:70px}
+.bp .tl::before{content:"";position:absolute;left:59px;top:8px;bottom:8px;border-left:2px solid var(--rule)}
+.bp .tl li{position:relative}
+.bp .tl li>*{display:grid;gap:1px;width:100%;padding:8px 0 10px}
+.bp .tl time{position:absolute;left:-70px;top:9px;width:46px;text-align:right;font:500 12px/1.4 var(--mono);color:var(--dim)}
+.bp .tl li::before{content:"";position:absolute;left:-16px;top:13px;width:10px;height:10px;border-radius:50%;background:var(--bg);border:2px solid var(--ink)}
+.bp .tl li.done::before{background:var(--ink)}
+.bp .tl li.now::before{background:var(--red);border-color:var(--red);box-shadow:0 0 0 4px color-mix(in srgb,var(--red) 25%,transparent)}
+.bp .tl li.later::before{border-color:var(--off)}
+.bp .tl b{font-size:14px}
+.bp .tl span{font-size:12px;color:var(--ink-2)}
+.bp .tl .later b,.bp .tl .later span{color:var(--dim)}
+.bp .tl em{font-style:normal;font-size:11px;font-weight:700;color:var(--red-text)}
+.bp .seg{display:flex;background:var(--card);border:1px solid var(--rule);border-radius:999px;padding:3px}
+.bp .seg button{flex:1;text-align:center;padding:8px 0;border-radius:999px;font-size:14px;font-weight:700;color:var(--dim)}
+.bp .seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.bp .search{display:flex;align-items:center;gap:8px;background:var(--card);border:1px solid var(--rule);border-radius:999px;padding:0 16px}
+.bp .search svg{width:16px;height:16px;stroke:var(--dim);fill:none;stroke-width:2;flex:none}
+.bp .search input{flex:1;border:0;background:none;font:16px var(--font);color:var(--ink);padding:11px 0;outline:0}
+.bp .list{background:var(--card);border:1px solid var(--rule);border-radius:20px;padding:4px 16px}
+.bp .list>*{display:grid;grid-template-columns:1fr auto;gap:2px 12px;padding:13px 0;border-top:1px solid var(--rule);width:100%;align-items:center}
+.bp .list>:first-child{border-top:0}
+.bp .list b:where(:not(.legacy *)){font-size:15px}
+.bp .list span:where(:not(.legacy *)){font-size:12px;color:var(--ink-2)}
+.bp .list .st{grid-row:1/3;grid-column:2;font-size:11px;font-weight:700;border:1px solid var(--ink);border-radius:999px;padding:2px 10px;color:var(--ink)}
+.bp .list .st.w{background:var(--red);border-color:var(--red);color:var(--paper)}
+.bp .list .st.d{border-color:var(--rule);color:var(--dim)}
+.bp .list .st.x{border-color:var(--red);color:var(--red-text)}
+.bp .list details summary:where(:not(.legacy *)){list-style:none;display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:center;cursor:pointer}
+.bp .list details summary:where(:not(.legacy *))::-webkit-details-marker{display:none}
+.bp .list details summary div:where(:not(.legacy *)){display:grid}
+.bp .list details[data-new] b::after{content:" 新";color:var(--red-text);font-size:11px}
+.bp .list details p:where(:not(.legacy *)){grid-column:1/-1;font-size:14px;color:var(--ink-2);padding:8px 0 2px 36px;line-height:1.6}
+.bp .list details:where(:not(.legacy *)){display:block}
+.bp .list time:where(:not(.legacy *)){font:500 11px var(--mono);color:var(--dim)}
+.bp .stat{display:grid;grid-template-columns:7.5em minmax(0,1fr) auto;gap:10px;align-items:center;font-size:13px}
+.bp .stat .track{height:8px;border-radius:4px;background:var(--off);overflow:hidden}
+.bp .stat .track i{display:block;height:100%;background:var(--ink);transform-origin:left;animation:grow .6s cubic-bezier(.2,.8,.2,1) both}
+@keyframes grow{from{transform:scaleX(0)}}
+.bp .stat b{font:900 18px/1 var(--dot);white-space:nowrap}
+.bp .empty{padding:24px 0;text-align:center;color:var(--dim);font-size:14px}
+.bp .vgrid{display:grid;gap:14px;align-items:start}
+.bp .vgrid>.vb{order:1}
+.bp .vgrid>.vc{order:2}
+.bp .vcol{display:grid;gap:10px}
+.bp .vhero{background:var(--panel);color:var(--paper);border:1px solid light-dark(transparent,#2d3040);border-radius:26px;padding:20px;display:grid;gap:18px}
+.bp .vh-num{display:grid;gap:4px;align-content:start;font-size:13px;color:var(--panel-ink)}
+.bp .vh-num b{font:900 clamp(72px,16vw,112px)/.85 var(--dot);color:var(--paper);letter-spacing:-.02em}
+.bp .vh-num b small{font:500 18px var(--font);color:var(--panel-ink);margin-left:6px}
+.bp .vh-delta strong{font:900 22px/1 var(--dot);color:var(--paper)}
+.bp .vh-key{display:flex;align-items:center;gap:6px;margin-top:6px}
+.bp .vh-key i{width:10px;height:10px;border-radius:50%;box-shadow:inset 0 0 0 2px var(--paper)}
+.bp .vh-chart{display:grid;gap:8px;align-content:end}
+.bp .wks{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:clamp(4px,1vw,10px);align-items:end}
+.bp .wk{display:grid;gap:3px;justify-items:center}
+.bp .wk i{width:min(100%,14px);aspect-ratio:1;border-radius:50%;background:var(--panel-off);animation:pop .35s ease-out both;animation-delay:calc(var(--n)*9ms)}
+.bp .wk i.on{background:color-mix(in srgb,var(--paper) 58%,var(--panel))}
+.bp .wk:last-child i.on{background:var(--paper);box-shadow:0 0 8px color-mix(in srgb,var(--paper) 60%,transparent)}
+.bp .wk i.lw{background:none;box-shadow:inset 0 0 0 2px var(--paper);width:min(100%,10px);margin-bottom:6px;animation:none}
+.bp .wk i.lw.off{visibility:hidden}
+.bp .sec.red small{color:var(--red-text)}
+.bp .rv{display:grid !important;grid-template-columns:minmax(0,1fr) !important;gap:10px !important}
+.bp .rv .who span,.bp .fail .who span{opacity:1;color:var(--ink-2)}
+.bp .btn.ink{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.bp .rv .btn,.bp .fail .btn,.bp .lmore .btn{min-height:38px;font-size:13px;padding:0 14px}
+.bp .fail{display:flex;align-items:center;justify-content:space-between;gap:12px;background:var(--card);border:1.5px dashed var(--ink-2);border-radius:20px;padding:12px 14px;flex-wrap:wrap}
+.bp .fail .who{flex:1 1 220px}
+.bp .fail.draft{display:grid;border-style:solid;border-color:var(--ink);animation:in .3s ease-out}
+.bp .fail .tag{font-size:12px;font-weight:700;color:var(--ink-2)}
+.bp .fail p{font-size:16px;font-weight:700;line-height:1.45}
+.bp .fail .src{font-size:12px;color:var(--ink-2)}
+.bp .vnote{font-size:13px;color:var(--ink-2);margin-top:-4px}
+.bp .lcards{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px;align-items:start}
+.bp .lcard{background:var(--card);border:1px solid var(--rule);border-radius:20px;overflow:hidden}
+.bp .lcard>button{display:grid;gap:8px;padding:14px 16px;width:100%}
+.bp .lcard.fresh{box-shadow:0 0 0 2px var(--ink);animation:in .4s ease-out}
+.bp .chip{justify-self:start;font-size:11px;font-weight:700;border-radius:999px;padding:2px 10px;background:var(--ink);color:var(--bg)}
+.bp .lcard[data-st=様子見] .chip{background:none;color:var(--ink);box-shadow:inset 0 0 0 1px var(--ink)}
+.bp .lcard[data-st=再発あり] .chip{background:none;color:var(--ink);box-shadow:inset 0 0 0 1.5px var(--ink);border:0;outline:1px dashed var(--ink);outline-offset:2px}
+.bp .lcard h4{font-size:15px;line-height:1.45}
+.bp .lcard .from{font-size:12px;color:var(--ink-2)}
+.bp .nums{display:flex;gap:16px;font-size:12px;color:var(--ink-2);padding-top:8px;border-top:1px solid var(--rule)}
+.bp .nums b{font:900 26px/1 var(--dot);color:var(--ink);margin-right:3px}
+.bp .lcard[data-st=再発あり] .nums span:last-child b{text-decoration:underline 2px;text-underline-offset:4px}
+.bp .lmore{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:0 16px 14px;font-size:12px;color:var(--ink-2);animation:in .2s ease-out}
+.bp .lmore>span{width:100%}
+.bp .lmore em{font-style:normal;font-size:12px;border:1px solid var(--rule);border-radius:999px;padding:3px 10px;color:var(--ink)}
+.bp .lmore .acts{width:100%;margin-top:4px}
+.bp .reads{display:grid;gap:6px;margin-top:12px;font-size:12px;color:var(--ink-2)}
+.bp .reads button{text-align:left;font-size:13px;font-weight:700;color:var(--ink);background:var(--card);border:1px solid var(--rule);border-radius:14px;padding:10px 12px}
+.bp .shade{position:fixed;inset:0;background:var(--shade);z-index:40;animation:fade .2s}
+@keyframes fade{from{opacity:0}}
+.bp .page{position:fixed;inset:0;z-index:41;background:var(--bg);overflow-y:auto;animation:slide .3s cubic-bezier(.2,.8,.2,1);padding:0 max(16px,env(safe-area-inset-right,0px)) 40px max(16px,env(safe-area-inset-left,0px))}
+@keyframes slide{from{transform:translateX(30px);opacity:0}}
+.bp .page .back{display:flex;align-items:center;gap:6px;font-size:15px;font-weight:700;padding:18px 0 8px;min-height:44px}
+.bp .page h2{font-size:26px;line-height:1.25;letter-spacing:-.02em}
+.bp .page .sub{font-size:13px;color:var(--ink-2);margin:4px 0 12px}
+.bp .ptabs{display:flex;gap:20px;border-bottom:1px solid var(--rule);margin-bottom:14px;overflow-x:auto}
+.bp .ptabs button{padding:8px 0 10px;font-size:15px;font-weight:700;color:var(--dim);white-space:nowrap}
+.bp .ptabs button[aria-pressed=true]{color:var(--ink);box-shadow:inset 0 -2.5px 0 var(--ink)}
+.bp .msgs{display:grid;gap:10px}
+.bp .msg{display:flex;gap:10px;align-items:flex-start}
+.bp .msg div{background:var(--card);border:1px solid var(--rule);border-radius:4px 18px 18px 18px;padding:10px 14px;font-size:14px;line-height:1.55}
+.bp .msg small{display:block;font-size:11px;color:var(--dim);margin-bottom:2px}
+.bp .msg.me{flex-direction:row-reverse}
+.bp .msg.me div{background:var(--ink);color:var(--bg);border-color:var(--ink);border-radius:18px 4px 18px 18px}
+.bp .msg.me small{color:inherit;opacity:.7}
+.bp .sheet{position:fixed;left:0;right:0;bottom:0;z-index:41;background:var(--card);border-radius:28px 28px 0 0;padding:10px max(18px,env(safe-area-inset-left,0px)) calc(22px + env(safe-area-inset-bottom,0px));display:grid;gap:14px;animation:rise .32s cubic-bezier(.2,.8,.2,1);max-height:92svh;overflow-y:auto}
+@keyframes rise{from{transform:translateY(40px);opacity:0}}
+.bp .grab{width:44px;height:5px;border-radius:3px;background:var(--rule);justify-self:center}
+.bp .step{display:flex;justify-content:space-between;align-items:center;font-size:14px;color:var(--ink-2)}
+.bp .step b{font:900 26px/1 var(--dot);color:var(--red-text)}
+.bp .step b small{font-size:15px;color:var(--dim)}
+.bp .req{display:grid;gap:12px;border:2px solid var(--red);border-radius:22px;padding:16px}
+.bp .req h3{font-size:19px;line-height:1.45}
+.bp .req p{font-size:14px;color:var(--ink-2);line-height:1.65}
+.bp .att{display:flex;gap:8px}
+.bp .att div{flex:1;height:110px;border-radius:12px;background:repeating-linear-gradient(135deg,var(--bg) 0 8px,var(--rule) 8px 9px);display:grid;place-items:center;font-size:12px;color:var(--dim)}
+.bp .big{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.bp .big .btn{min-height:54px;font-size:16px}
+.bp .big .ok{grid-column:1/3;background:var(--red);border-color:var(--red);color:var(--paper)}
+.bp .toast{position:fixed;left:50%;bottom:calc(96px + env(safe-area-inset-bottom,0px));transform:translate(-50%,20px);background:var(--ink);color:var(--bg);padding:12px 18px;border-radius:999px;font-size:14px;font-weight:700;opacity:0;visibility:hidden;transition:opacity .2s,transform .2s,visibility 0s .2s;z-index:60;white-space:nowrap}
+.bp .toast.on{opacity:1;visibility:visible;transform:translate(-50%,0);transition:opacity .2s,transform .2s}
+.bp .tabs{position:fixed;left:0;right:0;bottom:0;z-index:30;display:grid;grid-template-columns:repeat(3,1fr);background:var(--card);border-top:1px solid var(--rule);padding:6px max(8px,env(safe-area-inset-left,0px)) calc(8px + env(safe-area-inset-bottom,0px))}
+.bp .tabs button{position:relative;display:grid;justify-items:center;gap:3px;padding:7px 0;border-radius:14px;font-size:12px;font-weight:700;color:var(--dim);min-height:52px}
+.bp .tabs button[aria-current=page]{color:var(--ink);background:var(--bg)}
+.bp .tabs svg,.bp .tabs-top svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.bp .badge{position:absolute;top:2px;left:calc(50% + 6px);min-width:19px;height:19px;padding:0 5px;border-radius:10px;background:var(--red);color:var(--paper);font:700 11px/19px var(--font);text-align:center;animation:ping .5s ease-out}
+@keyframes ping{40%{transform:scale(1.3)}}
+.bp .now-grid,.bp .today-grid{display:grid;gap:14px}
+/* 「だれが何を」と「次にやる」は別の箱。狭い画面では、前と同じ間（10px）で続ける。 */
+.bp .now-grid>.next{margin-top:-4px}
+@media (min-width:1100px){
+.bp .tabs{display:none}
+.bp .wrap{padding-bottom:48px}
+.bp .tabs-top{display:flex;gap:6px;margin-left:24px}
+.bp .tabs-top button{position:relative;display:flex;align-items:center;gap:8px;padding:8px 16px;border-radius:999px;font-size:15px;font-weight:700;color:var(--dim)}
+.bp .tabs-top button[aria-current=page]{background:var(--ink);color:var(--bg)}
+.bp .tabs-top .badge{position:static;animation:none}
+/* いま（PC 用の並び）。左の柱に あなたの番 と 次にやる。右に、黒い計器の帯（今日すすんだ手と数）と、
+   だれが何を の盤（1案件＝1行。左から右へ 主担当 → 任された人。レビューは右から戻る点線）。
+   幅 1280 までは柱を作らず、計器 → あなたの番と次にやる → 盤 の順に積む。 */
+.bp .now-grid{grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;grid-template-areas:"day day mini" "mine next next" "who who who" "line line line";gap:20px 24px;align-items:start}
+.bp .now-grid>.rail,.bp .now-grid>.day{display:contents}
+.bp .now-grid .mine{grid-area:mine}
+.bp .now-grid>#rel{grid-area:who}
+.bp .now-grid>.next{grid-area:next;margin-top:0}
+.bp .now-grid>.day>.sec{display:none}
+.bp .now-grid>.day>.tl{grid-area:line}
+/* 黒い計器：左が今日すすんだ手と24の点、右が数。2つの箱を1本の帯に見せる。 */
+.bp .now-grid .panel{grid-area:day;align-self:stretch;grid-template-columns:auto minmax(0,1fr);grid-template-areas:"h dots" "h axis";align-items:center;gap:6px 36px;padding:20px 28px;border-radius:26px 0 0 26px;border-right:0}
+.bp .now-grid .panel .h{grid-area:h;flex-direction:row-reverse;justify-content:flex-end;align-items:baseline;gap:10px;font-size:13px}
+.bp .now-grid .panel .h b{font-size:72px}
+.bp .now-grid .panel .h b small{display:none}
+.bp .now-grid .panel .g24{grid-area:dots;gap:4px;align-self:end}
+.bp .now-grid .panel .axis{grid-area:axis;align-self:start;font-size:11px}
+.bp :is(.now-grid,.today-grid) .mini{grid-area:mini;align-self:stretch;display:flex;gap:0;margin-left:-24px;padding:20px 8px 20px 0;background:var(--panel);border:1px solid light-dark(transparent,#2d3040);border-left:0;border-radius:0 26px 26px 0}
+.bp :is(.now-grid,.today-grid) .mini button{background:none;border:0;border-left:1px solid var(--panel-off);border-radius:0;padding:0 24px;align-content:center;gap:4px;font-size:12px;color:var(--panel-ink)}
+.bp :is(.now-grid,.today-grid) .mini b{font-size:40px;line-height:.9;color:var(--paper)}
+.bp :is(.now-grid,.today-grid) .mini small{color:var(--paper)}
+.bp :is(.now-grid,.today-grid) .mini button:focus-visible{outline-color:var(--paper);outline-offset:-4px}
+/* あなたの番：PC の字の大きさに */
+.bp .now-grid .you{border-radius:26px;padding:22px 24px;gap:16px}
+.bp .now-grid .you-head{gap:14px}
+.bp .now-grid .you-head b{font-size:64px;line-height:.8}
+.bp .now-grid .you-head strong{font-size:17px}
+.bp .now-grid .you .ask{gap:14px;padding-top:16px}
+.bp .now-grid .you .who{gap:12px}
+.bp .now-grid .you .who .face{width:44px;height:44px}
+.bp .now-grid .you .who b{font-size:17px}
+.bp .now-grid .you .who span{font-size:13px}
+.bp .now-grid .you .ask p{font-size:18px;line-height:1.55}
+.bp .now-grid .calm{border-radius:26px;padding:22px 24px}
+.bp .now-grid .queue{border-radius:26px;padding:4px 20px}
+/* だれが何を の盤 */
+.bp .now-grid .cols{display:block;overflow:visible;mask-image:none;scroll-snap-type:none;padding:6px 0;background:var(--card);border:1px solid var(--rule);border-radius:26px;--lane:minmax(0,.8fr) minmax(0,1fr) minmax(0,1fr) minmax(0,.76fr)}
+.bp .cols .cap{display:grid;grid-template-columns:var(--lane);padding:10px 24px 8px;font-size:12px;font-weight:700;color:var(--dim)}
+.bp .now-grid .col{position:relative;display:grid;grid-template-columns:var(--lane);grid-template-rows:auto auto;grid-template-areas:"t tree tree tree" "m tree tree tree";align-items:center;padding:18px 24px;background:none;border:0;border-top:1px solid var(--rule);border-radius:0;overflow:visible}
+.bp .now-grid .col[data-wait]::before{content:"";position:absolute;left:-1px;top:14px;bottom:14px;width:4px;border-radius:0 4px 4px 0;background:var(--red)}
+.bp .now-grid .col>button{grid-area:t;align-self:end;justify-content:flex-start;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:0 12px 0 0;font-size:16px;line-height:1.3}
+.bp .now-grid .col .meta{grid-area:m;align-self:start;grid-template-columns:48px auto;justify-content:start;gap:8px;padding:8px 12px 0 0;white-space:nowrap}
+.bp .now-grid .col .meta .pbar{height:5px}
+.bp .tree.across{grid-area:tree;position:relative;display:grid;grid-template-columns:subgrid;align-items:center;justify-items:stretch;gap:0;padding:0;border:0}
+.bp .tree.across .tier{display:grid;gap:14px;justify-items:start}
+.bp .tree.across .pp{grid-template-columns:auto minmax(0,1fr);grid-template-rows:auto auto;gap:0 10px;align-items:center;justify-items:start;width:auto;max-width:calc(100% - 66px);padding:2px 6px 2px 2px;text-align:left}
+.bp .tree.across .tier[data-tier=review] .pp{max-width:100%}
+.bp .tree.across .pp .ring{grid-row:1/3}
+.bp .tree.across .pp .face{width:44px;height:44px}
+.bp .tree.across .pp b{align-self:end;font-size:14px;line-height:1.3}
+.bp .tree.across .pp>span:last-child{align-self:start;font-size:12px;line-height:1.4;-webkit-line-clamp:3}
+.bp .tree .tag{position:absolute;transform:translate(-50%,calc(-100% - 6px));font-size:10px;font-weight:700;line-height:1;color:var(--ink-2);white-space:nowrap;pointer-events:none}
+.bp .tree .tag[data-under]{transform:translate(-50%,7px)}
+/* 今日：いま と同じ黒い計器の帯（今日すすんだ手・24の点・数）を、この画面の主役として大きく。下は時刻の盤。 */
+.bp .today-grid{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"panel mini" "line line";gap:20px 24px;align-items:start}
+.bp .today-grid>.stack12{display:contents}
+.bp .today-grid .panel{grid-area:panel;align-self:stretch;grid-template-columns:auto minmax(0,1fr);grid-template-areas:"h dots" "h axis";align-items:center;gap:8px clamp(32px,4vw,56px);padding:30px 36px;border-radius:26px 0 0 26px;border-right:0}
+.bp .today-grid .panel .h{grid-area:h;flex-direction:row-reverse;justify-content:flex-end;align-items:baseline;gap:12px;font-size:14px}
+.bp .today-grid .panel .h b{font-size:104px}
+.bp .today-grid .panel .h b small{display:none}
+.bp .today-grid .g24{grid-area:dots;gap:clamp(4px,.6vw,9px);align-self:end}
+.bp .today-grid .axis{grid-area:axis;align-self:start;font-size:12px}
+.bp .today-grid .mini button{padding:0 32px;font-size:13px}
+.bp .today-grid .mini b{font-size:52px}
+.bp .today-grid>.empty{grid-area:line}
+.bp .today-grid>.board{grid-area:line;display:block;padding:6px 0;background:var(--card);border:1px solid var(--rule);border-radius:26px;overflow:hidden;--lane:72px 36px minmax(0,1fr) minmax(0,1.6fr) 64px}
+.bp .today-grid .board>.cap{display:grid;grid-template-columns:var(--lane);padding:10px 24px 8px;font-size:12px;font-weight:700;color:var(--dim)}
+.bp .today-grid .board>.cap span:nth-child(2){grid-column:3}
+.bp .today-grid .board .tl{padding-left:0}
+.bp .today-grid .board .tl::before{left:113px;top:30px;bottom:30px}
+.bp .today-grid .board .tl li{border-top:1px solid var(--rule)}
+.bp .today-grid .board .tl li>*,.bp .today-grid .board .tl li.now~li.now>*{grid-template-columns:var(--lane);gap:0;align-items:center;padding:17px 24px;text-align:left}
+.bp .today-grid .board .tl li>:hover{background:var(--bg)}
+.bp .today-grid .board .tl li::before{left:109px;top:50%;margin-top:-5px}
+.bp .today-grid .board .tl time{position:static;grid-area:1/1;width:auto;text-align:left;font-size:13px}
+.bp .today-grid .board .tl b{grid-area:1/3;font-size:16px}
+.bp .today-grid .board .tl span{grid-area:1/4;font-size:13px}
+.bp .today-grid .board .tl em{grid-area:1/5;justify-self:end;padding:3px 10px;border:1px solid var(--ink);border-radius:999px;line-height:1.3}
+/* これまで：種類の切り替えと「さがす」を1行に。下は いま の だれが何を と同じ盤（見出しの行と、罫で区切った行）。 */
+.bp.fold-group{margin-top:20px}
+.bp .past{grid-template-columns:minmax(0,480px) minmax(0,1fr);gap:20px 14px}
+.bp .past>#segBody{grid-column:1/-1}
+.bp .past #segBody>.list{padding:6px 0;border-radius:26px;overflow:hidden}
+.bp .past #segBody>.list>.cap{display:grid;grid-template-columns:var(--lane);gap:0 16px;padding:10px 24px 8px;font-size:12px;font-weight:700;color:var(--dim)}
+.bp .past #segBody>.list>.cap span{font-size:12px;color:var(--dim)}
+.bp .past #segBody>.list>.cap+*{border-top:1px solid var(--rule)}
+.bp .past #segBody>.list>button{position:relative;grid-template-columns:var(--lane);gap:0 16px;padding:17px 24px;text-align:left}
+.bp .past #segBody>.list>button:hover,.bp .past #segBody>.list summary:hover{background:var(--bg)}
+.bp .past #segBody>.list b{font-size:16px}
+.bp .past #segBody>.list>button>span:not(.st),.bp .past #segBody>.list summary span{font-size:13px}
+.bp .past[data-pseg=cases] #segBody>.list{--lane:minmax(0,1.1fr) 76px minmax(0,1.5fr) 112px}
+.bp .past[data-pseg=cases] .list>.cap span:nth-child(2){grid-column:2/4}
+.bp .past[data-pseg=cases] .list>.cap span:nth-child(3){justify-self:end}
+.bp .past[data-pseg=cases] .list>button>span.who{display:flex;padding-left:8px}
+.bp .past[data-pseg=cases] .list .who .face{width:32px;height:32px;margin-left:-8px;box-shadow:0 0 0 2px var(--card)}
+.bp .past[data-pseg=cases] .list .st{grid-row:auto;grid-column:auto;justify-self:end}
+.bp .past[data-pseg=cases] .list>button:has(.st.w)::before{content:"";position:absolute;left:0;top:12px;bottom:12px;width:4px;border-radius:0 4px 4px 0;background:var(--red)}
+.bp .past[data-pseg=files] #segBody>.list{--lane:minmax(0,1.1fr) minmax(0,1.6fr)}
+.bp .past[data-pseg=reports] #segBody>.list>details{padding:0}
+.bp .past[data-pseg=reports] #segBody>.list{--lane:32px minmax(0,1fr) 64px}
+.bp .past[data-pseg=reports] #segBody>.list>.cap{gap:0 14px}
+.bp .past[data-pseg=reports] .list summary{grid-template-columns:var(--lane);gap:0 14px;padding:14px 24px}
+.bp .past[data-pseg=reports] .list :is(summary,.cap)>div{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1.6fr);gap:0 16px;align-items:center}
+.bp .past[data-pseg=reports] .list summary .face{width:32px;height:32px}
+.bp .past[data-pseg=reports] .list :is(summary time,.cap>span:last-child){justify-self:end}
+.bp .past[data-pseg=reports] .list details p{max-width:64em;padding:4px 24px 6px 70px}
+.bp .past[data-pseg=reports] .list details .acts{padding:8px 24px 16px 70px}
+.bp .vgrid{grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-areas:"h h" "a b" "a c";grid-template-rows:auto auto 1fr}
+.bp .vhero{grid-area:h;grid-template-columns:300px minmax(0,1fr)}
+.bp .va{grid-area:a}
+.bp .vb{grid-area:b}
+.bp .vc{grid-area:c}
+.bp .page{left:auto;width:560px;border-left:1px solid var(--rule);box-shadow:-20px 0 50px rgb(13 13 13 / .12)}
+.bp .sheet{left:50%;right:auto;bottom:50%;width:540px;transform:translate(-50%,50%);border-radius:28px;animation:fade .25s}
+.bp .grab{display:none}
+.bp .toast{bottom:32px}
+}
+@media (min-width:1280px){
+.bp .now-grid{grid-template-columns:clamp(340px,26vw,372px) minmax(0,1fr) auto;grid-template-areas:"mine day mini" "mine who who" "next who who" "line who who";grid-template-rows:auto auto auto 1fr}
+}
+@media (max-width:420px){
+.bp .bar h1{font-size:24px}
+.bp .pp{width:84px}
+}
+@media (prefers-reduced-motion:reduce){
+.bp *,.bp ::before,.bp ::after{animation:none!important;transition:none!important}
+.bp .wire .dot{display:none}
+}
+
+/* ── 実物のための追記 ── */
+.bp [hidden]{display:none!important}
+/* アプリ全体のリセットが見出しを細くするので、モック（ブラウザの既定＝太字）に戻す */
+.bp :where(h1,h2,h3,h4){font-weight:700}
+/* モックが style 属性で直書きしている並びを、クラスにしたもの */
+.bp .now-grid>div:first-child{align-content:start}
+.bp .stack10{display:grid;gap:10px}
+.bp .stack12{display:grid;gap:12px}
+.bp .stack14{display:grid;gap:14px}
+.bp .pad16{padding:16px}
+.bp .col.flat{border-top-width:1px}
+.bp .tree.flat,.bp .list.bare{border:0}
+.bp .list.bare{padding:0}
+.bp .step b.ink{color:var(--ink)}
+.bp .req .who b{font-size:16px}
+.bp .req .who span{color:var(--ink-2);opacity:1}
+/* 値で変わる所は custom property で受ける */
+.bp .pbar i,.bp .track i{transform:scaleX(var(--p,0))}
+/* 見出しの右端の「隠す」 */
+.bp .bar .hide{font-size:13px;font-weight:700;color:var(--dim);padding:12px 2px;margin:-12px 0 -12px -4px}
+/* 顔の画像が無い人は頭文字 */
+.bp span.face{display:grid;place-items:center;font-size:13px;font-weight:700;line-height:1;color:var(--ink-2);box-shadow:inset 0 0 0 1px var(--rule)}
+.bp span.face.s{font-size:11px}
+.bp .you span.face{color:var(--red);box-shadow:none}
+/* 押せないボタン：点線の縁で灰色（spec §2.2） */
+.bp .btn:disabled{border-style:dashed;background:none;color:var(--dim);cursor:not-allowed}
+.bp .you .btn:disabled{color:var(--paper);border-color:var(--paper);opacity:.6}
+.bp .you :focus-visible{outline-color:var(--paper)}
+/* 赤いカード：本文は2行まで、添付、直してほしいの一行 */
+.bp .ask p{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.bp .who{text-align:left}
+.bp .you .att{display:grid;gap:6px}
+.bp .you .att div{height:auto;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;background:none;border:1px solid rgb(251 251 248 / .55);border-radius:14px;padding:9px 12px;font-size:13px;color:var(--paper);place-items:initial}
+.bp .you .att a{color:var(--paper);font-weight:700;text-decoration:underline;text-underline-offset:3px;overflow-wrap:anywhere}
+.bp .you .att strong{font-size:12px;font-weight:700;background:var(--paper);color:var(--red);border-radius:999px;padding:2px 10px}
+.bp .fix{display:flex;gap:8px;animation:in .2s ease-out}
+.bp .fix input{flex:1;min-height:44px;border-radius:999px;border:1.5px solid currentColor;background:none;color:inherit;font:16px var(--font);padding:0 16px}
+.bp .fix input::placeholder{color:inherit;opacity:.65}
+.bp .undo{display:flex;justify-content:space-between;align-items:center;gap:12px;font-size:13px;color:var(--ink-2);padding:0 6px}
+.bp .undo button{flex:none;font-weight:700;color:var(--ink);text-decoration:underline;text-underline-offset:3px;min-height:32px}
+/* シート：添付は実物ではファイル名のリンク、下に小さな行き先、Tab で来た時だけ見える「閉じる」 */
+.bp .att{flex-wrap:wrap}
+.bp .att div{flex:1 1 120px;padding:8px;gap:6px;text-align:center;align-content:center}
+.bp .att a{color:var(--ink);font-weight:700;text-decoration:underline;text-underline-offset:3px;overflow-wrap:anywhere}
+.bp .att strong{font-size:11px;font-weight:700;background:var(--red);color:var(--paper);border-radius:999px;padding:2px 9px}
+.bp .req p{white-space:pre-line}
+.bp .links{display:flex;justify-content:center;gap:20px;font-size:13px;color:var(--ink-2)}
+.bp .links button{min-height:32px;text-decoration:underline;text-underline-offset:3px}
+.bp .shut{position:absolute;top:10px;right:14px;min-height:32px;padding:0 12px;border-radius:999px;background:var(--bg);font-size:13px;font-weight:700;opacity:0;pointer-events:none}
+.bp .shut:focus-visible{opacity:1;pointer-events:auto}
+.bp .sheet .toast{position:sticky;bottom:0;left:auto;justify-self:center;transform:translateY(10px)}
+.bp .sheet .toast.on{transform:none}
+.bp .sheet .toast:not(.on){height:0;padding:0}
+.bp .lrow>div>span:not(.pbar){white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+/* だれが何を：一言は2行まで。3人が横に並ぶ段は顔の箱を細くして 258px の列に収める */
+.bp .pp>span:last-child{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;overflow-wrap:anywhere;max-width:100%}
+.bp .col .tier{gap:6px}
+.bp .col .pp{width:74px}
+/* 次にやる：⋯ の中の「位置を選ぶ」、保留の行、手が空いたらの題 */
+.bp select{min-height:38px;max-width:100%;border-radius:999px;border:1.5px solid var(--ink);background:var(--card);color:var(--ink);font:700 13px var(--font);padding:0 14px}
+.bp .qacts label{display:flex;align-items:center;gap:8px;width:100%;font-size:13px;font-weight:700;color:var(--ink-2)}
+.bp .queue .hrow{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:0 0 10px;font-size:13px}
+.bp .queue .hrow .btn{flex:none;min-height:36px;font-size:13px;padding:0 14px}
+.bp .queue details p button{text-decoration:underline;text-decoration-color:var(--rule);text-underline-offset:3px}
+/* 今日：パネルは押せる時もある。「いま」が続く時は印と時刻を1つにまとめる */
+.bp .panel{text-align:left;width:100%}
+.bp .tl li.now~li.now em,.bp .tl li.now~li.now time{display:none}
+.bp .tl li.now~li.now>*{padding-top:2px}
+/* 広い画面の盤に使う物：狭い画面では、箱（.board）も、見出しの行（.cap）も、顔の並び（.who）も出さない */
+.bp .board{display:contents}
+.bp .board>.cap,.bp .list>.cap,.bp .list>button>span.who{display:none}
+.bp .list>.cap+*{border-top:0}
+/* 畳んで残す物（モックに無い今の機能） */
+.bp details.fold{border-top:1px solid var(--rule)}
+.bp details.fold>summary{display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:44px;padding:10px 0;font-size:13px;font-weight:700;color:var(--ink-2);cursor:pointer;list-style:none}
+.bp details.fold>summary::-webkit-details-marker{display:none}
+.bp details.fold>summary::after{content:"";flex:none;width:7px;height:7px;margin-right:4px;border-right:2px solid currentColor;border-bottom:2px solid currentColor;transform:translateY(-2px) rotate(45deg);transition:transform .2s ease-out}
+.bp details.fold[open]>summary::after{transform:translateY(2px) rotate(-135deg)}
+.bp details.fold>summary:hover{color:var(--ink)}
+.bp .fold-group{margin-top:28px}
+.bp .fold .acts{display:flex;flex-wrap:wrap;gap:8px;padding:0 0 12px}
+.bp .fold .vnote{margin:0 0 10px}
+.bp .fold .acts .btn{min-height:36px;font-size:13px;padding:0 14px}
+.bp .fold .acts .btn[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+@media (prefers-reduced-motion:reduce){.bp details.fold>summary::after{transition:none}}
+
+/* 「記録しました」の知らせは、返事の知らせの一段上に浮かべる */
+.bp .toast.up{bottom:calc(152px + env(safe-area-inset-bottom,0px))}
+@media (min-width:1100px){.bp .toast.up{bottom:88px}}
+/* 案件のページ：進み具合は動きの箱の上、今の「次」は一行、長い文は折り返す */
+/* タブを替えた時は中身だけがすっと入る（モックはページごと描き直すので、同じ「in」を中身に付けた） */
+.bp .pbody{animation:in .2s ease-out}
+.bp .page>.btn{color:var(--red-text);margin-bottom:14px}
+.bp .col.flat .meta{padding-top:14px;font:500 11px var(--mono);color:var(--dim)}
+.bp .nextline{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 10px;align-items:baseline;margin-top:16px;font-size:14px;line-height:1.5}
+.bp .nextline>span{font-size:12px;font-weight:700;color:var(--ink-2)}
+.bp .nextline .btn{grid-column:2;justify-self:start;min-height:38px;font-size:13px;padding:0 14px}
+.bp .page .case-more{margin-top:16px}
+.bp .msg div{overflow-wrap:anywhere;white-space:pre-line}
+.bp .ptext{display:block;font-size:14px;line-height:1.6;color:var(--ink-2);white-space:pre-line;overflow-wrap:anywhere;padding:0 0 12px}
+.bp .ptext b{display:block;font-size:12px;color:var(--ink)}
+.bp details.path{display:inline}
+.bp details.path summary{display:inline;cursor:pointer;font-size:12px;font-weight:700;text-decoration:underline dotted;text-underline-offset:3px}
+.bp details.path code{font:500 12px var(--mono);overflow-wrap:anywhere}
+.bp .legacy{padding:0 0 12px}
+/* これまで：ファイルの行の右の札と ⋯、報告を開いた時の行き先 */
+.bp .list .fbtns{grid-row:1/3;grid-column:2;display:flex;align-items:center;gap:2px}
+.bp .list .fbtns .st{text-decoration:none;padding:4px 12px}
+.bp .list .fbtns button{width:36px;height:36px;border-radius:50%;font-size:16px;font-weight:700;color:var(--ink-2)}
+.bp .list .acts{grid-column:1/-1;align-items:center;font-size:13px;padding-top:6px}
+.bp .list .acts .btn{min-height:36px;font-size:13px;padding:0 14px}
+.bp .list details .acts:where(:not(.legacy *)){padding:8px 0 4px 36px}
+.bp .list details p:where(:not(.legacy *)){white-space:pre-line;overflow-wrap:anywhere}
+.bp .links a{text-decoration:underline;text-underline-offset:3px}
+
+/* 検証：完了確認の ⋯、下書きの入力、学びを直す欄、詳しい数字の一行ずつ */
+.bp .rv .acts{align-items:center}
+.bp .rv .more{width:38px;height:38px;border-radius:50%;font-size:16px;font-weight:700;color:var(--ink-2);margin-left:auto}
+.bp .rv .more[aria-expanded=true]{background:var(--bg);color:var(--ink)}
+.bp .rv input,.bp .lmore input,.bp .lmore textarea{min-width:0;flex:1 1 160px;min-height:38px;border:1px solid var(--rule);border-radius:12px;padding:6px 12px;font:inherit;font-size:14px;color:var(--ink);background:var(--bg)}
+.bp .rv>p{font-size:12px;color:var(--ink-2)}
+.bp .fail.draft{grid-template-columns:minmax(0,1fr)}
+.bp .fail p textarea{display:block;width:100%;font:inherit;color:inherit;background:none;border:0;border-bottom:1px dashed var(--rule);padding:0 0 4px;resize:none;field-sizing:content;min-height:0}
+.bp .fail p textarea:focus-visible{outline:none;border-bottom-color:var(--ink)}
+.bp .fail p textarea::placeholder{color:var(--dim);font-weight:500}
+.bp .fail [role=alert],.bp .lmore [role=alert]{font-size:12px;font-weight:700;color:var(--ink)}
+.bp .lmore form{width:100%;margin-top:6px}
+.bp .lmore label{display:grid;gap:4px;font-size:12px;font-weight:700}
+.bp .lmore textarea{min-height:60px;resize:vertical}
+.bp .vcol>.links{font-size:12px;color:var(--ink-2)}
+.bp .vcol>.links button{margin-left:8px;font-weight:700;color:var(--ink);text-decoration:underline;text-underline-offset:3px}
+.bp .grp .list{gap:0;padding:2px 0 6px}
+.bp .grp .list details>summary:where(:not(.legacy *)){display:flex;justify-content:space-between;align-items:center;gap:12px;padding:0;border:0;min-height:22px}
+.bp .grp .list details>summary b:where(:not(.legacy *)){font-size:14px;font-weight:500}
+.bp .grp .list details>summary:where(:not(.legacy *))::after{content:"";flex:none;width:6px;height:6px;margin-right:4px;border-right:1.5px solid var(--ink-2);border-bottom:1.5px solid var(--ink-2);transform:rotate(-45deg);transition:transform .15s}
+.bp .grp .list details[open]>summary:where(:not(.legacy *))::after{transform:rotate(45deg)}
+.bp .grp .list details>summary span:where(:not(.legacy *)){margin-left:auto}
+.bp .grp .list .legacy{padding:12px 0 2px;overflow-x:auto}
+@media (prefers-reduced-motion:reduce){.bp .grp .list details>summary::after{transition:none}}
+
+/* シートの中の質問フォーム（前の画面の部品をそのまま使う）を B+ の形に。
+   部品が直に書く色は前の画面の変数なので、ここで B+ の色へ付け替える。
+   選んだ選択肢だけは直書きの色を上書きして、墨の塗りにする。 */
+.bp .req{--text:var(--ink);--border:var(--rule);--surface:var(--bg);--surface-alt:var(--bg);--surface-raised:var(--card);--waiting:var(--red);--waiting-text:var(--red-text);--waiting-chip-bg:transparent}
+.bp .req .vis-question-card{display:grid;gap:10px;border:0;border-top:1px solid var(--rule);border-radius:0;background:none;padding:14px 0 0}
+.bp .req .vis-question-card>div:first-of-type{display:flex;align-items:baseline;gap:8px;font-size:15px}
+.bp .req .vis-question-card>div:first-of-type>span:first-child{font:700 12px/1 var(--mono);padding:0}
+.bp .req .vis-question-card>div:first-of-type>span:last-child:not(:nth-child(2)){font-size:11px;padding:2px 8px;border:1px solid var(--rule);border-radius:999px;color:var(--dim)}
+.bp .req [role=radiogroup]{display:flex;flex-wrap:wrap;gap:8px}
+.bp .req [role=radio]{min-height:44px;padding:0 16px;border-radius:999px;font-size:14px;font-weight:700;border:1.5px solid var(--ink)!important;background:none!important;color:var(--ink)!important;transition:transform .12s ease-out}
+.bp .req [role=radio][aria-checked=true]{background:var(--ink)!important;color:var(--bg)!important}
+.bp .req [role=radio]:active{transform:translateY(1px)}
+.bp .req [role=radio]:disabled{opacity:.4;cursor:not-allowed}
+.bp .req .vis-question-card label{font-size:12px;font-weight:700;color:var(--dim)}
+.bp .req .vis-input{width:100%;border:1px solid var(--rule);border-radius:14px;background:var(--bg);color:var(--ink);font:16px/1.5 var(--font);padding:10px 14px;resize:vertical}
+.bp .req .vis-input::placeholder{color:var(--dim)}
+.bp .req .vis-confirm-area{background:none;box-shadow:none;border-radius:0;padding:0}
+.bp .req .vis-confirm-area>div{display:flex;gap:8px;margin-top:16px}
+.bp .req :is(.vis-redo-btn,.vis-done-btn){flex:1;display:inline-flex;align-items:center;justify-content:center;min-height:54px;padding:0 18px;border-radius:999px;font-size:16px;font-weight:700;white-space:nowrap;box-shadow:none;border:1.5px solid currentColor;text-align:center}
+.bp .req .vis-redo-btn{flex:0 1 auto;background:none;color:var(--ink)}
+.bp .req .vis-done-btn{background:var(--red);border-color:var(--red);color:var(--paper)}
+.bp .req :is(.vis-redo-btn,.vis-done-btn):disabled{border-style:dashed;border-color:currentColor;background:none;color:var(--dim);cursor:not-allowed}
+.bp .req [role=status],.bp .req [role=alert]{font-size:12px;font-weight:700;color:var(--dim)}
+.bp .req [role=alert]{color:var(--red-text)}
+/* ── 動き：入り方・押した時・選んだ印のすべり・線が引かれる所。モックには無く、実物だけに足した。
+      どれも上の「動きを減らす」設定で止まり、最後の姿がそのまま出る。動かすのは位置・大きさ・濃さ・ぼかしだけ ── */
+@keyframes enter{from{opacity:0;translate:0 12px;filter:blur(4px)}}
+@keyframes lift{from{opacity:0;translate:0 8px}}
+@keyframes face{from{opacity:0;scale:.6}}
+@keyframes draw{0%{stroke-dashoffset:1;opacity:0}12%{opacity:1}}
+@keyframes flash{0%,35%{background:color-mix(in srgb,var(--ink) 8%,var(--card));box-shadow:0 0 0 6px color-mix(in srgb,var(--ink) 8%,var(--card))}to{box-shadow:0 0 0 6px var(--card)}}
+@keyframes pulse{50%{box-shadow:0 0 0 2px var(--panel),0 0 0 6px color-mix(in srgb,var(--paper) 40%,transparent)}}
+@keyframes halo{50%{box-shadow:0 0 0 8px color-mix(in srgb,var(--ink) 7%,transparent)}}
+@keyframes sheet-up{from{translate:0 100%}}
+@keyframes sheet-in{from{opacity:0;scale:.98;translate:0 16px}}
+@keyframes sheet-down{to{opacity:0;translate:0 56px}}
+@keyframes sheet-out{to{opacity:0;scale:.99;translate:0 8px}}
+@keyframes page-out{to{opacity:0;translate:24px 0}}
+@keyframes fade-out{to{opacity:0}}
+@keyframes ask-out{to{opacity:0;translate:40px 0;filter:blur(4px)}}
+@keyframes ask-in{from{opacity:0;translate:-16px 0;filter:blur(4px)}}
+/* 画面の入り方：全体をまとめて動かす代わりに、かたまりごとに少しずつ遅らせて入れる。 */
+.bp .view{animation:none}
+.bp .view>*{animation:enter .3s cubic-bezier(.2,0,0,1) both}
+.bp .view>:nth-child(2){animation-delay:.07s}
+.bp .view>:nth-child(3){animation-delay:.14s}
+.bp .view>:nth-child(n+4){animation-delay:.21s}
+@media (min-width:1100px){
+/* 広い画面で箱を作らない包み（display:contents）は動かせないので、その中身を順に入れる。 */
+.bp .now-grid>:is(.rail,.day)>*,.bp .today-grid>.stack12>*{animation:enter .3s cubic-bezier(.2,0,0,1) both}
+.bp .now-grid>:is(.rail,.day)>:nth-child(2),.bp .today-grid>.stack12>:nth-child(2){animation-delay:.07s}
+}
+/* 行：案件の行・時刻の盤・一覧・やりとりは、上から順に。 */
+.bp :is(.cols>.col,.tl>li,.list>*,.msgs>.msg,.live>li,.lcard){animation:lift .3s cubic-bezier(.2,0,0,1) both;animation-delay:.12s}
+.bp :is(.cols>.col,.tl>li,.list>*,.msgs>.msg,.live>li):nth-child(2){animation-delay:.15s}
+.bp :is(.cols>.col,.tl>li,.list>*,.msgs>.msg,.live>li):nth-child(3){animation-delay:.18s}
+.bp :is(.cols>.col,.tl>li,.list>*,.msgs>.msg,.live>li):nth-child(4){animation-delay:.21s}
+.bp :is(.cols>.col,.tl>li,.list>*,.msgs>.msg,.live>li):nth-child(5){animation-delay:.24s}
+.bp :is(.cols>.col,.tl>li,.list>*,.msgs>.msg,.live>li):nth-child(6){animation-delay:.27s}
+.bp :is(.cols>.col,.tl>li,.list>*,.msgs>.msg,.live>li):nth-child(n+7){animation-delay:.3s}
+.bp .live li[data-focus]{animation:lift .3s cubic-bezier(.2,0,0,1) both}
+/* 「次にやる」の行は入る動きを付けない（並べ替えで行を置き直すと、入る動きがやり直されてしまうため）。
+   順番を変えた行は、すべって移る間だけ薄く光る。 */
+.bp .queue li.moved{position:relative;z-index:1;border-radius:12px;background:var(--card);animation:flash 1.1s ease-out}
+/* だれが何を：顔は 主担当 → 任された人 → レビューする人 の順に出て、線は根元から先へ引かれる。 */
+.bp .pp .ring{animation:face .45s cubic-bezier(.2,0,0,1) .18s both}
+.bp .pp[data-live] .ring{animation:face .45s cubic-bezier(.2,0,0,1) .18s both,breathe 2.4s ease-in-out .7s infinite}
+.bp .pp[data-node=help] .ring{animation-delay:.3s,.8s}
+.bp .pp[data-node=review] .ring{animation-delay:.42s,.9s}
+.bp .wire:not(.up) path:first-child{stroke-dasharray:1;animation:draw .55s cubic-bezier(.4,0,.2,1) .4s both}
+.bp .wire:not(.up) path:nth-child(2){animation:fade .2s ease-out .9s both}
+.bp .wire.up path:not(.dot){animation:fade .35s ease-out .75s both}
+.bp .wire .dot{animation-delay:1.1s;animation-fill-mode:backwards}
+.bp .tree .tag,.bp .edge span{animation:fade .3s ease-out .7s both}
+.bp .tabs-top .badge{animation:ping .5s ease-out}
+.bp .g24 i.cur{animation:pop .35s ease-out both,pulse 2.4s ease-in-out infinite;animation-delay:calc(var(--n)*22ms),1.2s}
+.bp .tl li.now::before{animation:halo 2.4s ease-in-out infinite}
+.bp .tl li.now~li.now::before{animation:none}
+/* 選んだ印：測れた時（data-pill）は、選んだボタンの下を印が滑る。測れない所では元の塗りのまま。 */
+.bp :is(.tabs-top,.seg,.ptabs){position:relative}
+.bp :is(.tabs,.tabs-top,.seg,.ptabs)[data-pill]::before{content:"";position:absolute;left:0;top:0;width:var(--pw);height:var(--ph);translate:var(--px) var(--py);border-radius:999px;background:var(--ink);pointer-events:none;transition:translate .4s cubic-bezier(.2,0,0,1),width .4s cubic-bezier(.2,0,0,1)}
+.bp .tabs[data-pill]::before{border-radius:14px;background:var(--bg)}
+.bp .ptabs[data-pill]::before{top:auto;bottom:0;height:2.5px;translate:var(--px) 0;border-radius:2px}
+.bp :is(.tabs,.tabs-top,.seg,.ptabs)[data-pill] button{position:relative;transition:color .25s ease-out,scale .15s ease-out}
+.bp :is(.tabs,.tabs-top)[data-pill] button[aria-current=page],.bp .seg[data-pill] button[aria-pressed=true]{background:none}
+.bp .ptabs[data-pill] button[aria-pressed=true]{box-shadow:none}
+.bp .pbody{animation:lift .25s cubic-bezier(.2,0,0,1)}
+/* 押した時：少し縮む（押せない時は動かさない）。 */
+.bp .btn{transition:scale .15s ease-out,opacity .12s,background-color .15s,color .15s}
+.bp .btn:active,.bp .req [role=radio]:active{transform:none}
+.bp :is(.btn,.tabs button,.tabs-top button,.seg button,.mini button,.reads button,.queue .more,.req [role=radio]):active:not(:disabled){scale:.96}
+.bp :is(.mini button,.reads button,.queue .more,.pp,.req [role=radio]){transition:scale .15s ease-out,translate .25s cubic-bezier(.2,0,0,1),box-shadow .25s ease-out,background-color .15s,color .15s,border-color .15s}
+.bp .pp:active{scale:.97}
+.bp button.panel{transition:scale .15s ease-out}
+.bp button.panel:active{scale:.99}
+@media (hover:hover){
+.bp .mini button:hover{translate:0 -2px;box-shadow:0 8px 20px rgb(13 13 13 / .07)}
+.bp .reads button:hover{border-color:var(--ink-2)}
+.bp .queue .more:hover{background:var(--bg)}
+}
+/* シート：狭い画面は下からせり上がり、広い画面は少し小さい所から。閉じる時は入る時より短く。 */
+.bp .sheet{animation:sheet-up .42s cubic-bezier(.2,0,0,1)}
+.bp .sheet>*{animation:lift .3s cubic-bezier(.2,0,0,1) .1s both}
+.bp .sheet>:nth-child(n+3){animation-delay:.16s}
+.bp .req>*{animation:lift .3s cubic-bezier(.2,0,0,1) .16s both}
+.bp .req>:nth-child(2){animation-delay:.2s}
+.bp .req>:nth-child(3){animation-delay:.24s}
+.bp .req>:nth-child(n+4){animation-delay:.28s}
+.bp .sheet.out{animation:sheet-down .18s ease-in forwards}
+.bp .shade.out{animation:fade-out .18s ease-in forwards}
+.bp .page[data-out]{animation:page-out .2s ease-in forwards}
+.bp .page>:not(.pbody){animation:lift .3s cubic-bezier(.2,0,0,1) .08s both}
+@media (min-width:1100px){
+.bp .sheet{animation:sheet-in .35s cubic-bezier(.2,0,0,1)}
+.bp .sheet.out{animation:sheet-out .18s ease-in forwards}
+}
+/* 返事を送ったあと：丸とチェックが一筆で描かれて、シートが閉じる。 */
+.bp .sent{display:grid;justify-items:center;gap:12px;padding:26px 0 30px}
+.bp .sent svg{width:64px;height:64px;fill:none;stroke:var(--ink);stroke-width:3;stroke-linecap:round;stroke-linejoin:round;rotate:-90deg}
+.bp .sent svg path{rotate:90deg;transform-origin:center}
+.bp .sent :is(circle,path){stroke-dasharray:1;animation:draw .45s cubic-bezier(.4,0,.2,1) both}
+.bp .sent path{animation-delay:.3s;animation-duration:.3s}
+.bp .sent b{font-size:16px;animation:lift .3s cubic-bezier(.2,0,0,1) .35s both}
+/* あなたの番の入れ替え：答えた依頼は右へ抜け、次の依頼が左から入る。 */
+.bp .ask.out{animation:ask-out .28s ease-in forwards}
+.bp .ask.next{animation:ask-in .35s cubic-bezier(.2,0,0,1)}
+/* 折りたたみ：開く高さをなめらかに（対応していないブラウザでは、これまでどおりすぐ開く）。 */
+.bp details:where(:not(.legacy *)){interpolate-size:allow-keywords}
+.bp details:where(:not(.legacy *))::details-content{block-size:0;overflow-y:clip;transition:block-size .3s cubic-bezier(.2,0,0,1),content-visibility .3s allow-discrete}
+.bp details:where(:not(.legacy *))[open]::details-content{block-size:auto}
+@media (prefers-reduced-motion:reduce){.bp details::details-content{transition:none}}
+/* ── モックと変えた所：赤は「あなたの番」だけ（spec §2.2）。止まってる？・今の時刻・新着の印は墨で見せる。
+      モックの赤に戻す時は、この区切りを消すだけでよい ── */
+.bp .mini small{color:var(--ink);text-decoration:underline dashed 1px;text-underline-offset:3px}
+.bp .col[data-stall] .meta span:last-child{color:var(--ink)}
+.bp .col>button em.st{color:var(--ink);padding:1px 8px;box-shadow:inset 0 0 0 1px var(--ink);outline:1px dashed var(--ink);outline-offset:1px}
+.bp .pp[data-stall] .ring,.bp .live li[data-stall] .ring{box-shadow:none;outline:2px dashed var(--ink)}
+.bp .pp[data-stall] span,.bp .live li[data-stall] .lc{color:var(--ink)}
+.bp .g24 i.cur{background:var(--paper);box-shadow:0 0 0 2px var(--panel),0 0 0 3.5px var(--paper)}
+.bp .tl li.now::before{background:var(--ink);border-color:var(--ink);box-shadow:0 0 0 4px color-mix(in srgb,var(--ink) 18%,transparent)}
+.bp .tl em{color:var(--ink)}
+.bp .list .st.x{border:1.5px dashed var(--ink);color:var(--ink)}
+.bp .list details[data-new] b::after{color:var(--ink)}
+.bp .sec.red small{color:var(--ink)}

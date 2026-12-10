@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 // item 181 subtask 965（2026-11-23、Codex先生への相談6）：
 // 検証タブ「確認・修正」欄の対象抽出。受け入れ条件は次のとおり。
 // ① 案件の完了確認：サブタスク全完了・案件未完了のものだけが出る
@@ -111,9 +112,6 @@ import {
   nextCompletionRowLock,
   refreshOutcomeForSummary,
   retargetCompletionRefreshWatch,
-  shouldAutoOpenVerificationGroup,
-  verificationGroupCount,
-  verificationGroupDefaultOpen,
   startCompletionRefreshSettleFetch,
   summaryQueryKeysEqual,
   updateCompletionRowLocks,
@@ -315,56 +313,14 @@ describe("reviewRowCopyText", () => {
   });
 });
 
-describe("verificationGroupDefaultOpen", () => {
-  test("タブ集約T3：完了確認レビューだけがデフォルトで開く（対象がある時）", () => {
-    expect(verificationGroupDefaultOpen("completion", 1)).toBe(true);
-    expect(verificationGroupDefaultOpen("now", 1)).toBe(false);
-    expect(verificationGroupDefaultOpen("failure", 1)).toBe(false);
-    expect(verificationGroupDefaultOpen("history", 1)).toBe(false);
-  });
-
-  test("タブ集約T3：完了確認の対象が0件なら完了確認レビューも閉じる", () => {
-    expect(verificationGroupDefaultOpen("completion", 0)).toBe(false);
-  });
-
-  test("タブ集約T3：隠したものが残る間も開く（隠す前の件数で決める）", () => {
-    expect(verificationGroupDefaultOpen("completion", 2)).toBe(true);
-  });
-});
-
-// AI Studioレビュー・中④の修正（subtask 1985）：集計グラフ入りの
-// グループは0件のときに「0件」と出さない。完了確認レビューは一覧
-// だけが中身なので0件も出す。
-describe("verificationGroupCount", () => {
-  test("集計グラフ入りのグループは0件のとき件数を出さない", () => {
-    expect(verificationGroupCount(0, false)).toBeUndefined();
-  });
-
-  test("集計グラフ入りのグループも対象があれば件数を出す", () => {
-    expect(verificationGroupCount(3, false)).toBe(3);
-  });
-
-  test("完了確認レビューは0件でも件数を出す", () => {
-    expect(verificationGroupCount(0, true)).toBe(0);
-    expect(verificationGroupCount(2, true)).toBe(2);
-  });
-});
-
-// AI Studioレビュー・中④の修正（subtask 1985）：ポーリングで対象が
-// 増えて defaultOpen が false→true に変わった回だけ自動で開く。
-describe("shouldAutoOpenVerificationGroup", () => {
-  test("false→true の遷移だけ開く", () => {
-    expect(shouldAutoOpenVerificationGroup(false, true)).toBe(true);
-  });
-
-  test("true のままでは開き直さない（手で閉じたままにできる）", () => {
-    expect(shouldAutoOpenVerificationGroup(true, true)).toBe(false);
-  });
-
-  test("対象が無くなっても開かない", () => {
-    expect(shouldAutoOpenVerificationGroup(true, false)).toBe(false);
-    expect(shouldAutoOpenVerificationGroup(false, false)).toBe(false);
-  });
+test("画面上の完了確認は見える位置にあり、詳しい数字は折りたたみで開く", () => {
+  const view = readFileSync(new URL("./inbox/VerifyView.tsx", import.meta.url), "utf8");
+  const reviews = view.indexOf('<div className={reviewCount ? "sec red" : "sec"}>完了確認<small>{reviewCount}</small>');
+  const fold = view.indexOf("<DetailRows rows={details}");
+  expect(reviews).toBeGreaterThanOrEqual(0);
+  expect(reviews).toBeLessThan(fold);
+  expect(view).toContain('<details className="grp">');
+  expect(view).toContain("<summary>詳しい数字<small>{rows.length}</small></summary>");
 });
 
 describe("completionRowButtonDisabled", () => {

@@ -1,4 +1,5 @@
-import { ItemSegments, LastSignal, nextStep, ProgressDetail, queueProgressNote, relativeSignal, signalState, StepRing } from "./inbox/BoardProgress";
+import { isStaleNextStep } from "./staleNextStep";
+import { boardClock, ItemSegments, LastSignal, nextStep, ProgressDetail, queueProgressNote, relativeSignal, signalState, StepRing } from "./inbox/BoardProgress";
 import { medianOf } from "../../server/src/median";
 import {
 createContext,
@@ -63,6 +64,7 @@ import {
   readPendingWaitingOp,
   removePendingWaitingOp,
   savePendingWaitingOp,
+  useMigrationIncompleteOps,
   usePendingWaitingOps,
   type PendingWaitingOp,
 } from "./waitingPendingStore";
@@ -109,6 +111,10 @@ import {
 } from "./subtaskOrder";
 import { hiddenLockBoundaryAfterIds } from "./queueDisplayOrder";
 import {
+  beginOptimisticMoveRank,
+  rollbackOptimisticMoveRank,
+} from "./moveRankOptimistic";
+import {
   buildReservePoolRows,
   visibleReservePoolRows,
   RESERVE_POOL_VISIBLE_ROWS,
@@ -137,11 +143,8 @@ import {
   isRetargetableSummaryKey,
   nextCompletionRefreshWatch,
   retargetCompletionRefreshWatch,
-  shouldAutoOpenVerificationGroup,
   summaryQueryKeysEqual,
   updateCompletionRowLocks,
-  verificationGroupCount,
-  verificationGroupDefaultOpen,
   type CompletionRefreshSettleFetchStarter,
   type CompletionRefreshWatch,
   type CompletionRowLock,
@@ -155,7 +158,6 @@ import {
   showsBottomOlderFilesToggle,
 } from "./itemFilesDisplay";
 import { showsBottomSubtaskHideToggle } from "./subtaskToggleDisplay";
-import { wideLayoutContainerClass } from "./wideLayoutTabs";
 import {
   ActionSheet,
   ChevronDownIcon,
@@ -173,27 +175,22 @@ import {
   QueueOutIcon,
   SheetRow,
 } from "./inbox/ActionSheet";
-import { InboxHome } from "./inbox/Home";
-import { InboxFilesTab } from "./inbox/FilesTab";
+import { NowTab, NowSheet, Attachments, CaseTree, Face, Progress, WorkingSheet, type NowColumn, type NowRequest, type NowWork } from "./inbox/NowTab";
+import { PastFilesRows, type InboxFileItem } from "./inbox/FilesTab";
 import { FileTypeIcon } from "./inbox/FileTypeIcon";
-import { InboxLiveActivity } from "./inbox/LiveActivity";
 import { personPortrait } from "./inbox/peoplePortraits";
-import { InboxPlansTab } from "./inbox/PlansTab";
-import { InboxReportsTab } from "./inbox/ReportsTab";
-import { InboxBackButton } from "./inbox/OtherScreens";
-import { collectOtherPlans } from "./inbox/otherPlans";
-import {
-  calendarDaysUntil,
-  collectTodayPlans,
-  deadlineDaysLabel,
-  isoDateKey,
-  isoTime,
-  TodayPlanRows,
-} from "./inbox/todayPlans";
-import {
-  isReportToday,
-  LatestReportBlock,
-} from "./inbox/reportRows";
+import { BoardHeader } from "./inbox/BoardHeader";
+import { useBoardNavigation, type BoardView } from "./inbox/boardNavigation";
+import { boardTimeline, TodayTab, tokyoTodayHands } from "./inbox/TodayTab";
+import { calm } from "./inbox/motion";
+import { CasePage, CaseText, type CaseTab } from "./inbox/CasePage";
+import { PastTab, matchesPastQuery } from "./inbox/PastTab";
+import { emptyLearningBoard, VerifyView, type VerifyDetail, type VerifyViewProps } from "./inbox/VerifyView";
+import type { LearningBoard } from "../../server/src/learningLoop";
+import { learningWeekCount, tokyoWeekStart, weekMs } from "../../server/src/learningWeek";
+import { oneLine } from "./inbox/nowText";
+import { instantDateKey, instantTime } from "./inbox/todayPlans";
+import { isReportToday } from "./inbox/reportRows";
 import { ReportListSheet, unreadReportIds } from "./inbox/reportSheet";
 import {
   PendingWaitingBannerDisplay,
@@ -250,7 +247,7 @@ import {
 // クライアント側のこの定数とサーバー側の CLIENT_BUILD_ID を必ず同じ
 // 値に更新すること。片方だけ変えると、開いている旧版が「新しい版が
 // 公開されています」と誤検知／未検知になる。
-const CLIENT_BUILD_ID = "20261208-darkmode-2451";
+const CLIENT_BUILD_ID = "20261209-grandchildren-2483fdc";
 
 export type Item = ApiResponse<typeof api, "listItems">["items"][number];
 // 保存されるステータスは 対応待ち／結果待ち／完了 の3つだけ。
@@ -395,7 +392,23 @@ function CollapsedItemLinks({ item, now }: { item: SummaryItem; now: Date }) {
               </span>
             )}
             <span className="shrink-0 text-xs">ダウンロード</span>
-            <span aria-hidden="true" className="shrink-0 text-xs">⭳</span>
+            {/* 【item 139 subtask 2139】⭳（U+2B73）は Pixel の
+                フォントに無く豆腐になるため、端末フォントに依存
+                しない線画SVG（下向き矢印＋受け皿）に置き換えた。 */}
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 24 24"
+              className="h-3.5 w-3.5 shrink-0"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="7 10 12 15 17 10" />
+              <line x1="12" y1="15" x2="12" y2="3" />
+            </svg>
           </a>
         ) : c.kind === "expired" ? (
           <span
@@ -457,6 +470,46 @@ type SubtaskT = Item["subtasks"][number];
 // 案件の展開は追加リクエストなしで即時に表示できる（以前は展開時に
 // listItemDetail で案件ごとに遅延読み込みしていて、タップしてから
 // 表示まで待たされていた。2026-11-17 に同梱へ変更）。
+function useItemRankMove(itemId: number) {
+  const queryClient = useQueryClient();
+  // キューの「前へ」「後ろへ」（subtask 2161）：押した瞬間にキャッシュ
+  // 内の順位を入れ替える楽観的更新にし、保存は裏で行う。成功後に
+  // ["items"] 全体を invalidate しない（数MB級の全件再取得・再描画が
+  // 応答の遅さの主因だった）。サマリ・全件とも5秒ポーリングがあるため
+  // サーバーの確定値はそちらで追随する。保存に失敗したら元の並びへ
+  // 戻してカード内に知らせる。サーバーが moved:false を返した場合
+  // （端にいる・固定中の案件との入れ替え）は実際には動いていない
+  // ので、エラーにはせず楽観的反映だけを取り消す。
+  const [moveRankError, setMoveRankError] = useState<string | null>(null);
+  const moveRank = useMutation({
+    mutationFn: async (direction: "up" | "down") =>
+      await api.moveItemRank({
+        id: itemId,
+        direction,
+        // 手動の並べ替えの学習・第1段階（item 139 subtask 1004）：
+        // 1回の並べ替え操作を一意に識別する ID。再送時は同じ ID で
+        // 送り直すため、試行ごとに生成する。
+        operation_id: crypto.randomUUID(),
+      }),
+    onMutate: async (direction) => {
+      setMoveRankError(null);
+      return await beginOptimisticMoveRank(queryClient, itemId, direction);
+    },
+    onError: (e, _direction, context) => {
+      rollbackOptimisticMoveRank(queryClient, context);
+      const detail =
+        e instanceof Error ? e.message.replace(/^moveItemRank: /, "") : String(e);
+      setMoveRankError(
+        `並べ替えを保存できませんでした。元の順序に戻しました。${detail ? `（${detail}）` : ""}`,
+      );
+    },
+    onSuccess: (result, _direction, context) => {
+      if (!result.moved) rollbackOptimisticMoveRank(queryClient, context);
+    },
+  });
+  return { moveRank, moveRankError };
+}
+
 // テスト用に公開（段3fix3、高3の描画テスト）。
 export type SummaryItem = ApiResponse<typeof api, "listSummary">["items"][number];
 type RecentEntry =
@@ -1925,6 +1978,13 @@ export function PeopleStrip({
   );
   const countWork = (name: string) => assignmentsByName.get(name)?.length ?? 0;
 
+  // 名前のそばの表示：役割バッジ（personKindLabels、役割だけが
+  // 根拠）と、経路の別表示（subtask 2122）。経路はバッジの形
+  // （丸枠ピル）にせず、小さな素のテキストで添えることで、役割
+  // と混同しない見た目にする。出るのはブラウザ経由と外部経由
+  // だけ（直接・サブエージェント経由はバッジや文脈で足りる）。
+  // 外部経由は item 139 subtask 2293（ぴーたんdot 等、自前の
+  // コンピューターで動く外部AI）の追加分。
   const renderKindChips = (
     name: string,
     channels: readonly WorkChannel[],
@@ -5717,16 +5777,6 @@ type WaitingResponseProps = {
   // 完了表示の「閉じる」に使う。詳細側は戻る導線があるため
   // 渡さない）。
   onCollapse?: () => void;
-  // 【item 69 subtask 1882、W4：回答バーの固定化】詳細側だけが
-  // 渡す。true のとき、質問なし依頼の済／やり直しボタン行を
-  // カード内の並びから外し、下部タブ（章レール）のすぐ上に固定
-  // した回答バー（52px・角丸12px・間隔12px・文字16px・幅
-  // やり直し4：済み6）として出し、タップで開くコメント欄は
-  // 下から出る小さいシート（ActionSheet）にする。一覧カードは
-  // 渡さないため従来のインラインの並び（44px・均等幅・丸ピル）
-  // のまま。構造化質問つき依頼では固定バーは出さない（質問
-  // フォームが回答の主役のため）。
-  answerBarFixed?: boolean;
 };
 
 /* 対応待ちタブ専用：本人の「済み」「やり直し」応答ボタン。
@@ -6491,6 +6541,128 @@ function WaitingQuestionsForm({
   );
 }
 
+/* 送れなかった応答の控えをカード上にも出す（item 139 subtask
+   1869、2026-11-30：sub 1816 の調査 方針5）。
+   stale-request／closed-by-other／comment-unrecorded の預かりは、
+   従来は Home のライブ欄と確認タブのバナー
+   （PendingWaitingBannerDisplay）にしか出ず、応答したカード自体
+   には何も出なかったため、本人には「押したのに消えた」に見えて
+   いた。カード上（対応待ちタブ・一覧・詳細）に、バナーと同じ内
+   容（種別・コメント・コピー・破棄）と、差し替えられた場合の送り
+   直し導線を出す。pending／grace の預かりはカード側の既存の同
+   期待ち・猶予表示が担うため、ここでは扱わない。移行未完了の控
+   えのうち、預かり一覧に無い表示専用のものもここで拾う（預かり
+   一覧にある移行未完了の控えは、停止状態のときに状態表示の代わ
+   りに移行の案内を出す）。 */
+function WaitingUndeliveredOpNotice({
+  item,
+  respondRequestId,
+  onRespond,
+}: {
+  item: SummaryItem;
+  // 差し替え先の新しい依頼の request_id。stale-request の預か
+  // りで、新しい依頼が開いていて onRespond が渡されているとき
+  // だけ「新しい依頼に答える」ボタンを出す。カードに
+  // WaitingResponseActions が無い場合（waitingResponse なし）
+  // は null のままで、送り直しは確認タブのカード側に任せる。
+  respondRequestId: string | null;
+  onRespond?: (op: PendingWaitingOp) => void;
+}) {
+  const ops = usePendingWaitingOps();
+  const migrationIncomplete = useMigrationIncompleteOps();
+  const migrationIncompleteIds = new Set(
+    migrationIncomplete.map((op) => op.operationId),
+  );
+  const undelivered: PendingWaitingOp[] = [];
+  for (const op of ops) {
+    if (op.itemId !== item.id) continue;
+    if (
+      op.state === "stale-request" ||
+      op.state === "closed-by-other" ||
+      op.state === "comment-unrecorded"
+    ) {
+      undelivered.push(op);
+    }
+  }
+  // 表示専用の移行未完了の控え（従来キーから消えた後に残るもの）
+  // は預かり一覧には無いため、別に拾う。
+  for (const op of migrationIncomplete) {
+    if (op.itemId !== item.id) continue;
+    if (undelivered.some((row) => row.operationId === op.operationId))
+      continue;
+    undelivered.push(op);
+  }
+  undelivered.sort((a, b) => a.createdAt - b.createdAt);
+  if (undelivered.length === 0) return null;
+  return (
+    <div className="mb-2 space-y-2">
+      {undelivered.map((op) => (
+        <div key={op.operationId}>
+          <p className="text-sm font-bold text-[var(--text)]" role="status">
+            送信できなかった「{op.kind === "done" ? "済み" : "やり直し"}」の応答があります
+          </p>
+          {op.comment && (
+            <div className="mt-0.5 flex flex-wrap items-start gap-2">
+              <p className="min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere] text-sm text-[var(--dim)]">
+                {op.comment}
+              </p>
+              <CopyButton
+                text={op.comment}
+                label="コピー"
+                ariaLabel="未送信のコメントをコピーする"
+              />
+            </div>
+          )}
+          <div className="mt-1 flex flex-wrap items-center gap-2">
+            <span
+              className="text-sm font-bold"
+              style={{ color: "var(--waiting-text)" }}
+              role="status"
+            >
+              {migrationIncompleteIds.has(op.operationId)
+                ? "保存先の移行が完了していません。このページを閉じると控えが失われる場合があります。コメントをコピーして、旧バージョンのタブを閉じてください。"
+                : op.state === "stale-request"
+                  ? "依頼が更新されたため未送信です。内容は端末に残っています"
+                  : op.state === "closed-by-other"
+                    ? "この依頼は別の応答で終了しました。内容は端末に残っています"
+                    : "応答は確定したがコメントは未記録です。コメントは端末に残っています"}
+            </span>
+            {op.state === "stale-request" &&
+              onRespond &&
+              respondRequestId != null &&
+              respondRequestId !== op.requestId && (
+                <button
+                  type="button"
+                  aria-label={`「${item.title}」の新しい依頼に答える`}
+                  onClick={() => onRespond(op)}
+                  className="rounded-full border border-[var(--border)] px-3 py-1.5 text-xs font-bold text-[var(--text)]"
+                >
+                  新しい依頼に答える
+                </button>
+              )}
+            {op.state === "stale-request" &&
+              !onRespond &&
+              item.waiting_request != null &&
+              item.waiting_request.request_id !== op.requestId && (
+                <span className="text-xs font-bold text-[var(--dim)]">
+                  確認タブで新しい依頼に答えられます
+                </span>
+              )}
+            <button
+              type="button"
+              aria-label={`「${item.title}」の未送信の応答控えを破棄する`}
+              onClick={() => removePendingWaitingOp(op.operationId)}
+              className="rounded-full border border-[var(--border)] px-3 py-1.5 text-xs font-bold text-[var(--dim)]"
+            >
+              破棄
+            </button>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function WaitingResponseActions({
   item,
   latestItem,
@@ -6499,7 +6671,6 @@ function WaitingResponseActions({
   expanded = true,
   onExpand,
   onCollapse,
-  answerBarFixed = false,
   compactDetails,
   hideUnansweredTag,
 }: WaitingResponseProps & { item: SummaryItem; compactDetails?: ReactNode; hideUnansweredTag?: boolean }) {
@@ -6527,16 +6698,6 @@ function WaitingResponseActions({
   // ない。フォーム・パネル・クリーンアップはすべてこの持ち主付き
   // のコールバックでピンを触る。
   const ownerId = useId();
-  const questionsRef = useRef<HTMLDivElement>(null);
-  const questionSubmitRef = useRef<HTMLButtonElement>(null);
-  const [questionSubmission, setQuestionSubmission] = useState<QuestionSubmission>("unanswered");
-  const openQuestions = () => {
-    onExpand?.();
-    window.requestAnimationFrame(() => {
-      questionsRef.current?.focus({ preventScroll: true });
-      questionsRef.current?.scrollIntoView?.({ block: "start" });
-    });
-  };
   // id の接尾辞用に useId の記号を落とす（:r0: → r0）。
   const instanceSuffix = ownerId.replace(/[^a-zA-Z0-9_-]/g, "");
   const setEditing = useCallback(
@@ -6553,6 +6714,38 @@ function WaitingResponseActions({
   const hasPendingOp =
     !demoMode &&
     pendingOps.some((o) => o.itemId === item.id && o.state === "pending");
+  // 同期待ちの預かりの保存先（item 139 subtask 1869）：端末への
+  // 保存ができない環境では、IndexedDB の退避ストアへ逃がした控
+  // え（evacPersisted）と、退避もできずメモリ保持だけの控えで
+  // 文言を分ける。退避済みならページを閉じても控えは残る。
+  const pendingMemoryUnpersisted =
+    !demoMode &&
+    pendingOps.some(
+      (o) =>
+        o.itemId === item.id &&
+        o.state === "pending" &&
+        o.memoryOnly &&
+        !o.evacPersisted,
+    );
+  const pendingMemoryPersisted =
+    !demoMode &&
+    pendingOps.some(
+      (o) =>
+        o.itemId === item.id &&
+        o.state === "pending" &&
+        o.memoryOnly &&
+        o.evacPersisted,
+    );
+  // 自動再送を停止した預かり（sub 2245 v2）：サーバーが応答を明示的
+  // に拒否し、照会でも記録を確認できなかった控え。手動で再送できる。
+  const pendingSendRejected =
+    !demoMode &&
+    pendingOps.some(
+      (o) =>
+        o.itemId === item.id &&
+        o.state === "pending" &&
+        o.sendRejected,
+    );
   // 「済」の送信猶予（grace）中の預かり（段7-C-2、仕様
   // §10.11(a)）：猶予の間はまだ送信されていないため、ボタンは
   // 同期待ちと同じく無効化するが、表示は同期待ちの文言ではな
@@ -6666,6 +6859,18 @@ function WaitingResponseActions({
   // （sub 2052 決定）。
   const questions = item.waiting_request?.questions ?? [];
   const hasQuestions = questions.length > 0;
+  // 【B4（H-dot移植）】コンパクト表示（あなたの番）では、構造化質問の
+  // 送信を主ボタンから行うための受け渡し。
+  const questionsRef = useRef<HTMLDivElement>(null);
+  const questionSubmitRef = useRef<HTMLButtonElement>(null);
+  const [questionSubmission, setQuestionSubmission] = useState<QuestionSubmission>("unanswered");
+  const openQuestions = () => {
+    onExpand?.();
+    window.requestAnimationFrame(() => {
+      questionsRef.current?.focus({ preventScroll: true });
+      questionsRef.current?.scrollIntoView?.({ block: "start" });
+    });
+  };
   const openedRequestId = opened?.requestId ?? null;
   const openedTargetVersion = opened?.targetVersion ?? null;
   const openedInstruction = opened?.instruction ?? null;
@@ -6696,47 +6901,6 @@ function WaitingResponseActions({
   const [draftStorageFailed, setDraftStorageFailed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const panelOpen = confirmingDone || redoOpen;
-  // 【item 69 subtask 1882、W4】固定回答バーの表示条件。
-  // 「方式」と「可視」を分けて持つ（sub 2217、あいすたん
-  // レビュー指摘1の修正。旧形は showFixedBar 1つに畳んで
-  // おり、カードが画面外に出た瞬間にインライン行が挿入
-  // されて高さが変わりガタつくうえ、入力中の ActionSheet
-  // がアンマウントされて消えた）。
-  // 方式（useFixedBar）：詳細側・質問なしのときだけ固定バー
-  // 方式を使う。画面外に出てもインラインへは戻さない。
-  // 可視（answerDetailVisible）：詳細コンテナが画面内に
-  // 見えている間だけバーを出す。見えていない間はバーだけ
-  // 非表示にする（描かない）。
-  // 既知の仕様上の限界（sub 2217 で整理・許容）：詳細は
-  // 複数同時に展開できるため、広い画面で2件の詳細が同時に
-  // 画面内にあると、両方の固定バーが同じ位置に出て重なる。
-  // 1つだけ出すには詳細同士の調整（共有ストア）が要る大が
-  // かりな変更になるため、今回は許容する。狭い画面では詳細
-  // が縦に長く、2件のバーが同時に見えることはまず無い。
-  // くろにゃんレビュー／W5 実機検品への申し送りとする。
-  const rootRef = useRef<HTMLDivElement | null>(null);
-  const [answerDetailVisible, setAnswerDetailVisible] = useState(true);
-  useEffect(() => {
-    if (!answerBarFixed || hasQuestions) return;
-    // 監視対象は確認カード単体ではなく詳細コンテナ全体
-    // （sub 2217、レビュー指摘2の修正）。カードの下には
-    // 「編集」ボタン行や末尾スペーサーがあるため、カード
-    // だけを見ていると詳細の後半までスクロールしたときに
-    // バーが消えてしまう。詳細のどこかが見えている間は
-    // バーを残す。
-    const detail = rootRef.current?.closest("[data-queue-detail]");
-    if (!detail || typeof IntersectionObserver === "undefined") return;
-    const observer = new IntersectionObserver(
-      ([entry]) => setAnswerDetailVisible(entry?.isIntersecting ?? true),
-      { threshold: 0 },
-    );
-    observer.observe(detail);
-    return () => observer.disconnect();
-  }, [answerBarFixed, hasQuestions]);
-  // 固定バー方式を使うか（可視とは分離）。
-  const useFixedBar = answerBarFixed && !hasQuestions;
-  // 固定バーを今表示するか（方式×可視）。
-  const showFixedBar = useFixedBar && answerDetailVisible;
   // 済みコメントの入力ハンドラ（【fix7】確認パネルの欄とカー
   // ド内「コメントを添える」の欄で共用）：state（doneComment）
   // と下書き保存を必ず共有し、どちらで書いても同じ文面になる。
@@ -6989,21 +7153,10 @@ function WaitingResponseActions({
     requestWaitingSwitchToLatest(item.id, ownerId);
   };
 
-  // 【item 69 subtask 2217、W4レビュー指摘の修正】祝
-  // 福アニメーション中（celebrating）は閉じ操作を弾く。
-  // 確定ボタンと「キャンセル」は celebrating 中に無効化
-  // 済みだが、ActionSheet の onClose（背景タップ・×・
-  // 下スワイプ）と Escape は直接 closePanel を呼ぶため、
-  // ここで弾かないと再生中の祝福が途中で切れる。閉じは
-  // 祝福タイマー（confirmDone 側）が行う。タイマーが握る
-  // closePanel は celebrating が false の時点のクロージャ
-  // のため、ガードに引っかからず閉じられる。
-  const [celebrating, setCelebrating] = useState(false);
   const closePanel = useCallback(() => {
-    if (celebrating) return;
     setOpened(null);
     setEditing(item.id, false);
-  }, [item.id, setEditing, celebrating]);
+  }, [item.id, setEditing]);
 
   // パネル状態の最新値を effect から読むための ref（フォーム
   // 側の panelOpenRef と同じ理由：クリーンアップや購読が作
@@ -7127,8 +7280,7 @@ function WaitingResponseActions({
      入力保持になる。動きを減らす設定では祝福を省いて即時に
      閉じる。 */
   const reducedMotion = usePrefersReducedMotion();
-  // 祝福アニメーションのタイマー（宣言は closePanel より前の
-  // celebrating の側へ移した。sub 2217）。
+  const [celebrating, setCelebrating] = useState(false);
   const celebrateTimer = useRef<number | null>(null);
   useEffect(
     () => () => {
@@ -7302,6 +7454,13 @@ function WaitingResponseActions({
   // い依頼へその場で引き継ぐ導線の表示条件に使う。
   const panelStale =
     requestChanged || instructionChanged || answerScopeChanged;
+  // 送れなかった応答の送り直し先（item 139 subtask 1869）：新
+  // しい依頼が開いていて、応答ボタンが有効なときだけ、カード上
+  // の未送信の控えから「新しい依頼に答える」ボタンを出す。
+  const staleRespondRequestId =
+    latestRequest != null && latestRequest.published
+      ? latestRequestId
+      : null;
 
   // エラーの告知。パネルが開いている間はパネル内に、閉じている間は
   // ボタン行の上に出す（同じ告知を二重にマウントしない）。
@@ -7421,11 +7580,13 @@ function WaitingResponseActions({
       {hasPendingOp && (
         <div className="mb-2 flex flex-wrap items-center gap-2">
           <p className="text-sm font-bold" style={{ color: "var(--waiting-text)" }} role="status">
-            {pendingOps.some((op) => op.itemId === item.id && op.state === "pending" && op.sendRejected)
+            {pendingSendRejected
               ? "応答を記録できなかったため、自動再送を停止しました。応答の控えは残っています。"
-              : pendingOps.some((op) => op.itemId === item.id && op.state === "pending" && op.memoryOnly)
+              : pendingMemoryUnpersisted
                 ? "応答の記録をサーバーで確認できていません。このページを開いている間に再送します。"
-                : "応答の記録をサーバーで確認できていません。応答は端末に保存済みです。"}
+                : pendingMemoryPersisted
+                  ? "この応答は端末に控えを保存済み・同期待ちです。通信が戻り次第、自動で送信します（画面上部のバナーでも状態を確認できます）。"
+                  : "応答の記録をサーバーで確認できていません。応答は端末に保存済みです。"}
           </p>
           {/* 手動の再送ボタン（subtask 660）：本人が見ているカードの
               同期待ち表示からも、その場で再送を試みられるようにする。
@@ -7489,6 +7650,15 @@ function WaitingResponseActions({
           <p className="text-sm font-bold" style={{ color: "var(--waiting-text)" }} role="status">
             済みにしました。送信まであと{graceSecondsLeft}秒（取り消せます）
           </p>
+          {/* 押した直後に分かる表示（item 139 subtask 1869）：端末
+              への保存も退避ストアへの逃がしもできず、メモリ保持だ
+              けの「済」は、このページを閉じると失われる。猶予の間
+              にその場で知らせる（退避が確認できたら文言は消える）。 */}
+          {graceOp.memoryOnly && !graceOp.evacPersisted && (
+            <p className="w-full text-sm font-bold" style={{ color: "var(--waiting-text)" }} role="alert">
+              端末への保存ができない環境のため、このページを閉じるとこの応答は失われます。送信されるまでページを開いたままにしてください。
+            </p>
+          )}
           <button
             type="button"
             aria-label={`「${item.title}」の済みを取り消す`}
@@ -7499,222 +7669,35 @@ function WaitingResponseActions({
           </button>
         </div>
       )}
+      {/* 送れなかった応答の控えをカード上にも出す（item 139
+          subtask 1869：sub 1816 の調査 方針5）。バナーにしか出な
+          かった stale／closed-by-other／comment-unrecorded の預
+          かりを、応答したカード自体にも出す。 */}
+      <WaitingUndeliveredOpNotice
+        item={item}
+        respondRequestId={staleRespondRequestId}
+        onRespond={
+          buttonsDisabled
+            ? undefined
+            : (op) => openPanel(op.kind, latestItem ?? item, { force: true })
+        }
+      />
     </>
   );
-  // 【item 69 subtask 1882、W4】確認パネル（済／やり直し）の
-  // 中身。置き場で包み方が変わる：一覧・インライン時は従来の
-  // CollapsibleRegion、詳細の固定バー時は下から出る小さい
-  // シート（ActionSheet）。中身（お知らせ・完了する確認の表示・
-  // コメント欄＋確定ボタン）は両方で同じにする。コメントは済み
-  // が任意・やり直しが必須のまま（2026-11-18 の本人決定と
-  // 2045 統合案の扱いを維持。W4 の「コメント任意」はシートの
-  // 欄が任意入力であること＝済み側の扱いで、やり直しの必須を
-  // 緩めるものではない）。
-  const panelBody = (
-    <>
-    {notices}
-    {confirmingDone && (
-      <>
-        {/* 確定前に実際の対象を表示する（item 139 subtask
-            1330、Codex先生の再々々レビュー指摘・高1）：この
-            「済み」で完了する確認のタイトルを、パネルを開い
-            た時点の表示そのままに出す。照合値もこの表示から
-            作っているため、ここに出ている範囲と応答範囲は一
-            致する。 */}
-        {opened && (
-          <p className="mb-2 text-sm text-[var(--text)]">
-            <span className="font-bold">完了する確認：</span>
-            {opened.scopeTitles.length > 0
-              ? opened.scopeTitles.join("、")
-              : "なし（依頼だけが解決されます）"}
-          </p>
-        )}
-        <p className="mb-2 text-sm text-[var(--text)]">
-          {item.status === "対応待ち"
-            ? "この対応を「済み」にしますか？（確認系のサブタスクが完了になり、キュー内に戻ります）"
-            : "この対応を「済み」にしますか？（確認系のサブタスクが完了になります）"}
-        </p>
-        {/* 済みコメント（INBOX ステージ3、subtask 1632 の本体）：
-            任意入力で、空のままでも済みにできる。グローが出た／
-            出なかった等の結果を済みと一緒に残すための欄。
-            入力は下書きとして端末に保存される（subtask 1818）：
-            パネルを閉じても・再描画されても、次に開いたときに
-            復元される。消えるのは確定送信が保存できたときだけ。 */}
-        <label
-          className="mb-1 block text-sm font-bold text-[var(--text)]"
-          htmlFor={`done-comment-${item.id}-${instanceSuffix}`}
-        >
-          コメント（任意）
-        </label>
-        <textarea
-          id={`done-comment-${item.id}-${instanceSuffix}`}
-          value={doneComment}
-          onChange={(e) => handleDoneCommentChange(e.target.value)}
-          rows={3}
-          placeholder="例：グローは出ませんでした"
-          className="vis-input w-full rounded-xl border px-3 py-2 text-base"
-        />
-        <div className="mt-2 flex gap-2">
-          {/* 確定ボタンは主ボタンと同じ vis-done-btn に揃える
-              （item 139 subtask 1780）。完了の意味色（--done、
-              暖灰）を背景に使うと、押せるのにグレーアウトして
-              押せないように見えた。高さも段5-2で主ボタンと
-              同じ 50px に統一した。 */}
-          <button
-            type="button"
-            aria-label={`「${item.title}」を済みとして確定する`}
-            disabled={!confirmingDone || submitDisabled || celebrating}
-            onClick={confirmDone}
-            className="vis-done-btn relative min-h-[50px] flex-1 overflow-hidden rounded-full px-3 text-base font-extrabold disabled:opacity-50"
-          >
-            {celebrating ? (
-              <>
-                {/* 祝福（段7-C-1、7C-1）：円形フィルが広がり、
-                    チェックが描画される。再生後にパネルが
-                    閉じる（confirmDone 側のタイマー）。 */}
-                <span
-                  aria-hidden="true"
-                  className="vis-done-fill absolute inset-0"
-                  style={{ background: "var(--text)" }}
-                />
-                <svg
-                  aria-hidden="true"
-                  viewBox="0 0 24 24"
-                  className="relative mx-auto block h-6 w-6"
-                  fill="none"
-                >
-                  <path
-                    className="vis-done-check-path"
-                    pathLength={1}
-                    d="M4 12.5l5 5L20 6.5"
-                    stroke="var(--surface)"
-                    strokeWidth={2.6}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </svg>
-              </>
-            ) : (
-              "済みにする"
-            )}
-          </button>
-          <button
-            type="button"
-            aria-label="済みの確認をやめる"
-            disabled={celebrating}
-            onClick={closePanel}
-            className="min-h-11 flex-1 rounded-full border border-[var(--border)] px-3 text-base font-bold text-[var(--dim)] disabled:opacity-50"
-          >
-            キャンセル
-          </button>
-        </div>
-      </>
-    )}
-    {redoOpen && (
-      <>
-        {otherDrafts.length > 0 && (
-          <details className="mb-2 text-sm">
-            <summary>別の依頼・旧版の下書き</summary>
-            {otherDrafts.map((other) => (
-              <div key={other.key} className="mt-2 rounded-lg border border-[var(--border)] p-2">
-                <p className="whitespace-pre-wrap break-words">{other.comment}</p>
-                <CopyButton
-                  text={() => other.comment}
-                  label="下書きをコピー"
-                  ariaLabel={other.legacy ? "旧版の下書きをコピー" : "別の依頼の下書きをコピー"}
-                />
-              </div>
-            ))}
-          </details>
-        )}
-        <label
-          className="mb-1 block text-sm font-bold text-[var(--text)]"
-          htmlFor={`redo-comment-${item.id}-${instanceSuffix}`}
-        >
-          やり直しの内容（何をどう直してほしいか）
-        </label>
-        <textarea
-          id={`redo-comment-${item.id}-${instanceSuffix}`}
-          value={comment}
-          onChange={(e) => {
-            if (!openedRequestId || !redoOpen) return;
-            const text = e.target.value;
-            if (text === "") {
-              setDraft(null);
-              if (draft) setDraftStorageFailed(!clearRedoDraft(item.id, openedRequestId, draft.revision));
-              return;
-            }
-            const next = { comment: text, revision: newOperationId() };
-            setDraft(next);
-            setDraftStorageFailed(!saveRedoDraft(item.id, openedRequestId, next));
-          }}
-          rows={3}
-          placeholder="例：吹き出しがまだ右端で潰れます"
-          className="vis-input w-full rounded-xl border px-3 py-2 text-base"
-        />
-        <div className="mt-2 flex gap-2">
-          <button
-            type="button"
-            aria-label={`「${item.title}」のやり直しコメントを送信する`}
-            disabled={!redoOpen || submitDisabled || comment.trim() === ""}
-            onClick={() => savePendingResponse("redo")}
-            className="vis-done-btn min-h-[50px] flex-1 rounded-full px-3 text-base font-extrabold disabled:opacity-50"
-          >
-            送信
-          </button>
-          <button
-            type="button"
-            aria-label="やり直し入力をやめる"
-            onClick={() => {
-              if (!redoOpen) return;
-              if (draft && openedRequestId) {
-                clearRedoDraft(item.id, openedRequestId, draft.revision);
-              }
-              setDraft(null);
-              closePanel();
-            }}
-            className="min-h-11 flex-1 rounded-full border border-[var(--border)] px-3 text-base font-bold text-[var(--dim)] disabled:opacity-50"
-          >
-            キャンセル
-          </button>
-        </div>
-      </>
-    )}
-    </>
-  );
-  // 【subtask 2028、くろにゃん処方④】この上の線が、対応待ち詳細
-  // で残す唯一の仕切り線（ボタンの上の1本）。細かい仕切り線は
-  // 他に無い。まとまりの間は20px（mt-5）。
-  // 【item 69 subtask 1882、W4】済／やり直しの主ボタン2本。寸法
-  // は置き場で変わる：一覧・インライン時は従来どおり 44px・均
-  // 等幅・丸ピル・15px。詳細の固定バー時は仕様どおり 52px・
-  // 角丸12px・文字16px・幅 やり直し4：済み6。挙動（無効条件・
-  // 開くパネル・aria-label）は両方で同じ。並びは JSX の順＝画面
-  // の順（左＝やり直し、右＝済み）で Tab 順を表示順に合わせる
-  // （subtask 1663、レビュー指摘9）。
+  // 【B4（H-dot移植）】済／やり直しの主ボタン2本。コンパクト表示
+  // （あなたの番）では手順や詳細を「くわしい情報」へ畳み、この
+  // ボタン行だけを常時出す。構造化質問つきでコンパクト表示の
+  // ときは、主ボタンが質問への回答導線（答える／送信）になる。
   const answering = Boolean(compactDetails) && hasQuestions;
   const needsAnswers = answering && questionSubmission === "unanswered";
   const answerButtons = (
     <>
-      {/* 【item 69 subtask 2045 fix8】カード側で差し替えを検知して
-          いる間は主ボタンを無効化する。検知を素通りして最新版の
-          パネルを開き直すと、request_id が変わった場合はカードで
-          書いたコメントが無言で消え、版だけ変わった場合は旧版を
-          見て書いたコメントが新版への承認として警告なしで送れて
-          しまう。告知と切り替えボタンで切り替えを促し、パネル側
-          の requestChanged と同じく「この画面からは送信できない」
-          で止める（openPanel 内の表示＝最新チェックも従来どおり
-          最後の砦として残る）。 */}
       <button
         type="button"
         aria-label={`「${item.title}」のやり直しを依頼する`}
         disabled={buttonsDisabled || cardRequestChanged}
         onClick={() => openPanel("redo")}
-        className={
-          useFixedBar
-            ? "vis-redo-btn h-[52px] flex-[4] rounded-xl px-3 text-base font-extrabold disabled:opacity-50"
-            : "vis-redo-btn min-h-[44px] flex-1 rounded-full px-3 text-[15px] font-extrabold disabled:opacity-50"
-        }
+        className="vis-redo-btn min-h-[44px] flex-1 rounded-full px-3 text-[15px] font-extrabold disabled:opacity-50"
       >
         ↩ やり直し
       </button>
@@ -7727,17 +7710,18 @@ function WaitingResponseActions({
           else if (needsAnswers) openQuestions();
           else questionSubmitRef.current?.click();
         }}
-        className={
-          useFixedBar
-            ? "vis-done-btn h-[52px] flex-[6] rounded-xl px-3 text-base font-extrabold disabled:opacity-50"
-            : "vis-done-btn min-h-[44px] flex-1 rounded-full px-3 text-[15px] font-extrabold disabled:opacity-50"
-        }
+        className="vis-done-btn min-h-[44px] flex-1 rounded-full px-3 text-[15px] font-extrabold disabled:opacity-50"
       >
         {needsAnswers ? "答える" : "✓ 済み"}
       </button>
     </>
   );
-  const responseContent = hasQuestions ? (
+  // 【subtask 2028、くろにゃん処方④】この上の線が、対応待ち詳細
+  // で残す唯一の仕切り線（ボタンの上の1本）。細かい仕切り線は
+  // 他に無い。まとまりの間は20px（mt-5）。
+  const bodyContent = (
+    <>
+      {hasQuestions ? (
         /* 構造化質問はカード内に直置き（item 69 subtask 2045、
            ディベート統合案）：フォームと「回答して済みにする」
            ボタンをこの場で出す。「やり直し」もフォーム内に並べ
@@ -7796,47 +7780,25 @@ function WaitingResponseActions({
               vis-done-btn／vis-redo-btn に統一する。
               【subtask 2007】明るい面のカード（.vis-waiting-card）内
               では確認エリアの面は無効化され、ボタンはカードの面に
-              直接並ぶ（箱の中の箱にしない）。
-              【item 69 subtask 1882、W4】詳細側ではこの行を下部タブ
-              （章レール）のすぐ上に固定した回答バーにする。バーは
-              画面下端に fixed で置き、章レール（52px＋セーフエリア）
-              の上に12pxの間隔を空ける。ボタンはカードの橙グラデー
-              ションと同じ地の浮いた面に並べ、vis-done-btn／
-              vis-redo-btn の見た目（済み＝主色の塗り、やり直し＝
-              枠線）をそのまま保つ。バーが画面に残るのは詳細が
-              見えている間だけ（showFixedBar＝方式×可視）。見え
-              ていない間はバーだけ出さず、インライン行へは戻さ
-              ない（sub 2217、レビュー指摘1の修正。戻すと行の
-              挿入・消滅で高さが変わりガタつく）。 */}
-          {!compactDetails && (useFixedBar ? (
-            // 固定バー方式のときは、詳細が画面外に出てもインライン
-            // へ戻さない。見えていない間はバーだけ描かない。
-            showFixedBar && (
-              <div
-                className="vis-answerbar pointer-events-none fixed inset-x-0 z-40"
-                style={{
-                  bottom:
-                    "calc(52px + max(12px, env(safe-area-inset-bottom, 0px)) + 12px)",
-                }}
-              >
-                <div className="pointer-events-auto mx-auto max-w-3xl px-4">
-                  <div
-                    className="flex gap-3 rounded-xl p-2"
-                    style={{
-                      background: "var(--waiting-grad)",
-                      boxShadow: "var(--sheet-shadow)",
-                    }}
-                  >
-                    {answerButtons}
-                  </div>
-                </div>
-              </div>
-            )
-          ) : (
-            <div className="vis-confirm-area">
-              <div className="flex gap-2">{answerButtons}</div>
+              直接並ぶ（箱の中の箱にしない）。 */}
+          {!compactDetails && (
+          <div className="vis-confirm-area">
+            <div className="flex gap-2">
+              {/* 【item 69 subtask 2045 fix8】カード側で差し替
+                  えを検知している間は主ボタンを無効化する。検
+                  知を素通りして最新版のパネルを開き直すと、
+                  request_id が変わった場合はカードで書いたコ
+                  メントが無言で消え、版だけ変わった場合は旧版
+                  を見て書いたコメントが新版への承認として警告
+                  なしで送れてしまう。告知と切り替えボタンで切
+                  り替えを促し、パネル側の requestChanged と同
+                  じく「この画面からは送信できない」で止める
+                  （openPanel 内の表示＝最新チェックも従来どお
+                  り最後の砦として残る）。 */}
+              {answerButtons}
             </div>
-          ))}
+          </div>
+          )}
           {/* 【fix7、ディベート統合案の質問なし仕様】「コメント
               を添える」を、済／やり直しの主ボタンより控えめな
               独立した導線として確認エリアの下に置く。押した時
@@ -7876,61 +7838,193 @@ function WaitingResponseActions({
             </div>
           </CollapsibleRegion>
         </>
-      );
+      )}
+    </>
+  );
   return (
-    <div
-      ref={rootRef}
-      className={compactDetails ? "mt-3" : "mt-5 border-t border-[var(--border)] pt-3"}
-    >
+    <div className={compactDetails ? "mt-3" : "mt-5 border-t border-[var(--border)] pt-3"}>
       {!panelOpen && notices}
       {compactDetails ? (
         <>
           <div className="vis-confirm-area"><div className="flex gap-2">{answerButtons}</div></div>
           <div className="hdot-you-details mt-3" hidden={!expanded}>
             {compactDetails}
-            {responseContent}
+            {bodyContent}
           </div>
         </>
-      ) : responseContent}
-      {useFixedBar ? (
-        /* 【item 69 subtask 1882、W4】固定バーのタップでは、
-           コメント欄をカード内のインライン展開ではなく下から
-           出る小さいシートで受ける（約3行のコメント欄＋確定
-           ボタン）。シートの閉じ方（×・下スワイプ・外側タップ・
-           Escape）は ActionSheet の共通仕様。
-           【sub 2217、レビュー指摘1の修正】分岐は可視
-           （showFixedBar）ではなく方式（useFixedBar）で行う。
-           シートが開いている間（panelOpen）は詳細が画面外に
-           出ても ActionSheet をアンマウントしない（入力中の
-           シートが消えて CollapsibleRegion へ移る事故を防ぐ）。
-           ActionSheet 自体が open で開閉を担うため、方式が
-           固定の間はこの分岐は変わらない。 */
-        <ActionSheet
-          open={panelOpen}
-          onClose={closePanel}
-          ariaLabel={`「${item.title}」の回答`}
-          header={
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-[15px] font-bold leading-snug text-[var(--text)]">
-                {opened?.kind === "done"
-                  ? "済みにする"
-                  : opened?.kind === "redo"
-                    ? "やり直しを依頼する"
-                    : "回答する"}
-              </span>
-              <span className="block truncate text-xs text-[var(--dim)]">
-                {item.title}
-              </span>
-            </span>
-          }
-        >
-          {panelBody}
-        </ActionSheet>
-      ) : (
-        <CollapsibleRegion open={panelOpen} speed="fast">
-          <div className="pt-3">{panelBody}</div>
-        </CollapsibleRegion>
-      )}
+      ) : bodyContent}
+      <CollapsibleRegion open={panelOpen} speed="fast">
+        <div className="pt-3">
+          {notices}
+          {confirmingDone && (
+            <>
+              {/* 確定前に実際の対象を表示する（item 139 subtask
+                  1330、Codex先生の再々々レビュー指摘・高1）：この
+                  「済み」で完了する確認のタイトルを、パネルを開い
+                  た時点の表示そのままに出す。照合値もこの表示から
+                  作っているため、ここに出ている範囲と応答範囲は一
+                  致する。 */}
+              {opened && (
+                <p className="mb-2 text-sm text-[var(--text)]">
+                  <span className="font-bold">完了する確認：</span>
+                  {opened.scopeTitles.length > 0
+                    ? opened.scopeTitles.join("、")
+                    : "なし（依頼だけが解決されます）"}
+                </p>
+              )}
+              <p className="mb-2 text-sm text-[var(--text)]">
+                {item.status === "対応待ち"
+                  ? "この対応を「済み」にしますか？（確認系のサブタスクが完了になり、キュー内に戻ります）"
+                  : "この対応を「済み」にしますか？（確認系のサブタスクが完了になります）"}
+              </p>
+              {/* 済みコメント（INBOX ステージ3、subtask 1632 の本体）：
+                  任意入力で、空のままでも済みにできる。グローが出た／
+                  出なかった等の結果を済みと一緒に残すための欄。
+                  入力は下書きとして端末に保存される（subtask 1818）：
+                  パネルを閉じても・再描画されても、次に開いたときに
+                  復元される。消えるのは確定送信が保存できたときだけ。 */}
+              <label
+                className="mb-1 block text-sm font-bold text-[var(--text)]"
+                htmlFor={`done-comment-${item.id}-${instanceSuffix}`}
+              >
+                コメント（任意）
+              </label>
+              <textarea
+                id={`done-comment-${item.id}-${instanceSuffix}`}
+                value={doneComment}
+                onChange={(e) => handleDoneCommentChange(e.target.value)}
+                rows={3}
+                placeholder="例：グローは出ませんでした"
+                className="vis-input w-full rounded-xl border px-3 py-2 text-base"
+              />
+              <div className="mt-2 flex gap-2">
+                {/* 確定ボタンは主ボタンと同じ vis-done-btn に揃える
+                    （item 139 subtask 1780）。完了の意味色（--done、
+                    暖灰）を背景に使うと、押せるのにグレーアウトして
+                    押せないように見えた。高さも段5-2で主ボタンと
+                    同じ 50px に統一した。 */}
+                <button
+                  type="button"
+                  aria-label={`「${item.title}」を済みとして確定する`}
+                  disabled={!confirmingDone || submitDisabled || celebrating}
+                  onClick={confirmDone}
+                  className="vis-done-btn relative min-h-[50px] flex-1 overflow-hidden rounded-full px-3 text-base font-extrabold disabled:opacity-50"
+                >
+                  {celebrating ? (
+                    <>
+                      {/* 祝福（段7-C-1、7C-1）：円形フィルが広がり、
+                          チェックが描画される。再生後にパネルが
+                          閉じる（confirmDone 側のタイマー）。 */}
+                      <span
+                        aria-hidden="true"
+                        className="vis-done-fill absolute inset-0"
+                        style={{ background: "var(--text)" }}
+                      />
+                      <svg
+                        aria-hidden="true"
+                        viewBox="0 0 24 24"
+                        className="relative mx-auto block h-6 w-6"
+                        fill="none"
+                      >
+                        <path
+                          className="vis-done-check-path"
+                          pathLength={1}
+                          d="M4 12.5l5 5L20 6.5"
+                          stroke="var(--surface)"
+                          strokeWidth={2.6}
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                    </>
+                  ) : (
+                    "済みにする"
+                  )}
+                </button>
+                <button
+                  type="button"
+                  aria-label="済みの確認をやめる"
+                  disabled={celebrating}
+                  onClick={closePanel}
+                  className="min-h-11 flex-1 rounded-full border border-[var(--border)] px-3 text-base font-bold text-[var(--dim)] disabled:opacity-50"
+                >
+                  キャンセル
+                </button>
+              </div>
+            </>
+          )}
+          {redoOpen && (
+            <>
+              {otherDrafts.length > 0 && (
+                <details className="mb-2 text-sm">
+                  <summary>別の依頼・旧版の下書き</summary>
+                  {otherDrafts.map((other) => (
+                    <div key={other.key} className="mt-2 rounded-lg border border-[var(--border)] p-2">
+                      <p className="whitespace-pre-wrap break-words">{other.comment}</p>
+                      <CopyButton
+                        text={() => other.comment}
+                        label="下書きをコピー"
+                        ariaLabel={other.legacy ? "旧版の下書きをコピー" : "別の依頼の下書きをコピー"}
+                      />
+                    </div>
+                  ))}
+                </details>
+              )}
+              <label
+                className="mb-1 block text-sm font-bold text-[var(--text)]"
+                htmlFor={`redo-comment-${item.id}-${instanceSuffix}`}
+              >
+                やり直しの内容（何をどう直してほしいか）
+              </label>
+              <textarea
+                id={`redo-comment-${item.id}-${instanceSuffix}`}
+                value={comment}
+                onChange={(e) => {
+                  if (!openedRequestId || !redoOpen) return;
+                  const text = e.target.value;
+                  if (text === "") {
+                    setDraft(null);
+                    if (draft) setDraftStorageFailed(!clearRedoDraft(item.id, openedRequestId, draft.revision));
+                    return;
+                  }
+                  const next = { comment: text, revision: newOperationId() };
+                  setDraft(next);
+                  setDraftStorageFailed(!saveRedoDraft(item.id, openedRequestId, next));
+                }}
+                rows={3}
+                placeholder="例：吹き出しがまだ右端で潰れます"
+                className="vis-input w-full rounded-xl border px-3 py-2 text-base"
+              />
+              <div className="mt-2 flex gap-2">
+                <button
+                  type="button"
+                  aria-label={`「${item.title}」のやり直しコメントを送信する`}
+                  disabled={!redoOpen || submitDisabled || comment.trim() === ""}
+                  onClick={() => savePendingResponse("redo")}
+                  className="vis-done-btn min-h-[50px] flex-1 rounded-full px-3 text-base font-extrabold disabled:opacity-50"
+                >
+                  送信
+                </button>
+                <button
+                  type="button"
+                  aria-label="やり直し入力をやめる"
+                  onClick={() => {
+                    if (!redoOpen) return;
+                    if (draft && openedRequestId) {
+                      clearRedoDraft(item.id, openedRequestId, draft.revision);
+                    }
+                    setDraft(null);
+                    closePanel();
+                  }}
+                  className="min-h-11 flex-1 rounded-full border border-[var(--border)] px-3 text-base font-bold text-[var(--dim)] disabled:opacity-50"
+                >
+                  キャンセル
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      </CollapsibleRegion>
     </div>
   );
 }
@@ -8264,8 +8358,16 @@ export function PendingWaitingSyncEngine({
         // 止める候補にする。通信エラーや確定後のエラーは再照会で拾う。
         rejected =
           error instanceof Error &&
-          /(?:markWaitingDone|requestWaitingRedo): /.test(error.message) &&
-          /状態は変更しませんでした|状態は変更していません|応答方式の個別判定が未確定です|operation_id は別の|comment must not be empty|item \d+ not found\b/.test(error.message);
+          ((/(?:markWaitingDone|requestWaitingRedo): /.test(error.message) &&
+            /状態は変更しませんでした|状態は変更していません|応答方式の個別判定が未確定です|operation_id は別の|comment must not be empty|item \d+ not found\b/.test(error.message)) ||
+            // サーバー側のバッチが DB 制約（トリガーの不変条件等）で
+            // 巻き戻った場合、生の制約エラーにはアクション名の接頭辞
+            // が付かない（sub 2453、item 301 で実発生）。同じ引数での
+            // 再送は必ず同じ制約で失敗する恒久エラーなので、接頭辞
+            // なしでも自動再送を止める。確定済みかどうかは直後の照会
+            // （checkState）が先に判定するため、並行確定の再生を取り
+            // こぼすことはない。
+            /SQLITE_CONSTRAINT/.test(error.message));
       }
 
       if (!canContinue()) return "paused";
@@ -9159,19 +9261,7 @@ export function ItemCard({
   // 非表示からの復帰：状態を「ステータスなし」に戻し、実績の終了を
   // 取り消す（終了日時が残っていると実効ステータスが「完了」に
   // 戻ってしまう）。
-  const moveRank = useMutation({
-    mutationFn: async (direction: "up" | "down") =>
-      await api.moveItemRank({
-        id: item.id,
-        direction,
-        // 手動の並べ替えの学習・第1段階（item 139 subtask 1004）：
-        // 1回の並べ替え操作を一意に識別する ID。再送時は同じ ID で
-        // 送り直すため、試行ごとに生成する。
-        operation_id: crypto.randomUUID(),
-      }),
-    onSuccess: () =>
-      void queryClient.invalidateQueries({ queryKey: ["items"] }),
-  });
+  const { moveRank, moveRankError } = useItemRankMove(item.id);
   const restore = useMutation({
     mutationFn: async () =>
       await api.updateItem({ id: item.id, status: null, end_at: null }),
@@ -9799,6 +9889,18 @@ export function ItemCard({
           />
         </>
       ) : null}
+      {/* 並べ替えの保存失敗（subtask 2161）：楽観的更新を取り消した
+          ことをカードの先頭で知らせる。押した入口（操作シート／
+          ヘッダーメニュー／▲▼）によらずここへ出す。 */}
+      {moveRankError && (
+        <p
+          className="mb-2 text-xs font-bold"
+          style={{ color: "var(--prio-high)" }}
+          role="alert"
+        >
+          {moveRankError}
+        </p>
+      )}
       {!compactTurn && (
       <div className="flex items-start gap-2.5">
         {/* 順位数字の大きさ（段6-3、仕様 §9.7）：一覧ではキュー行と
@@ -10071,6 +10173,13 @@ export function ItemCard({
                   />
                 </div>
               )}
+              {/* 送れなかった応答の控え（item 139 subtask 1869）：応答
+                  ボタンの無いカード（一覧タブ等）でも、stale 等の預か
+                  りはカード上に直接出す。送り直しは確認タブのカード側
+                  に任せるため、ここでは送り直しボタンは出さない。 */}
+              {!waitingResponse && (
+                <WaitingUndeliveredOpNotice item={item} respondRequestId={null} />
+              )}
             </>
           ) : (
             detailBody
@@ -10218,7 +10327,7 @@ export function WaitingList({
   onDisplayCountChange,
   suppressEmptyMessage,
   yourTurn = false,
-  onBackToOverview,
+  detailBackLabel,
   header,
 }: {
   items: SummaryItem[];
@@ -10240,7 +10349,7 @@ export function WaitingList({
   // 空状態の文面を呼び出し側が担う場合は true（ホーム）。
   suppressEmptyMessage?: boolean;
   yourTurn?: boolean;
-  onBackToOverview?: () => void;
+  detailBackLabel?: string;
   header?: ReactNode;
 }) {
   // 【item 69 subtask 2045】編集中ピンはモジュール共用のストア
@@ -10497,7 +10606,7 @@ export function WaitingList({
     resolvedIds.has(id) && !displayById.has(id);
   const firstUnresolvedId =
     displayItems.find((i) => !isKeptResolved(i.id))?.id ?? null;
-  const defaultExpandedId = yourTurn || onBackToOverview ? null : firstUnresolvedId;
+  const defaultExpandedId = yourTurn || detailBackLabel ? null : firstUnresolvedId;
   const effectiveExpandedId = !expandedTouched
     ? defaultExpandedId
     : waitingExpandedId == null
@@ -10507,14 +10616,13 @@ export function WaitingList({
         ? waitingExpandedId
         : defaultExpandedId;
 
-  const backPill = onBackToOverview && (
-    <InboxBackButton
-      label={effectiveExpandedId == null ? undefined : "対応待ち"}
-      onBack={effectiveExpandedId == null ? onBackToOverview : () => {
-        setExpandedTouched(true);
-        setWaitingExpandedId(null);
-      }}
-    />
+  const backPill = detailBackLabel && effectiveExpandedId != null && (
+    <button type="button" className="bplus-back" onClick={() => {
+      setExpandedTouched(true);
+      setWaitingExpandedId(null);
+    }}>
+      {detailBackLabel}
+    </button>
   );
 
   if (displayItems.length === 0) {
@@ -10556,7 +10664,7 @@ export function WaitingList({
             waitingUnread={isUnread(item)}
             rowLeaving={leavingIds.has(item.id)}
             rowEnter={enterIds.has(item.id)}
-            rowHidden={Boolean(onBackToOverview) && effectiveExpandedId != null && effectiveExpandedId !== item.id}
+            rowHidden={Boolean(detailBackLabel) && effectiveExpandedId != null && effectiveExpandedId !== item.id}
             expandedOverride={effectiveExpandedId === item.id}
             onExpandedChange={(next) => {
               setExpandedTouched(true);
@@ -10737,15 +10845,18 @@ function ItemFiles({
   item,
   now,
   compact,
+  bplusTitle,
 }: {
-  item: { files: Item["files"] };
+  item: { files: InboxFileItem["files"] };
   now: Date;
   // 【subtask 2028、くろにゃん処方④・再レビュー修正】対応待ち
   // 詳細（compact）のときだけ、まとまりの間を20pxにし、古い
   // ファイルのトグルの点線をやめる。他の呼び出し（キュー詳細
   // など）は従来のまま。
   compact?: boolean;
+  bplusTitle?: string;
 }) {
+  const demoMode = useDemoMode();
   const queryClient = useQueryClient();
   const remove = useMutation({
     mutationFn: async (fileId: number) =>
@@ -10757,7 +10868,7 @@ function ItemFiles({
     // （既定の再試行だと失敗表示まで数秒かかる）。
     retry: false,
   });
-  const [showOlder, setShowOlder] = useState(false);
+  const [showOlder, setShowOlder] = useState(bplusTitle != null);
   // 【item 69 subtask 1905、D1】ファイルごとの「…」メニュー。
   // 「削除」はカード内の「…」へ移し、常時露出しない。開くのは
   // 一度に1ファイルだけ。削除は押してすぐ消さず確認を挟む
@@ -10793,6 +10904,48 @@ function ItemFiles({
   if (item.files.length === 0) return null;
   const sortedFiles = filesNewestFirst(item.files);
   const olderCount = sortedFiles.length - 1;
+  const confirmRemoval = (id: number) => remove.mutate(id, {
+    onSuccess: closeFileMenu,
+    onError: () => setRemoveError("削除できませんでした。もう一度お試しください。"),
+  });
+  if (bplusTitle != null) {
+    // モックの「ファイル」の行：題と一言、右に開く札。削除は ⋯ の中。
+    const visibleFiles = showOlder ? sortedFiles : sortedFiles.slice(0, 1);
+    return <div className="stack10">
+      <div className="list">{visibleFiles.map((file) => {
+        const expired = file.expires_at != null && (parseDeadline(file.expires_at)?.getTime() ?? Infinity) <= now.getTime();
+        const isOpen = menuFileId === file.id;
+        const size = formatFileSize(file.size_bytes);
+        return <div key={file.id}>
+          <b>{file.name}</b>
+          <span>{bplusTitle}{size && `・${size}`}・{relativeAgo(file.created_at, now)}
+            {file.expires_at && (expired ? "・期限切れ" : `・期限 ${deadlineLabel(file.expires_at, now)}`)}</span>
+          <span className="fbtns">
+            {expired ? <span className="st d">期限切れ</span> :
+              <a href={file.url} target="_blank" rel="noreferrer" className="st"
+                aria-label={`${file.name}をダウンロード`}>開く</a>}
+            {!demoMode && <button type="button" aria-expanded={isOpen} disabled={remove.isPending}
+              aria-label={`${file.name}の操作を開く`} onClick={() => {
+                closeFileMenu();
+                if (!isOpen) setMenuFileId(file.id);
+              }}>⋯</button>}
+          </span>
+          {isOpen && <div className="acts">
+            {confirmDeleteFileId === file.id ? <>
+              <span>このファイルを削除しますか？</span>
+              <button className="btn" type="button" disabled={remove.isPending} onClick={() => confirmRemoval(file.id)}>
+                {remove.isPending ? "削除中…" : "削除する"}
+              </button>
+              <button className="btn" type="button" onClick={() => setConfirmDeleteFileId(null)}>やめる</button>
+            </> : <button className="btn" type="button" onClick={() => setConfirmDeleteFileId(file.id)}>削除</button>}
+            {removeError && <span role="alert">{removeError}</span>}
+          </div>}
+        </div>;
+      })}</div>
+      {olderCount > 0 && <p className="links"><button type="button" aria-expanded={showOlder}
+        onClick={() => setShowOlder(!showOlder)}>古いファイル {olderCount}件を{showOlder ? "隠す" : "表示"}</button></p>}
+    </div>;
+  }
   const renderFileRow = (f: (typeof sortedFiles)[number]) => {
           const expDate = f.expires_at ? parseDeadline(f.expires_at) : null;
           const expired = expDate != null && expDate.getTime() <= now.getTime();
@@ -10890,22 +11043,7 @@ function ItemFiles({
                             <button
                               type="button"
                               disabled={remove.isPending}
-                              onClick={() => {
-                                // 【item 69 subtask 2213、D1レビュー
-                                // 指摘1】成否を待ってから閉じる。成功
-                                // したらメニューを閉じ、失敗したら
-                                // メニューを開いたまま理由を出す。
-                                remove.mutate(f.id, {
-                                  onSuccess: () => {
-                                    closeFileMenu();
-                                  },
-                                  onError: () => {
-                                    setRemoveError(
-                                      "削除できませんでした。もう一度お試しください。",
-                                    );
-                                  },
-                                });
-                              }}
+                              onClick={() => confirmRemoval(f.id)}
                               aria-label={`${f.name}の登録の削除を確定する`}
                               className="rounded px-2 py-1.5 text-left text-xs font-bold disabled:opacity-50"
                               style={{ color: "var(--prio-high)" }}
@@ -11426,6 +11564,29 @@ function sIsStaleWorking(item: SummaryItem, now: Date): boolean {
       signalState(s, now) === "stale",
     )
   );
+}
+
+// 案件ごとの「開始記録に裏付けられた割り当て数」を、共通状態
+// （workingAssignments）から数える（subtask 2107 のレビュー
+// 修正、2026-12-02、第2ゲーム最終仕様の項目9・8）：
+// live_subtasks の主担当だけを数える旧来の数え方では、
+// プレゼンス経由で開始記録へ参加している外部AIが
+// キュー側の件数から落ちていた。タイル側（PeopleStrip）と
+// 同じ割り当て一覧から、live なサブタスクを持つ割り当てだけ
+// を案件ごとに数えることで、参加者も含めて両側の件数を揃
+// える。liveSubs を持たない割り当て（プレゼンスだけの所在）
+// は、仕様項目2（開始記録のない稼働は作業中件数に入れない）
+// に従い数えない。その所在のタイル自体は、別枠（「作業記録
+// の確認中」）の実装までは従来どおりライブ面に出る。
+export function linkedAssignmentCountByItem(
+  assignments: readonly WorkingAssignment[],
+): Map<number, number> {
+  const counts = new Map<number, number>();
+  for (const a of assignments) {
+    if (a.liveSubs.length === 0) continue;
+    counts.set(a.itemId, (counts.get(a.itemId) ?? 0) + 1);
+  }
+  return counts;
 }
 
 function sItemRange(item: SummaryItem, now: Date): EffRange {
@@ -11971,9 +12132,11 @@ export function ItemDetailHeader({
                   <InboxStatusLabel status={effStatus} />
                 )}
                 {item.rank_locked && item.rank != null && (
+                  /* subtask 2113：固定まわりは色相を持たせず
+                     --dim の無彩色へ寄せる（--accent は使わない）。 */
                   <span
                     className="text-xs font-bold"
-                    style={{ color: "var(--accent)" }}
+                    style={{ color: "var(--dim)" }}
                   >
                     固定中
                   </span>
@@ -12088,6 +12251,10 @@ export function QueueDetail({
   // （next_step）そのものを優先し、無い時だけ次のサブタスク名へ
   // 落とす（行で見えていた情報を詳細で落とさないため）。
   const detailNextText = item.next_step ?? item.next_title ?? null;
+  // sub 2519：済みのサブタスクを名指ししたままの「次」は薄く出し、
+  // 次の一手を決め直す導線を添える（サーバーは済みになった時点で空に
+  // するが、それより前に古くなった分が残り得る）。
+  const detailNextStale = item.next_step != null && isStaleNextStep(item.next_step, item.subtasks);
   // 【item 69 subtask 2045、ディベート統合案】手順末尾の「OKなら済」
   // は、詳細内の応答カードのボタン直上へ回す（ItemCard と同じ
   // splitWaitingProcedure の1回切り）。確認依頼が無い案件では
@@ -12097,10 +12264,7 @@ export function QueueDetail({
       ? splitWaitingProcedure(detailNextText)
       : { blocks: [], okLine: null };
   return (
-    <div
-      data-queue-detail
-      className="px-5 pb-3 pt-1"
-    >
+    <div className="px-5 pb-3 pt-1">
       {/* 詳細ヘッダー（段7-A-4、仕様 §10.6）：順位・案件名・状態・
           メタ（カテゴリ・担当・期間・締切・更新）はここが担う。
           従来この直下にあった「期間：… ・ 担当：…」の1行は、
@@ -12118,7 +12282,18 @@ export function QueueDetail({
           直下の状況把握のため）。未回答の確認依頼カードは従来
           どおり報告の下（ジャンプの行き先）。 */}
       <QueueCleanupDisplay item={item} />
-      {detailNextText && (
+      {detailNextText && detailNextStale && (
+        <div className="hdot-next-stale mt-1.5">
+          <p className="hdot-next-stale-text">
+            <span>次（済みのサブタスクを指しています）</span>
+            <span className="whitespace-pre-wrap"><LinkifiedText text={detailNextText} /></span>
+          </p>
+          <button type="button" className="hdot-next-stale-action" onClick={() => onEdit(item)}>
+            次の一手を決める
+          </button>
+        </div>
+      )}
+      {detailNextText && !detailNextStale && (
         <NextStepText
           text={detailNextText}
           linkify
@@ -12174,7 +12349,6 @@ export function QueueDetail({
       {displayWaitingItem.waiting_request && (
         <div
           id={itemDetailWaitingAnchorId(item.id)}
-          data-waiting-answer-card
           style={{ scrollMarginTop: 150 }}
           className="vis-waiting-card mt-2.5 rounded-[var(--radius-lg)] px-4 pb-5 pt-3"
         >
@@ -12194,7 +12368,6 @@ export function QueueDetail({
             latestItem={item}
             onEditingChange={setWaitingEditing}
             okLine={detailOkLine}
-            answerBarFixed
           />
         </div>
       )}
@@ -12228,28 +12401,72 @@ export function QueueDetail({
           編集
         </button>
       </div>
-      {/* 【item 69 subtask 1882、W4】固定回答バーの分の下余白。
-          バー（52px）＋間隔12px＋章レール（52px＋セーフエリア）の
-          高さだけ本文末尾を空け、固定バーとタブに末尾の内容が隠れ
-          ないようにする。質問つき依頼では固定バーが出ないため余白
-          も付けない。条件は WaitingResponseActions の
-          hasQuestions（`item.waiting_request?.questions ?? []` の
-          長さ）と同一の定義。片方だけ変えるとバーと余白がズレる
-          ため、変えるときは両方を一緒に変える（sub 2217 で確認）。
-          ここでは item={displayWaitingItem} で渡した側と同じ
-          displayWaitingItem を見ている。 */}
-      {displayWaitingItem.waiting_request &&
-        (displayWaitingItem.waiting_request.questions ?? []).length ===
-          0 && (
-          <div
-            aria-hidden="true"
-            style={{
-              height:
-                "calc(52px + 12px + 52px + max(12px, env(safe-area-inset-bottom, 0px)))",
-            }}
-          />
-        )}
     </div>
+  );
+}
+
+function CaseActions({ item, now, onEdit, setQueueMembership, toggleQueueExcluded, busy, rankTargets, onRank, children }: {
+  item: SummaryItem;
+  now: Date;
+  onEdit: (item: ItemScalars) => void;
+  setQueueMembership: (id: number, queued: boolean) => void;
+  toggleQueueExcluded: (id: number, excluded: boolean) => void;
+  busy: boolean;
+  rankTargets: readonly { id: number; rank: number | null; title: string }[];
+  onRank: (action: "top" | "end" | "position" | "unlock", target?: number) => Promise<string>;
+  children: ReactNode;
+}) {
+  const { moveRank, moveRankError } = useItemRankMove(item.id);
+  const [position, setPosition] = useState(false);
+  const [rankMessage, setRankMessage] = useState("");
+  const rank = async (action: "top" | "end" | "position" | "unlock", target?: number) => {
+    try {
+      setRankMessage(await onRank(action, target));
+      setPosition(false);
+    } catch (error) {
+      setRankMessage(error instanceof Error ? error.message : "順位を保存できませんでした");
+    }
+  };
+  const status = effectiveStatus(item, now);
+  const disabled = busy || moveRank.isPending;
+  return (
+    <details className="fold case-more">
+      <summary>その他の操作</summary>
+      <div className="acts">
+        {children}
+        <button className="btn" type="button" onClick={() => onEdit(item)}>編集・順位を指定</button>
+        {item.rank == null && status !== "完了" && (
+          <button className="btn" type="button" disabled={disabled} onClick={() => setQueueMembership(item.id, true)}>キューに加える</button>
+        )}
+        {item.rank != null && (
+          <>
+            {item.rank_locked ? <button className="btn" type="button" disabled={disabled}
+              onClick={() => void rank("unlock")}>固定を外す</button> :
+              <>
+                <button className="btn" type="button" disabled={disabled} onClick={() => void rank("top")}>いちばん先にやって</button>
+                <button className="btn" type="button" disabled={disabled} onClick={() => void rank("end")}>後回しにする</button>
+                <button className="btn" type="button" disabled={disabled} aria-expanded={position}
+                  onClick={() => setPosition(!position)}>位置を選ぶ…</button>
+                {position && <label>移動先 <select defaultValue="" disabled={disabled}
+                  onChange={(event) => void rank("position", Number(event.target.value))}>
+                  <option value="" disabled>順位を選ぶ</option>
+                  {rankTargets.filter((row) => row.id !== item.id).map((row) =>
+                    <option key={row.id} value={row.id}>{row.rank}番 {row.title}</option>)}
+                </select></label>}
+              </>}
+            <button className="btn" type="button" disabled={disabled || item.rank_locked} onClick={() => moveRank.mutate("up")}>前へ</button>
+            <button className="btn" type="button" disabled={disabled || item.rank_locked} onClick={() => moveRank.mutate("down")}>後ろへ</button>
+            <button className="btn" type="button" disabled={disabled} onClick={() => toggleQueueExcluded(item.id, !item.queue_excluded)}>
+              {item.queue_excluded ? "待避を解除" : "保留"}
+            </button>
+            <button className="btn" type="button" disabled={disabled || item.rank_locked || status === "作業中" || status === "完了"}
+              onClick={() => setQueueMembership(item.id, false)}>キューから外す</button>
+          </>
+        )}
+        {rankMessage && <p role="status">{rankMessage}</p>}
+        {moveRankError && <p role="alert">{moveRankError}</p>}
+      </div>
+    </details>
   );
 }
 
@@ -12302,6 +12519,13 @@ type QueueRowProps = {
   /** ワイド詳細列がある幅では、行内の展開詳細を出さず右列の
       詳細ペインに一本化する（同じ詳細を二重に描かない）。 */
   suppressInlineDetail?: boolean;
+  /** 作業中バッジの割り当て件数の上書き（subtask 2107 の
+      レビュー修正、2026-12-02）：共通状態（workingAssignments）
+      から数えた、その案件の開始記録に裏付けられた割り当て数
+      （プレゼンス経由の参加者を含む）。【断捨離 0b41c78 の本番
+      反映】キュー行のバッジ自体を廃止したため、現在は行の表示
+      には使われない（呼び出し側と memo の比較だけが残る）。 */
+  workingAssignCountOverride?: number;
   /** キューの1枚シート（段7-A-2、仕様 §10.4）の中の行か。
       true のとき行は面クラス（.vis-row-surface）を付けず、面は
       シート側が持つ。⋯ の入口も浮く円形ボタンではなく flat
@@ -12357,6 +12581,7 @@ export function queueRowPropsEqual(
     prev.moveDownBlockedByLock === next.moveDownBlockedByLock &&
     prev.isNextCandidate === next.isNextCandidate &&
     prev.suppressInlineDetail === next.suppressInlineDetail &&
+    prev.workingAssignCountOverride === next.workingAssignCountOverride &&
     prev.inSheet === next.inSheet &&
     prev.onToggleRankLock === next.onToggleRankLock &&
     prev.onToggleQueueExcluded === next.onToggleQueueExcluded &&
@@ -12476,6 +12701,10 @@ function QueueRowView({
     ? (item.next_startable_title ?? item.next_title ?? item.next_step ?? null)
     : (item.next_title ?? item.next_step ?? null);
   const rowNextLine = firstNextLine(rowNextText);
+  // sub 2519：行の「次」が済みのサブタスクを名指しした古い next_step
+  // なら、その文は出さずに「次の一手を決める」を薄く出す。
+  const rowNextStale = rowNextText != null && rowNextText === item.next_step &&
+    isStaleNextStep(item.next_step, item.subtasks);
   const lead = latestStartedLiveSub(workingSubs);
   const isOver = (sub: LiveSub) =>
     sub.est_minutes != null && subtaskWorkedElapsedSec(sub, now) > sub.est_minutes * 90;
@@ -12492,11 +12721,13 @@ function QueueRowView({
     : undefined;
   const rowNote = workingSubs.some((sub) => sub.is_returned) ? "差し戻し"
     : staleSub ? queueProgressNote(staleSub, now, false)
-    : isWaiting ? "ひろむ待ち"
+    : isWaiting ? "あなたの返事待ち"
     : over ? "目安超え"
+    : nextTitle && rowNextStale && nextTitle === rowNextLine ? "次の一手を決める"
     : nextTitle ? `次：${nextTitle}`
     : lead ? queueProgressNote(lead, now, false)
     : null;
+  const rowNoteStale = rowNote === "次の一手を決める";
   const urgency = item.deadline ? deadlineUrgency(item.deadline, now) : null;
   // 行内詳細を展開中かどうか（subtask 1834）：展開中は行側の
   // 順位・案件名・状態の表示を詳細ヘッダーへ置き換える。
@@ -12600,7 +12831,7 @@ function QueueRowView({
           <div
             className={`flex w-12 shrink-0 flex-col items-center pt-3.5${
               draggable && !item.rank_locked
-                ? " cursor-grab touch-none select-none"
+                ? " bplus-drag-handle select-none"
                 : ""
             }`}
             {...(draggable && !item.rank_locked
@@ -12704,12 +12935,13 @@ function QueueRowView({
               )}
             </span>
             )}
-            {!detailOpen && lead && shownRank == null && (
-              <span className="mt-1 block w-full truncate text-xs">{lead.title}</span>
-            )}
+            {/* 順位なし行は C1 の従来形を保ち、作業中サブタスク名は
+                出さない（subtask 2199 の条件どおり）。 */}
             {!detailOpen && shownRank != null && <ItemSegments done={item.subtask_done_count} total={item.subtask_count} />}
             {!detailOpen && rowNote && (
-              <span className="hdot-queue-note" data-over={rowNote === "目安超え"} data-signal={noteSignal}>{rowNote}</span>
+              <span className="hdot-queue-note" data-over={rowNote === "目安超え"} data-signal={rowNote === "あなたの返事待ち" ? "waiting" : noteSignal === "waiting" ? undefined : noteSignal}
+                data-stale={rowNoteStale || undefined}
+                title={rowNoteStale ? `前の「次」：${rowNextLine}（済みのサブタスクを指しています）` : undefined}>{rowNote}</span>
             )}
             {!detailOpen && shownRank == null && <QueueCleanupDisplay item={item} />}
           </button>
@@ -12824,7 +13056,9 @@ function QueueRowView({
               icon={
                 <span
                   style={{
-                    color: item.rank_locked ? "var(--accent)" : undefined,
+                    /* subtask 2113：鍵アイコンも固定まわりとして
+                       --dim の無彩色へ寄せる。 */
+                    color: item.rank_locked ? "var(--dim)" : undefined,
                   }}
                 >
                   <RankLockIcon locked={item.rank_locked} size={20} />
@@ -13023,22 +13257,30 @@ function sameQueueRanks(snapshot: QueueRankSnapshot, items: SummaryItem[]): bool
    ※「今日の予定」（推定時刻ベースの予定一覧）は 2026-11-18 の本人
    指示で表示から外した。サーバー側の listTodayEntries とデータは
    残してあるので、戻したくなったら表示だけ復活できる。 */
-function NowNext({
+export function NowNext({
   items,
   now,
   onEdit,
   peopleSlot,
+  workingAssignments,
   setQueueMembership,
   toggleQueueExcluded,
   queueOpsBusy,
   membershipErrorNotice,
   expandedId,
   onExpandedIdChange,
+  onOpenItem,
 }: {
   items: SummaryItem[];
   now: Date;
   onEdit: (item: ItemScalars) => void;
   peopleSlot?: ReactNode;
+  // 共通の作業状態（App の workingAssignments、第2ゲーム最終
+  // 仕様の項目9）：【断捨離 0b41c78 の本番反映】キュー見出しの
+  // 合計と行のバッジは廃止したため、キュー側の件数表示には使
+  // われない。タイル側（PeopleStrip）の集計は従来どおりこの
+  // 割り当て一覧から数える（subtask 2107 のレビュー修正）。
+  workingAssignments?: readonly WorkingAssignment[];
   // 展開行（詳細を開いている案件）の状態は App から受け取る
   // （段7-C-2、仕様 §10.11(b)）：NowNext はタブ切り替えで再
   // マウントされるため、内部 state だとタブ往復で開いていた
@@ -13046,6 +13288,7 @@ function NowNext({
   // 置く。
   expandedId: number | null;
   onExpandedIdChange: Dispatch<SetStateAction<number | null>>;
+  onOpenItem?: (id: number) => void;
   // キュー操作（待避・追加・外す）の処理中状態・楽観的パッチ・
   // mutation は App 側にある（2026-11-22、item 195 再レビュー中2：
   // NowNext はタブ切り替えで再マウントされるため、ここに置くと
@@ -13072,8 +13315,11 @@ function NowNext({
   // QueueRow の memo を効かせるため、コールバックは ID 受け取り＋
   // useCallback で安定させる（中身は ref 経由で最新の状態を読む）。
   const toggleRow = useCallback(
-    (id: number) => setExpandedId((cur) => (cur === id ? null : id)),
-    [],
+    (id: number) => {
+      if (onOpenItem) onOpenItem(id);
+      else setExpandedId((cur) => (cur === id ? null : id));
+    },
+    [onOpenItem, setExpandedId],
   );
   // スタッガー（第3段階）：このセッションでキューを最初に表示した
   // 時だけ有効。モジュール側の記録（queueIntroPlayed）で、タブの
@@ -13509,6 +13755,7 @@ function NowNext({
   }, [clearDrag, setQueuePreview, settleDraggedRow]);
   const onHandlePointerDown = useCallback(
     (e: ReactPointerEvent<HTMLDivElement>, id: number) => {
+      if (!window.matchMedia("(min-width: 1100px)").matches) return;
       if (reorderPendingRef.current || dragGeomRef.current) return;
       if (e.pointerType === "mouse" && e.button !== 0) return;
       const base = rankedRef.current;
@@ -13700,6 +13947,18 @@ function NowNext({
     [],
   );
 
+  // 作業中件数（案件ごと）。rowList が描画時に参照するため、
+  // rowList の定義（と、それを呼ぶ otherRows）より前に初期化
+  // する。後方に置くと、初期化前に rowList 経由で触れて TDZ
+  // （Cannot access before initialization）で画面全体が落ちる。
+  const linkedAssignCountByItem = useMemo(
+    () =>
+      workingAssignments != null
+        ? linkedAssignmentCountByItem(workingAssignments)
+        : null,
+    [workingAssignments],
+  );
+
   const rowList = (list: SummaryItem[]) => (
     <ul className="space-y-2">
       {list.map((item) => (
@@ -13713,6 +13972,7 @@ function NowNext({
           onSetQueueMembership={setQueueMembership}
           queueOpsDisabled={queueOpsBusy}
           suppressInlineDetail={wideDetail}
+          workingAssignCountOverride={linkedAssignCountByItem?.get(item.id)}
         />
       ))}
     </ul>
@@ -13728,8 +13988,8 @@ function NowNext({
   const hasAside =
     Boolean(peopleSlot) || careerDisplay.length > 0;
 
-  /* 次に着手できる案件（stage 1）：表示順（ranked は作業中を先に
-     した並び）の中で、ステータスなし（キュー内の通常案件）かつ作業中でなく、
+  /* 次に着手できる案件（stage 1）：消化順位（rank）どおりの表示順
+     （ranked）の中で、ステータスなし（キュー内の通常案件）かつ作業中でなく、
      サーバーの作業可能性（work_availability）で着手できると判定され
      たサブタスクを持つ最も上位の1件。対応待ち・結果待ち・完了・作業
      中の案件と、未来予定しかない案件は「いま着手できる」対象ではな
@@ -13772,7 +14032,7 @@ function NowNext({
           と一致）。スマホ幅では従来どおりキュー → サイドの順に
           1カラムで積み、詳細は行内に展開する（DOM 順は同じで、
           一覧のデータと行コンポーネントは単一のまま）。 */}
-      <div className="hdot-queue-panes lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(360px,430px)] lg:items-start lg:gap-8">
+      <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(360px,430px)] lg:items-start lg:gap-8">
       {/* キュー：先頭も含め全て同じ行形式。掴んで並べ替え。
           rank 順の一列で出し、作業中かどうかは行の発光とバッジ
           だけで区別する（subtask 612）。ブロック分けの小見出しは
@@ -13835,17 +14095,27 @@ function NowNext({
               return (
                 <Fragment key={item.id}>
                 {lockBoundary && (
+                  /* subtask 2113（2026-12-01 本人✅承認）：太いピル帯
+                     （--accent の地＋文字）はやめ、1px ヘアライン＋
+                     小さな鍵アイコン＋控えめな注記を地に直接置く形へ。
+                     固定まわりは色相を持たせず --dim 系の無彩色に寄せる。 */
                   <li
                     aria-hidden="true"
-                    className="flex items-center gap-1.5 rounded-lg px-3 py-1 text-[11px] font-bold"
-                    style={{
-                      background:
-                        "color-mix(in srgb, var(--accent) 10%, var(--surface))",
-                      color: "var(--accent)",
-                    }}
+                    className="flex items-center gap-2 px-3 py-0.5"
+                    style={{ color: "var(--dim)" }}
                   >
-                    <RankLockIcon locked size={12} />
-                    固定の境界 — この線はドラッグ／▲▼では越えられません
+                    <span
+                      className="h-px flex-1"
+                      style={{ background: "var(--border)" }}
+                    />
+                    <RankLockIcon locked size={11} />
+                    <span className="text-[10px]">
+                      固定の境界 — この線はドラッグ／▲▼では越えられません
+                    </span>
+                    <span
+                      className="h-px flex-1"
+                      style={{ background: "var(--border)" }}
+                    />
                   </li>
                 )}
                 <QueueRow
@@ -13857,6 +14127,7 @@ function NowNext({
                   displayRank={previewRankById.get(item.id) ?? undefined}
                   isNextCandidate={item.id === nextCandidateId}
                   suppressInlineDetail={wideDetail}
+                  workingAssignCountOverride={linkedAssignCountByItem?.get(item.id)}
                   inSheet
                   draggable
                   isDragging={renderedDrag?.id === item.id}
@@ -14071,7 +14342,7 @@ function NowNext({
      データ取得済みの後の再取得失敗では、手元の行をそのまま出す。 */
 const RESERVE_POOL_REFETCH_INTERVAL_MS = 30_000;
 
-function ReservePoolSheet({
+export function ReservePoolSheet({
   now,
   onOpenItem,
   // 表示行数の上限（既定は RESERVE_POOL_VISIBLE_ROWS）。タブ集約
@@ -15711,7 +15982,7 @@ const FAILURE_CAUSE_COLORS: Record<string, string> = {
   "相手側の状態変化": "#a855f7",
   "検品での差し戻し": "#ec4899",
   "通信・タイムアウト": "#06b6d4",
-  "みゅーちゃんの判断ミス": "#ef4444",
+  "みゅーちゃんの判断ミス": "#64748b",
   "不明": "#84cc16",
 };
 
@@ -16918,7 +17189,7 @@ const SHARE_PALETTE = [
   "#14b8a6",
   "#84cc16",
   "#06b6d4",
-  "#ef4444",
+  "#64748b",
   "#eab308",
   "#6366f1",
 ] as const;
@@ -18495,94 +18766,10 @@ function ProgressSummaryBlock({ items, now }: { items: Item[]; now: Date }) {
   );
 }
 
-/* 検証の集計ブロックを、4グループのうち渡された1つ分だけ出す
-   （タブ集約T3・subtask 1857）。グループの組み立ては
-   VerificationGroups が担い、ここはブロックの振り分けだけをする。
-   集計ブロックの並び（抜本改修 stage 2、subtask 451）：lg 以上では
-   2カラムのグリッドに流す。1カラムのまま幅だけ広げると各ブロックが
-   横に長くなりすぎるため、ワイド骨格（max-w-6xl）の幅を2列で活かす。
-   スマホ幅では従来どおり縦1列。items-start で、高さの違うブロック
-   が隣の空きで引き伸ばされないようにする。各ブロックは1つのルート
-   要素を返すこと（レビュー第1回指摘2・3の修正）。フラグメント返し
-   だと中身が別々のセルに分かれる。各ブロックは表を持たず、
-   文言は折り返し、リンクは break-all、グラフは ResponsiveContainer
-   で幅に追従するため、半分の列幅でも横にはみ出さない。 */
-type StatsGroup = "now" | "failure" | "history";
-function StatsSection({
-  items: itemsInput,
-  now,
-  group,
-}: {
-  items: Item[];
-  now: Date;
-  group: StatsGroup;
-}) {
-  const items = verificationScopeItems(itemsInput);
-  const labels: Record<StatsGroup, string> = {
-    now: "今の振り返りの集計",
-    failure: "失敗記録・学びの集計",
-    history: "履歴・月次の集計",
-  };
-  return (
-    <section
-      aria-label={labels[group]}
-      className="space-y-4 lg:grid lg:grid-cols-2 lg:items-start lg:gap-4 lg:space-y-0"
-    >
-      {group === "now" && (
-        <>
-          <p className="text-xs text-[var(--dim)] lg:col-span-2">
-            集計対象：自動タスクのみ（転職活動カテゴリを除く）
-          </p>
-          {/* 1. 計測データのダッシュボード（KPI＋経路別比較） */}
-          <MeasurementDashboard items={items} />
-
-          {/* 2. 全体の進捗サマリ */}
-          <ProgressSummaryBlock items={items} now={now} />
-
-          {/* 1a2. 記録の状態（2026-11-19 追加） */}
-          <RecordingStatusBlock items={items} />
-
-          {/* 1a3. 経路を比べられる作業だけ（2026-11-19 追加） */}
-          <ComparableRoutesBlock items={items} />
-        </>
-      )}
-      {group === "failure" && (
-        <>
-          {/* 1b. 初回失敗の原因ジャンル集計（2026-11-18 追加） */}
-          <FailureCauseBlock items={items} />
-
-          {/* 1c. リカバリ方法の集計＋ダメだった事例（2026-11-18 追加） */}
-          <RecoveryBlock items={items} />
-
-          {/* 2b. 推定のズレ（統計として出す。2026-11-18 追加） */}
-          <EstimateGapBlock items={items} />
-
-          {/* 2c. 待ち時間と実作業時間の切り分け（2026-11-18 追加） */}
-          <TimingBlock items={items} />
-
-          {/* 3. ジャンル別の効率 */}
-          <GenreStatsBlock items={items} />
-        </>
-      )}
-      {group === "history" && (
-        <>
-          {/* 3b. 原因ジャンルの月次推移＝再発チェック（2026-11-18 追加） */}
-          <RecurrenceBlock items={items} />
-
-          {/* 4. ブラウザ作業の内訳 */}
-          <BrowserBreakdownBlock items={items} />
-
-          {/* 4b. 並べ替えの学習（第2段階＝集計、subtask 1048） */}
-          <ReorderLearningBlock />
-
-          {/* 4c. 再確認の登録待ち（subtask 1046） */}
-          <WaitingRecheckPlansBlock items={items} />
-        </>
-      )}
-    </section>
-  );
-}
-
+/* 詳しい数字の集計ブロックは、BoardVerification が名前つきの行として
+   一つずつ渡す（モックの「詳しい数字」の並び）。各ブロックは表を持たず、
+   文言は折り返し、グラフは ResponsiveContainer で幅に追従する。
+   集計対象は verificationScopeItems（自動タスクのみ）。 */
 /* ---- 問題の種類ごとの色（「その他の確認」のカードで共通） ----
    種類は computeValidationIssues が出す kind 文字列。未知の種類は
    グレーに落とす。並び順は ISSUE_KIND_ORDER。 */
@@ -18605,7 +18792,7 @@ const ISSUE_KIND_COLORS: Record<string, string> = {
   "全完了なのに未完了": "#14b8a6",
   "キューの重複": "#3b82f6",
   "キューの欠番": "#84cc16",
-  "原因未記録": "#ef4444",
+  "原因未記録": "#64748b",
 };
 
 function issueKindColor(kind: string): string {
@@ -18650,382 +18837,114 @@ function issueKindColor(kind: string): string {
 /** 案件の完了確認の1行：案件名・サブタスクの完了数・案件の現在状態と、
     完了・継続・次の作業追加の操作。完了と追加はこの場で保存し、成功
     したら一覧から消える（サマリの再取得で対象から外れる）。 */
-function CompletionReviewRow({
-  target,
-  onEdit,
-  onContinue,
-  demoMode,
-  lock,
-  onLockEvent,
-  onRefresh,
-}: {
-  target: {
-    item: Item;
-    doneCount: number;
-    totalCount: number;
-  };
+function latestCompletedWork(item: Item): SubtaskT | undefined {
+  return [...item.subtasks].filter((task) => task.done).sort((a, b) =>
+    (parseDeadline(failureDateIso(b))?.getTime() ?? 0) - (parseDeadline(failureDateIso(a))?.getTime() ?? 0)
+    || b.id - a.id)[0];
+}
+
+function CompletionReviewRow({ target, onEdit, onContinue, demoMode, lock, onLockEvent, onRefresh, allowRedo = false }: {
+  target: { item: Item; doneCount: number; totalCount: number };
+  allowRedo?: boolean;
   onEdit: (item: Item) => void;
   onContinue: (itemId: number) => void;
   demoMode: boolean;
-  /** 親（App）で案件IDごとに持つ保存ロック。 */
   lock: CompletionRowLock;
-  /** ロックの遷移を親へ伝える。 */
   onLockEvent: (event: CompletionRowLockEvent) => void;
-  /** 保存後の一覧再取得の開始・再試行・再マウント時の再確認。実体は
-      親（App）に置く（下のコメントを参照）。保存の成功時は、保存を
-      開始した時点の種別（demo/real）を渡す（2026-11-23、item 181
-      subtask 1207、subtask 965 の9回目レビュー指摘（中2件）のうち
-      中2の修正）。 */
   onRefresh: (saveOriginKind?: "demo" | "real") => void;
 }) {
   const { item, doneCount, totalCount } = target;
-  const [completeError, setCompleteError] = useState<string | null>(null);
+  const task = latestCompletedWork(item);
+  const person = parsePeople(task?.people ?? item.people).main ?? "担当者未定";
+  const [moreOpen, setMoreOpen] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
   const [addTitle, setAddTitle] = useState("");
-  const [addError, setAddError] = useState<string | null>(null);
-  // ボタンの畳み（タブ集約T2・subtask 1980）：主ボタン「完了に
-  // する」1つだけを出し、残り（次の作業を追加・継続する・コピー・
-  // 編集）は「…」メニューへ畳む。メニュー内のコピーは CopyButton
-  // ではなくこの行で直接写す（メニュー項目の見た目に合わせる）。
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [copied, setCopied] = useState(false);
-  // AI Studioレビュー・低⑥（subtask 1985）：「コピーしました」の
-  // 戻しタイマーの ID は捨てずに ref で持ち、アンマウント時と再
-  // コピー時に掃除する。行は検証タブを離れるとアンマウントされる
-  // ため、掃除しないと消えた行の setState が残る。
-  const copyTimerRef = useRef<number | null>(null);
-  useEffect(() => {
-    return () => {
-      if (copyTimerRef.current != null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-    };
-  }, []);
-  // AI Studioレビュー・低⑥（subtask 1985）＋後方互換(b)：コピーに
-  // 失敗したときは「コピー」のまま何も出なかったため、失敗時は
-  // 完了・追加の失敗と同じ形の赤文字で出す。
-  const [copyError, setCopyError] = useState(false);
-  useEffect(() => {
-    if (!menuOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setMenuOpen(false);
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [menuOpen]);
-  // 保存ロックは行の中ではなく、タブ切替で破棄されない親（App）で
-  // 案件IDごとに持つ（subtask 1180、再レビュー指摘2の修正）。行は
-  // 検証タブを離れるとアンマウントされ、戻ると useMutation も
-  // useState も初期状態から始まるため、行の中だけでは「保存中に
-  // タブを離れて戻る」抜け道を塞げない。保存の応答（onMutate・
-  // onSuccess・onError）は Mutation オブジェクト自身で await される
-  // ため、行が無い間に保存が終わっても発火し、親のロックは更新される。
-  // saving は保存開始時（onMutate）に立て、応答が返るまで下ろさない。
-  // そうしないと、作り直された行の isPending は false に戻り、保存中
-  // なのにボタンが押せてしまう。
-  // 一覧の再取得（2026-11-23、item 181 subtask 1185、再々々レビュー
-  // 指摘（中1件）の修正）：再取得の開始と監視も行の中には置かない。
-  // 保存の応答が来た時点で、行のクロージャが掴んでいる
-  // summaryQueryKey は古いままになり得る。報告タブを経由すると
-  // reportLastSeenMs が変わってキーが切り替わり、旧クエリは非
-  // アクティブで既定の invalidateQueries では再取得されないため、
-  // 旧キーを監視し続ける行側の仕組みではロックが解けない。そこで
-  // 再取得の開始と監視は親（App）に置き、保存成功時点で画面が
-  // 使っている現在のキーを対象にし、待機中にキーが変わったら新しい
-  // キーへ監視を付け替えする（App の startCompletionRefreshWatch・
-  // nextCompletionRefreshWatch・retargetCompletionRefreshWatch を
-  // 参照）。解除条件は「保存後に始まった取得の成功」だけ。行は
-  // 保存の応答が来たら onRefresh を呼ぶだけで、クエリキャッシュの
-  // 購読は持たない。再接続後の取得成功まで両ボタンは無効のままに
-  // し、paused の間だけ「保存しました。接続が戻ると一覧を更新
-  // します」と出す。
-  // 保存元の種別の引き継ぎ（2026-11-23、item 181 subtask 1207、
-  // subtask 965 の9回目レビュー指摘（中2件）のうち中2の修正）：
-  // 「保存成功時点で画面が使っている現在のキー」を対象にすると、
-  // 実データで保存を開始して応答前にデモ表示へ切り替えた場合に、
-  // 監視がデモキーで作られてしまう。デモには定期取得がなく、
-  // 実データ⇔デモ間の付け替えも禁止されているため、その監視は
-  // 実データの取得成功を永遠に拾えない。そこで保存の種別は、
-  // ボタンを押した時点（＝保存開始時点）の demoMode を保存の
-  // 変数として成功コールバックまで引き継ぎ、onRefresh へ渡す。
-  // 変数は Mutation オブジェクト自身に残るため、行がアンマウント
-  // されても値は失われない。親はその種別のキーで監視を始める
-  // （completionRefreshWatchKey を参照）。「一覧を再取得」と
-  // 再マウント時の再確認は、種別を渡さず従来どおり現在の画面
-  // キーを対象にする。
-  // 再マウント時の再確認：戻ってきた時にロックが残っていたら、保存は
-  // 終わっている（saving が false）ため、ここで親へ再取得を頼む。
-  // ロックを付け直す。保存中の再マウント（saving が true）では触ら
-  // ない。保存の応答が来たら onSuccess が onRefresh を呼ぶ。
-  // 再取得が成功すればロックは解け、失敗すれば「一覧を再取得」が残る。
-  // 初回マウント時のロックだけを見る（以後のロック変化は onSuccess
-  // などが処理する）。
+  const [error, setError] = useState<string>();
   const lockAtMountRef = useRef(lock);
   useEffect(() => {
     const initial = lockAtMountRef.current;
-    if (initial.refreshing && !initial.saving) {
-      onRefresh();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    if (initial.refreshing && !initial.saving) onRefresh();
   }, []);
-  const complete = useMutation({
-    // 保存の変数は、保存を開始した時点の種別（demo/real）。応答が
-    // 返る前に表示が切り替わっても、成功コールバックはこの種別を
-    // 受け取り、保存元のキーで再取得の監視を始められる
-    // （subtask 1207、9回目レビュー指摘の中2の修正）。
-    mutationFn: async (_saveOriginKind: "demo" | "real") =>
-      await api.updateItem({
-        id: item.id,
-        status: "完了",
-        // 対応待ちの案件を完了にする保存は、確認依頼ID方式の対象：
-        // フォームと同じく、開いた時点（＝サマリ）の依頼IDを送る。
-        ...(item.status === "対応待ち" && item.waiting_request_id != null
-          ? { waiting_request_id: item.waiting_request_id }
-          : {}),
-      }),
+  // Bind the save to the data source selected when the button was pressed.
+  type ReviewSave =
+    | { kind: "done" | "redo"; origin: "demo" | "real" }
+    | { kind: "add"; title: string; origin: "demo" | "real" };
+  const save = useMutation({
+    mutationFn: async (input: ReviewSave) => {
+      const { kind } = input;
+      if (kind === "redo") {
+        if (!task) throw new Error("確認の対象が変わりました");
+        const result = await api.recordCompletionRedo({ itemId: item.id, subtaskId: task.id });
+        if (!result.ok) throw new Error("確認の対象が変わりました");
+      } else if (kind === "add") {
+        await api.createSubtask({ item_id: item.id, title: input.title });
+      } else {
+        await api.updateItem({
+          id: item.id, status: "完了",
+          ...(item.status === "対応待ち" && item.waiting_request_id != null
+            ? { waiting_request_id: item.waiting_request_id } : {}),
+        });
+      }
+    },
     onMutate: () => {
+      setError(undefined);
       onLockEvent("save-start");
     },
-    onSuccess: (_data, saveOriginKind) => {
-      setCompleteError(null);
-      onRefresh(saveOriginKind);
+    onSuccess: (_data: unknown, { kind, origin }: ReviewSave) => {
+      if (kind === "add") {
+        setAddTitle("");
+        setAddOpen(false);
+      }
+      onRefresh(origin);
     },
-    onError: (e) => {
-      setCompleteError(e instanceof Error ? e.message : String(e));
+    onError: (error: unknown) => {
+      setError(error instanceof Error ? error.message : String(error));
       onLockEvent("save-error");
     },
   });
-  const addSubtask = useMutation({
-    // 変数にタイトルと、保存を開始した時点の種別（demo/real）を
-    // 持たせる（complete と同じ引き継ぎ。subtask 1207、中2の修正）。
-    mutationFn: async (vars: {
-      title: string;
-      saveOriginKind: "demo" | "real";
-    }) => await api.createSubtask({ item_id: item.id, title: vars.title }),
-    onMutate: () => {
-      onLockEvent("save-start");
-    },
-    onSuccess: (_data, vars) => {
-      setAddTitle("");
-      setAddOpen(false);
-      setAddError(null);
-      onRefresh(vars.saveOriginKind);
-    },
-    onError: (e) => {
-      setAddError(e instanceof Error ? e.message : String(e));
-      onLockEvent("save-error");
-    },
-  });
-  // 「完了にする」と「次の作業を追加」は同じ行の保存操作として相互に
-  // 無効化する（指摘2）。どちらか一方が保存中、または保存成功後の一覧
-  // の再取得待ちの間は、両方とも押せない。行の isPending に加えて親の
-  // ロックの saving も混ぜる：行が作り直された直後は isPending が
-  // false に戻るため、親の saving が無いと保存中のタブ切替で抜ける。
+  const origin = demoMode ? "demo" : "real";
   const saveDisabled = completionRowButtonDisabled({
     demoMode,
-    completePending: complete.isPending || lock.saving,
-    addPending: addSubtask.isPending || lock.saving,
+    completePending: save.isPending || lock.saving,
+    addPending: save.isPending || lock.saving,
     refreshing: lock.refreshing,
     addTitleEmpty: addTitle.trim() === "",
   });
-  return (
-    <li className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3.5">
-      <p className="flex flex-wrap items-baseline gap-x-2">
-        <span className="min-w-0 flex-1 font-bold text-[var(--text)]">
-          {item.title}
-        </span>
-        <span className="shrink-0 text-xs font-bold text-[var(--dim)]">
-          サブタスク {doneCount}/{totalCount} 完了
-        </span>
-        <span className="shrink-0 text-xs font-bold text-[var(--dim)]">
-          現在：{statusLabelText(item.status)}
-        </span>
-      </p>
-      {/* ボタンの畳み（タブ集約T2・subtask 1980）：主ボタンは「完了に
-          する」1つだけ。緑は使わず墨色にする（完了ボタンに緑を使わ
-          ない）。残りの操作（次の作業を追加・継続する・コピー・編集）
-          は「…」メニューへ畳む。保存ロックの無効化は従来どおり
-          （次の作業を追加＝addToggle、継続する＝continue）。コピー
-          は保存ボタンとは独立した操作で、保存ロックの影響を受け
-          ない（2026-11-23、item 181 subtask 1239）。 */}
-      <div className="mt-2 flex flex-wrap items-center gap-1.5">
-        <button
-          type="button"
-          disabled={saveDisabled.complete}
-          onClick={() => complete.mutate(demoMode ? "demo" : "real")}
-          className="rounded-lg px-2.5 py-1.5 text-xs font-bold disabled:opacity-40"
-          style={{ background: "var(--text)", color: "var(--surface)" }}
-        >
-          {complete.isPending || lock.saving || lock.refreshing
-            ? "保存中…"
-            : "完了にする"}
-        </button>
-        <div className="relative ml-auto">
-          <button
-            type="button"
-            aria-haspopup="menu"
-            aria-expanded={menuOpen}
-            aria-label="その他の操作"
-            onClick={() => setMenuOpen((v) => !v)}
-            className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-xs font-bold text-[var(--text)]"
-          >
-            …
-          </button>
-          {menuOpen && (
-            <>
-              <button
-                type="button"
-                aria-label="メニューを閉じる"
-                onClick={() => setMenuOpen(false)}
-                className="fixed inset-0 z-10 cursor-default"
-              />
-              <div
-                role="menu"
-                className="absolute right-0 z-20 mt-1 w-44 overflow-hidden rounded-xl border popover-menu shadow-[var(--sheet-shadow)]"
-              >
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={saveDisabled.addToggle}
-                  aria-expanded={addOpen}
-                  onClick={() => {
-                    setMenuOpen(false);
-                    // 追加フォームの開閉は従来のトグルと同じにする
-                    // （フォーム自体に閉じるボタンは無いため）。
-                    setAddOpen((v) => !v);
-                    setAddError(null);
-                  }}
-                  className="block w-full px-3 py-2 text-left text-sm font-bold text-[var(--text)] disabled:opacity-40"
-                >
-                  次の作業を追加
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={saveDisabled.continue}
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onContinue(item.id);
-                  }}
-                  className="block w-full px-3 py-2 text-left text-sm font-bold text-[var(--text)] disabled:opacity-40"
-                >
-                  継続する
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  aria-label={`「${item.title}」の完了確認のテキストをコピー`}
-                  onClick={async () => {
-                    const ok = await copyToClipboard(
-                      completionReviewCopyText(
-                        { item, doneCount, totalCount },
-                        statusLabelText(item.status),
-                      ),
-                    );
-                    setCopied(ok);
-                    setCopyError(!ok);
-                    if (ok) {
-                      if (copyTimerRef.current != null) {
-                        window.clearTimeout(copyTimerRef.current);
-                      }
-                      copyTimerRef.current = window.setTimeout(
-                        () => setCopied(false),
-                        2000,
-                      );
-                    }
-                  }}
-                  className="block w-full px-3 py-2 text-left text-sm font-bold text-[var(--text)]"
-                >
-                  {copied ? "コピーしました" : "コピー"}
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  aria-label={`${item.title}を編集`}
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onEdit(item);
-                  }}
-                  className="block w-full px-3 py-2 text-left text-sm font-bold text-[var(--text)]"
-                >
-                  編集
-                </button>
-              </div>
-            </>
-          )}
-        </div>
-      </div>
-      {addOpen && (
-        <div className="mt-2 flex flex-wrap items-center gap-1.5">
-          <input
-            {...FIELDS.createSubtask.title}
-            value={addTitle}
-            onChange={(e) => setAddTitle(e.target.value)}
-            placeholder="次の作業のタイトル"
-            aria-label="次の作業のタイトル"
-            className="min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-sm text-[var(--text)]"
-          />
-          <button
-            type="button"
-            disabled={saveDisabled.addSubmit}
-            onClick={() =>
-              addSubtask.mutate({
-                title: addTitle.trim(),
-                saveOriginKind: demoMode ? "demo" : "real",
-              })
-            }
-            className="rounded-lg px-2.5 py-1.5 text-xs font-bold text-white disabled:opacity-40"
-            style={{ background: "var(--accent)" }}
-          >
-            {addSubtask.isPending || lock.saving || lock.refreshing
-              ? "追加中…"
-              : "追加する"}
-          </button>
-        </div>
-      )}
-      {completeError && (
-        <p className="mt-2 text-xs font-bold text-red-500">
-          完了にできませんでした：{completeError}
-        </p>
-      )}
-      {copyError && (
-        <p className="mt-2 text-xs font-bold text-red-500">
-          コピーできませんでした
-        </p>
-      )}
-      {addError && (
-        <p className="mt-2 text-xs font-bold text-red-500">
-          追加できませんでした：{addError}
-        </p>
-      )}
-      {/* 一覧の再取得に失敗した時は、保存ボタンは止めたまま「一覧を
-          再取得」を出す（再レビュー指摘1の修正）。最新の一覧が取れた
-          時点でロックは解ける。 */}
-      {lock.refreshFailed && (
-        <p className="mt-2 text-xs font-bold text-red-500">
-          一覧の再取得に失敗しました。最新の状態が確認できるまで保存はできません。
-          <button
-            type="button"
-            onClick={() => onRefresh()}
-            className="ml-2 text-xs font-bold underline"
-            style={{ color: "var(--accent)" }}
-          >
-            一覧を再取得
-          </button>
-        </p>
-      )}
-      {/* 保存後の再取得がオフラインで一時停止している間だけ、保存が
-          済んだことと、接続が戻れば一覧が更新されることを出す
-          （2026-11-23、item 181 subtask 1185、再々々レビューの
-          質問(4)への回答）。再接続で自動で再開するため、停止中の
-          再取得ボタンは出さない。 */}
-      {lock.refreshing && lock.paused && !lock.refreshFailed && (
-        <p className="mt-2 text-xs text-[var(--dim)]">
-          保存しました。接続が戻ると一覧を更新します
-        </p>
-      )}
-    </li>
-  );
+  return <div className="rv">
+    <div className="who">
+      <Face name={person} src={personPortrait(person)} size="s" />
+      <div><b>{item.title}</b><span>{person}・{doneCount}/{totalCount} 完了・{statusLabelText(item.status)}</span></div>
+    </div>
+    <div className="acts">
+      <button type="button" className="btn ink" disabled={saveDisabled.complete}
+        onClick={() => save.mutate({ kind: "done", origin })}>済み</button>
+      {allowRedo && <button type="button" className="btn" disabled={saveDisabled.complete || !task}
+        onClick={() => save.mutate({ kind: "redo", origin })}>やり直し</button>}
+      <button type="button" className="more" aria-expanded={moreOpen} aria-label={`「${item.title}」のほかの操作`}
+        onClick={() => setMoreOpen(!moreOpen)}>⋯</button>
+    </div>
+    {moreOpen && <div className="acts">
+      <button type="button" className="btn" disabled={saveDisabled.addToggle} aria-expanded={addOpen}
+        onClick={() => setAddOpen(!addOpen)}>次の作業を追加</button>
+      <button type="button" className="btn" disabled={saveDisabled.continue} onClick={() => onContinue(item.id)}>継続する</button>
+      <CopyButton text={() => completionReviewCopyText({ item, doneCount, totalCount }, statusLabelText(item.status))}
+        label="コピー" ariaLabel={`「${item.title}」の完了確認のテキストをコピー`} className="btn" />
+      <button type="button" className="btn" aria-label={`「${item.title}」を編集`} onClick={() => onEdit(item)}>編集</button>
+    </div>}
+    {moreOpen && addOpen && <form className="acts" onSubmit={(event) => {
+      event.preventDefault();
+      if (!saveDisabled.addSubmit) save.mutate({ kind: "add", origin, title: addTitle.trim() });
+    }}>
+      <input {...FIELDS.createSubtask.title} value={addTitle} onChange={(event) => setAddTitle(event.target.value)}
+        placeholder="次の作業のタイトル" aria-label="次の作業のタイトル" />
+      <button type="submit" className="btn ink" disabled={saveDisabled.addSubmit}>追加する</button>
+    </form>}
+    {save.isPending && <p role="status">保存中…</p>}
+    {error && <p role="alert">保存できませんでした：{error}</p>}
+    {lock.refreshFailed && <p>一覧の再取得に失敗しました。
+      <button type="button" className="btn" onClick={() => onRefresh()}>一覧を再取得</button></p>}
+    {lock.refreshing && lock.paused && !lock.refreshFailed && <p>保存しました。接続が戻ると一覧を更新します</p>}
+  </div>;
 }
 
 /** 失敗原因の記録待ちの1行：サブタスク名・案件名・失敗日時と、原因
@@ -19114,7 +19033,7 @@ function FailureCauseReviewRow({
         />
       </div>
       {recordError && (
-        <p className="mt-2 text-xs font-bold text-red-500">
+        <p className="mt-2 text-xs font-bold text-[var(--ink)]">
           記録できませんでした：{recordError}
         </p>
       )}
@@ -19153,60 +19072,21 @@ function CompletionReviewList({
   ) => void;
   onContinue: (itemId: number) => void;
 }) {
-  return (
-    <>
-      {completion.length > 0 && (
-        <div className="mb-4">
-          <h3 className="mb-2 text-sm font-extrabold tracking-tight text-[var(--text)]">
-            案件の完了確認 · {completion.length}件
-          </h3>
-          <ul className="space-y-2">
-            {completion.map((t) => (
-              <CompletionReviewRow
-                key={t.item.id}
-                target={t}
-                onEdit={onEdit}
-                onContinue={onContinue}
-                demoMode={demoMode}
-                lock={
-                  completionRowLocks[t.item.id] ??
-                  EMPTY_COMPLETION_ROW_LOCK
-                }
-                onLockEvent={(event) =>
-                  onCompletionRowLock(t.item.id, event)
-                }
-                onRefresh={(saveOriginKind) =>
-                  onCompletionRefresh(t.item.id, saveOriginKind)
-                }
-              />
-            ))}
-          </ul>
-        </div>
-      )}
-      {/* 「継続する」で一時非表示にした完了確認がある間は、完了確認
-          の一覧のすぐ下でその旨と再表示を出す。ほかの確認項目が
-          残っている時でも、ここからその場で戻せる。 */}
-      {hiddenCompletionCount > 0 && (
-        <p className="mb-4 text-xs text-[var(--dim)]">
-          一時非表示にしている完了確認：
-          {hiddenCompletionCount}件
-          <button
-            type="button"
-            onClick={onShowHidden}
-            className="ml-2 text-xs font-bold underline"
-            style={{ color: "var(--accent)" }}
-          >
-            再表示
-          </button>
-        </p>
-      )}
-    </>
-  );
+  return <>
+    {completion.length ? <div className="list">{completion.map((target) =>
+      <CompletionReviewRow key={target.item.id} target={target} onEdit={onEdit} onContinue={onContinue} allowRedo
+        demoMode={demoMode} lock={completionRowLocks[target.item.id] ?? EMPTY_COMPLETION_ROW_LOCK}
+        onLockEvent={(event) => onCompletionRowLock(target.item.id, event)}
+        onRefresh={(origin) => onCompletionRefresh(target.item.id, origin)} />)}
+    </div> : <p className="empty">確認するものはありません</p>}
+    {hiddenCompletionCount > 0 && <p className="links">
+      「継続する」で隠した確認 {hiddenCompletionCount}件
+      <button type="button" onClick={onShowHidden}>もう一度出す</button>
+    </p>}
+  </>;
 }
 
-/* 失敗原因の記録待ちの一覧（タブ集約T3・subtask 1857：
-   ValidationSection から切り出し。検証の4グループ化で
-   「失敗記録・学び」へ入れる）。 */
+/* 詳しい数字に残す、失敗原因の記録待ち。 */
 function FailureCauseReviewList({
   failure,
   demoMode,
@@ -19300,210 +19180,136 @@ function OtherIssuesList({
   );
 }
 
-/* 検証の4グループの折りたたみ1つ分（タブ集約T3・subtask 1857）。
-   既存の折りたたみ（待機中の人など）と同じく ▾／▸＋aria-expanded
-   で開閉する。見出しは <h2> でボタンの外側に置く：role="heading"
-   を button の内側に置くと、スクリーンリーダーによっては見出し
-   として拾われない（AI Studio再レビュー・低⑥、subtask 1990。
-   subtask 1985 では role="heading" で代替していた）。中身の
-   小見出しは h3 のため、レベルが飛ばない。 */
-export function VerificationGroup({
-  title,
-  count,
-  defaultOpen,
-  children,
-}: {
-  title: string;
-  count?: number;
-  defaultOpen?: boolean;
-  children: ReactNode;
-}) {
-  const [open, setOpen] = useState(defaultOpen ?? false);
-  // AI Studioレビュー・中④（subtask 1985）：ポーリングで対象が増えて
-  // defaultOpen が false→true に変わった回だけ自動で開く。利用者が
-  // 手で閉じたまま（defaultOpen が true のまま）のときは開き直さない。
-  // 前回の defaultOpen は ref で持ち、遷移だけを拾う。
-  const prevDefaultOpenRef = useRef(defaultOpen ?? false);
-  useEffect(() => {
-    const prev = prevDefaultOpenRef.current;
-    prevDefaultOpenRef.current = defaultOpen ?? false;
-    if (shouldAutoOpenVerificationGroup(prev, defaultOpen ?? false)) {
-      setOpen(true);
+function demoLearningBoard(items: Item[], now: number): LearningBoard {
+  const weekStart = tokyoWeekStart(now);
+  const firstWeek = weekStart - (learningWeekCount - 1) * weekMs;
+  const counts = Array.from({ length: learningWeekCount }, () => ({ done: 0, passed: 0 }));
+  const failures: LearningBoard["failures"] = [];
+  let pauses = 0;
+  const estimationDeltas: number[] = [];
+  for (const item of items) {
+    for (const task of item.subtasks) {
+      if (task.first_pass === false) failures.push({
+        id: task.id, title: task.title, item: item.title, person: task.people, draft: null, recovery: task.recovery_detail,
+      });
+      const pausedAt = task.paused_at && parseDeadline(task.paused_at)?.getTime();
+      if (typeof pausedAt === "number" && pausedAt >= weekStart && pausedAt <= now) pauses++;
+      if (!task.done) continue;
+      const finished = parseDeadline(failureDateIso(task))?.getTime() ?? NaN;
+      const week = counts[Math.floor((finished - firstWeek) / weekMs)];
+      if (!week || finished > now) continue;
+      week.done++;
+      if (task.first_pass === true) week.passed++;
+      if (finished >= weekStart && task.est_minutes && task.worked_seconds) {
+        estimationDeltas.push(task.worked_seconds / 60 / task.est_minutes - 1);
+      }
     }
-  }, [defaultOpen]);
-  return (
-    <section aria-label={title} className="mb-7">
-      {/* 見出しは稼働版の階梯（段6-4・§9.8）に合わせ .vis-heading
-          （18px／800）を使う。subtask 1992 の移植で統一。 */}
-      <h2 className="mb-2 vis-heading text-[var(--text)]">
-        <button
-          type="button"
-          aria-expanded={open}
-          aria-label={`${title}を${open ? "閉じる" : "開く"}`}
-          onClick={() => setOpen(!open)}
-          className="flex w-full items-baseline gap-2 text-left"
-        >
-          <span
-            aria-hidden="true"
-            className="text-base font-normal text-[var(--dim)]"
-          >
-            {open ? "▾" : "▸"}
-          </span>
-          <span>{title}</span>
-          {count != null && (
-            <span className="text-sm font-medium text-[var(--dim)]">
-              {count}件
-            </span>
-          )}
-        </button>
-      </h2>
-      {open && children}
-    </section>
-  );
+  }
+  const estimateDelta = estimationDeltas.length
+    ? estimationDeltas.reduce((sum, value) => sum + value, 0) / estimationDeltas.length : null;
+  return {
+    ...emptyLearningBoard,
+    weekStart, failures,
+    weeks: counts.map(({ done, passed }) => ({ ratio: done ? passed / done : null, added: false })),
+    numbers: { replyMinutes: null, pauses, estimateDelta },
+  };
 }
 
-/* 検証の内部ビュー（タブ集約T3・subtask 1857）：検証タブの中身を
-   4グループに分けて折りたたみにする。仕様の正は
-   sub1850_tab_merge_integration_20261129.md（くろにゃん案）：
-   ①今の振り返り ②完了確認レビュー ③失敗記録・学び
-   ④履歴・月次・その他。デフォルトで開くのは完了確認レビューだけ
-   （対象がある時。verificationGroupDefaultOpen の純関数で決める）。
-   中身（行・集計ブロック）は従来の ValidationSection／StatsSection
-   と同じで、並び替えただけ。「確認・修正」欄の旧表示ルール
-   （reviewSectionVisibility）はグループ化で不要になったため廃止。 */
-export function VerificationGroups({
-  items,
-  now,
-  onEdit,
-  completionRowLocks,
-  onCompletionRowLock,
-  onCompletionRefresh,
-}: {
+function BoardVerification({ items, now, onEdit, completionRowLocks, onCompletionRowLock,
+  onCompletionRefresh, query, focusedLesson, reportLastSeenMs, tools }: {
   items: Item[];
   now: Date;
   onEdit: (item: Item) => void;
-  /** 親（App）で持つ、完了確認の行の保存ロック（案件IDごと）。 */
   completionRowLocks: Readonly<Record<number, CompletionRowLock>>;
-  /** ロックの遷移を親へ伝える。 */
   onCompletionRowLock: (itemId: number, event: CompletionRowLockEvent) => void;
-  /** 完了確認の行の保存後の一覧再取得の開始・再試行・再マウント
-      時の再確認。実体は親（App）に置く（CompletionReviewRow の
-      コメントを参照）。行へは案件IDごとに束ねて渡す。保存の成功
-      時は、保存を開始した時点の種別（demo/real）も受け取り、
-      保存元のキーで監視を始めさせる（2026-11-23、item 181
-      subtask 1207、subtask 965 の9回目レビュー指摘の中2の修正）。 */
-  onCompletionRefresh: (
-    itemId: number,
-    saveOriginKind?: "demo" | "real",
-  ) => void;
+  onCompletionRefresh: (itemId: number, saveOriginKind?: "demo" | "real") => void;
+  query: string;
+  focusedLesson?: number;
+  reportLastSeenMs: number;
+  tools: ReactNode;
 }) {
   const demoMode = useDemoMode();
-  // 「継続する」を選んだ案件はこの画面では隠す（次回また表示される。
-  // 永続の確認済みではない。冒頭のコメントを参照）。
+  const queryClient = useQueryClient();
+  const boardKey = ["learning-board"];
+  const data = useQuery({
+    queryKey: boardKey,
+    queryFn: () => withActionTimeout<LearningBoard>(api.getLearningBoard({}), READ_ACTION_TIMEOUT_MS),
+    enabled: !demoMode,
+    refetchInterval: demoMode ? false : 5_000,
+  });
+  const board = demoMode ? demoLearningBoard(items, now.getTime()) : data.data ?? emptyLearningBoard;
   const [continuedIds, setContinuedIds] = useState<Set<number>>(new Set());
-  const reviewInputs = items.map((i) => ({
-    ...i,
-    isPermanentMission: i.permanent_mission != null,
-  }));
+  const reviewInputs = items.map((item) => ({ ...item, isPermanentMission: item.permanent_mission != null }));
   const completionAll = completionReviewTargets(reviewInputs);
-  const completion = completionAll.filter(
-    (t) => !continuedIds.has(t.item.id),
-  );
+  const redone = new Set(board.redoneSubtaskIds);
+  const completion = completionAll.filter(({ item }) => {
+    const latest = latestCompletedWork(item);
+    return !continuedIds.has(item.id) && (latest == null || !redone.has(latest.id)) && matchesPastQuery(query, item.title);
+  });
   const failure = failureCauseReviewTargets(reviewInputs);
-  // 2つの一覧のどちらでもない種類は、表示から落とさず同じ欄の
-  // 「その他の確認」に出す。computeValidationIssues の「全完了なのに
-  // 未完了」「原因未記録」は上の2つの一覧で扱うため、ここでは除く。
-  const issues = computeValidationIssues(items, now);
-  const kindOrderIndex = (kind: string) => {
-    const idx = (ISSUE_KIND_ORDER as readonly string[]).indexOf(kind);
-    return idx >= 0 ? idx : ISSUE_KIND_ORDER.length;
+  const issueOrder = (kind: string) => {
+    const index = (ISSUE_KIND_ORDER as readonly string[]).indexOf(kind);
+    return index < 0 ? ISSUE_KIND_ORDER.length : index;
   };
-  const otherIssues = issues
-    .filter(
-      (iss) =>
-        iss.kind !== "全完了なのに未完了" && iss.kind !== "原因未記録",
-    )
-    .sort(
-      (a, b) => kindOrderIndex(a.kind) - kindOrderIndex(b.kind) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0),
-    );
-  const hiddenCompletionCount = completionAll.length - completion.length;
-  return (
-    <>
-      <VerificationGroup
-        title="今の振り返り"
-        defaultOpen={verificationGroupDefaultOpen("now", completionAll.length)}
-      >
-        <StatsSection items={items} now={now} group="now" />
-      </VerificationGroup>
-      <VerificationGroup
-        title="完了確認レビュー"
-        // 完了確認レビューは一覧だけが中身なので、0件でも件数を出す
-        // （AI Studioレビュー・中④、subtask 1985）。
-        count={verificationGroupCount(completion.length, true)}
-        defaultOpen={verificationGroupDefaultOpen(
-          "completion",
-          completionAll.length,
-        )}
-      >
-        {completion.length === 0 && hiddenCompletionCount === 0 ? (
-          <p className="text-sm text-[var(--dim)]">確認待ちはありません</p>
-        ) : (
-          <>
-          {/* 説明文は稼働版の「確認・修正」欄から引き継ぐ（移植時に
-              落とさない）。 */}
-          {completion.length > 0 && (
-            <p className="mb-3 text-xs text-[var(--dim)]">
-              対応が必要なものだけを出します。完了確認は案件を完了にするか継続するか次の作業を追加するか、失敗原因はその場で記録できます。
-            </p>
-          )}
-          <CompletionReviewList
-            completion={completion}
-            hiddenCompletionCount={hiddenCompletionCount}
-            onShowHidden={() => setContinuedIds(new Set())}
-            onEdit={onEdit}
-            demoMode={demoMode}
-            completionRowLocks={completionRowLocks}
-            onCompletionRowLock={onCompletionRowLock}
-            onCompletionRefresh={onCompletionRefresh}
-            onContinue={(itemId) =>
-              setContinuedIds((prev) => new Set(prev).add(itemId))
-            }
-          />
-          </>
-        )}
-      </VerificationGroup>
-      <VerificationGroup
-        title="失敗記録・学び"
-        // 集計グラフも入っているため、対象0件のときは「0件」と出さない
-        // （AI Studioレビュー・中④、subtask 1985）。
-        count={verificationGroupCount(failure.length, false)}
-        defaultOpen={verificationGroupDefaultOpen(
-          "failure",
-          completionAll.length,
-        )}
-      >
-        <FailureCauseReviewList failure={failure} demoMode={demoMode} />
-        <StatsSection items={items} now={now} group="failure" />
-      </VerificationGroup>
-      <VerificationGroup
-        title="履歴・月次・その他"
-        // 集計グラフも入っているため、対象0件のときは「0件」と出さない
-        // （AI Studioレビュー・中④、subtask 1985）。
-        count={verificationGroupCount(otherIssues.length, false)}
-        defaultOpen={verificationGroupDefaultOpen(
-          "history",
-          completionAll.length,
-        )}
-      >
-        <StatsSection items={items} now={now} group="history" />
-        <OtherIssuesList
-          otherIssues={otherIssues}
-          onEdit={onEdit}
-          items={items}
-        />
-      </VerificationGroup>
-    </>
-  );
+  const otherIssues = computeValidationIssues(items, now)
+    .filter(({ kind }) => kind !== "全完了なのに未完了" && kind !== "原因未記録")
+    .sort((a, b) => issueOrder(a.kind) - issueOrder(b.kind) || a.key.localeCompare(b.key));
+  const reports = items.map((item) => Date.parse(item.report_updated_at ?? ""))
+    .filter((at) => at >= board.weekStart && at <= now.getTime());
+  const reportRatio = reports.length && board.weekStart
+    ? reports.filter((at) => at <= reportLastSeenMs).length / reports.length : null;
+  const refreshBoard = async () => {
+    await queryClient.invalidateQueries({ queryKey: boardKey });
+  };
+  const adopt: VerifyViewProps["adopt"] = async (subtaskId, text) => {
+    const result: { id: number } = await api.adoptLesson({ subtaskId, text });
+    await refreshBoard();
+    return result.id;
+  };
+  async function editLesson(args: { kind: "retire"; id: number } | {
+    kind: "edit"; id: number; text: string; categories: string[]; workTypes: string[]; keywords: string[];
+  }) {
+    const result: { ok: boolean } = await api.editLesson(args);
+    await refreshBoard();
+    if (!result.ok) throw new Error("学びの状態が変わりました");
+  }
+
+  const scoped = verificationScopeItems(items);
+  const details: VerifyDetail[] = [
+    { name: "計測のダッシュボード", body: <MeasurementDashboard items={scoped} /> },
+    { name: "経路別の比較", body: <ComparableRoutesBlock items={scoped} /> },
+    { name: "記録の状態", body: <RecordingStatusBlock items={scoped} /> },
+    { name: "失敗の原因ジャンル", body: <FailureCauseBlock items={scoped} /> },
+    { name: "リカバリ方法とダメだった事例", body: <RecoveryBlock items={scoped} /> },
+    { name: "待ち時間と作業時間", body: <TimingBlock items={scoped} /> },
+    { name: "ジャンル別の効率", body: <GenreStatsBlock items={scoped} /> },
+    { name: "原因の月次推移", body: <RecurrenceBlock items={scoped} /> },
+    { name: "ブラウザ作業の内訳", body: <BrowserBreakdownBlock items={scoped} /> },
+    { name: "並べ替えの学習と再確認の登録待ち", body: <><ReorderLearningBlock /><WaitingRecheckPlansBlock items={scoped} /></> },
+    { name: "進捗のまとめ", body: <ProgressSummaryBlock items={scoped} now={now} /> },
+    { name: "推定のズレ", body: <EstimateGapBlock items={scoped} /> },
+    ...(failure.length ? [{ name: "失敗原因の記録待ち", count: failure.length,
+      body: <FailureCauseReviewList failure={failure} demoMode={demoMode} /> }] : []),
+    ...(otherIssues.length ? [{ name: "その他の確認", count: otherIssues.length,
+      body: <OtherIssuesList otherIssues={otherIssues} onEdit={onEdit} items={items} /> }] : []),
+    { name: "撮影用", body: tools },
+  ];
+
+  return <VerifyView board={board} query={query} focusedLesson={focusedLesson} reportRatio={reportRatio}
+    reviewCount={completion.length} portrait={personPortrait} disabled={demoMode}
+    adopt={adopt} edit={(id, text, scope) => editLesson({ kind: "edit", id, text, ...scope })}
+    retire={(id) => editLesson({ kind: "retire", id })}
+    status={!demoMode && (data.isPending ? <p role="status">検証を読み込み中…</p> :
+      data.isError && <button className="btn" type="button" onClick={() => void data.refetch()}>検証を再読み込み</button>)}
+    reviews={<CompletionReviewList completion={completion} hiddenCompletionCount={continuedIds.size}
+      onShowHidden={() => setContinuedIds(new Set())} onEdit={onEdit} demoMode={demoMode}
+      completionRowLocks={completionRowLocks} onCompletionRowLock={onCompletionRowLock}
+      onCompletionRefresh={(itemId, origin) => {
+        onCompletionRefresh(itemId, origin);
+        void refreshBoard();
+      }}
+      onContinue={(id) => setContinuedIds((previous) => new Set(previous).add(id))} />}
+    details={details} detailNote="集計対象：自動タスクのみ（転職活動カテゴリを除く）" />;
 }
 /* ---- 報告タブ：結果報告の読み物一覧 ----
    report が入っている案件だけを、報告の新しい順に並べる。
@@ -19553,11 +19359,13 @@ function reportIsUnread(item: SummaryItem, lastSeenMs: number): boolean {
 function LazyReportText({
   item,
   firstLineOnly,
+  foldPaths,
 }: {
   item: SummaryItem;
   /** 閉じた折りたたみで冒頭1行だけ見せるときに使う（統合案：
       結果報告は「閉でも冒頭1行は見せる」）。 */
   firstLineOnly?: boolean;
+  foldPaths?: boolean;
 }) {
   const needsFetch = item.has_report && item.report == null;
   const q = useQuery({
@@ -19579,7 +19387,7 @@ function LazyReportText({
     firstLineOnly && text != null
       ? (text.split(/\r?\n/).find((line) => line.trim() !== "") ?? "")
       : text;
-  if (displayText != null) return <LinkifiedText text={displayText} />;
+  if (displayText != null) return foldPaths ? <CaseText text={displayText} /> : <LinkifiedText text={displayText} />;
   // 取得が失敗した（見切り時間切れ含む）か、取得できたのに本文が
   // 無かった場合は「読み込み中…」のままにせず、失敗として打ち切り
   // 再試行ボタンを出す（2026-11-19、永遠に読み込み中になる対策）。
@@ -19608,259 +19416,248 @@ function LazyReportText({
   return <span className="text-[var(--dim)]">読み込み中…</span>;
 }
 
-/* 報告タブの1件分（重複整理 subtask 2011、三者一致5で受信箱型
-   に作り替え）：畳んだ状態は「未読ドット・案件名（件名）・報告
-   日時」の1行だけにし、行タップで本文・成果物・添付ファイルを
-   その場で展開する。本文は body で受け取り、呼び出し側が
-   未読＝サマリ同梱、既読＝遅延取得の出し分けをする（展開して
-   初めて body が描画されるため、遅延取得は開いた時点で始まる）。
-   カテゴリは展開側の小さい行に残し、情報は落とさない。 */
-function ReportCard({
-  item,
-  now,
-  lastSeenMs,
-  body,
-}: {
-  item: SummaryItem;
-  now: Date;
-  lastSeenMs: number;
-  body: ReactNode;
-}) {
-  const [expanded, setExpanded] = useState(false);
-  const unread = reportIsUnread(item, lastSeenMs);
-  const dateLabel = (() => {
-    if (!item.report_updated_at) return "";
-    const d = new Date(item.report_updated_at);
-    return Number.isNaN(d.getTime()) ? "" : fmtDateTime(d);
-  })();
-  return (
-    <li className="rounded-[var(--radius-md)] border border-transparent bg-[var(--surface)] shadow-[var(--sheet-shadow)]">
-      <button
-        type="button"
-        aria-expanded={expanded}
-        aria-label={`案件「${item.title}」の結果報告を${expanded ? "畳む" : "開く"}`}
-        onClick={() => setExpanded((v) => !v)}
-        className="flex w-full items-center gap-2 px-4 py-3 text-left"
-      >
-        {unread && (
-          <span
-            className="inline-block h-2.5 w-2.5 shrink-0 rounded-full"
-            style={{
-              background: "var(--unread-report)",
-              boxShadow: "0 0 0 1px rgba(0,0,0,0.22)",
-            }}
-            role="img"
-            aria-label="未読"
-          />
-        )}
-        <span
-          className={`min-w-0 flex-1 truncate text-sm leading-snug text-[var(--text)] ${unread ? "font-bold" : "font-medium"}`}
-        >
-          {item.title}
-        </span>
-        {dateLabel && (
-          <span className="shrink-0 text-xs text-[var(--dim)]">
-            {dateLabel}
-          </span>
-        )}
-        <span aria-hidden="true" className="shrink-0 text-xs text-[var(--dim)]">
-          {expanded ? "▾" : "▸"}
-        </span>
-      </button>
-      {expanded && (
-        <div className="px-4 pb-4">
-          <p className="text-xs text-[var(--dim)]">
-            {item.category}
-            {reportCompletionLabel(item)
-              ? ` ・ ${reportCompletionLabel(item)}`
-              : ""}
-          </p>
-          <p className="mt-2 whitespace-pre-wrap text-sm leading-relaxed text-[var(--text)]">
-            {body}
-          </p>
-          {item.deliverable_url && (
-            <p className="mt-2.5 text-sm">
-              <a
-                href={item.deliverable_url}
-                target="_blank"
-                rel="noreferrer"
-                className="font-medium underline"
-                style={{ color: "var(--link)" }}
-              >
-                {item.deliverable_label ?? "成果物を開く"}
-              </a>
-            </p>
-          )}
-          {!item.deliverable_url && item.deliverable_label && (
-            <p className="mt-2.5 text-sm text-[var(--dim)]">
-              成果物：{item.deliverable_label}
-            </p>
-          )}
-          <ItemFiles item={item} now={now} />
-        </div>
-      )}
-    </li>
-  );
+function reportShortTime(item: SummaryItem, now: Date): string {
+  const at = item.report_updated_at;
+  if (!at || !instantDateKey(at)) return "";
+  return instantDateKey(at) === instantDateKey(now.toISOString()) ? instantTime(at) ?? "" :
+    instantDateKey(at)!.slice(5).replace("-", "/");
 }
 
-/* 報告タブ本体（2026-11-18 本人指示）：報告は無限に溜まっていくので、
-   既定で出すのは未読だけにし、既読分は下部の「既読の報告」セクション
-   に畳む。既読の本文はサマリ（5秒ポーリング）に載っておらず、
-   セクションを開いたときにまとめて遅延取得する（出してから読み込み）。
-   未読が1件も無いときは、その旨だけを出して既読を畳んだままにする。 */
-function ReportsSection({
-  items,
-  now,
-  lastSeenMs,
-  showRead,
-  onShowReadChange,
-}: {
-  items: SummaryItem[];
-  now: Date;
-  lastSeenMs: number;
-  // 既読表示条件（「既読の報告」セクションを開いているか）は
-  // App から受け取る（段7-C-2、仕様 §10.11(b)）：このコンポー
-  // ネントはタブ切り替えで再マウントされるため、内部 state
-  // だとタブ往復で表示条件が初期化されてしまう。
-  showRead: boolean;
-  onShowReadChange: Dispatch<SetStateAction<boolean>>;
+/* モックの「報告」の行：顔・題・人・時刻。開くと本文。未読は題の後ろに「新」。 */
+function PastReportRow({ item, now, unread, openItem }: {
+  item: SummaryItem; now: Date; unread: boolean; openItem: (tab: "talk" | "files") => void;
 }) {
-  const setShowRead = onShowReadChange;
-  const unreadItems = items.filter((i) => reportIsUnread(i, lastSeenMs));
-  const readItems = items.filter((i) => !reportIsUnread(i, lastSeenMs));
-  // 既読セクションを開いたときだけ、本文がサマリに無い既読分を
-  // まとめて取得する。queryKey は対象IDの集合で、ポーリングで
-  // 既読が増えても開いていない間は取得しない。
-  const missingReadIds = readItems
-    .filter((i) => i.report == null)
-    .map((i) => i.id);
-  const bodiesQuery = useQuery({
-    queryKey: ["report-bodies", missingReadIds.join(",")],
-    queryFn: () =>
-      withActionTimeout(
-        api.getItemReports({ ids: missingReadIds }),
-        READ_ACTION_TIMEOUT_MS,
-      ),
-    enabled: showRead && missingReadIds.length > 0,
-  });
-  const fetchedBodies = useMemo(
-    () =>
-      new Map(
-        (bodiesQuery.data?.reports ?? []).map((r) => [r.id, r.report]),
-      ),
-    [bodiesQuery.data],
-  );
-  const readBody = (item: SummaryItem): ReactNode => {
-    const text = item.report ?? fetchedBodies.get(item.id) ?? null;
-    if (text != null) return <LinkifiedText text={text} />;
-    // 個別取得（LazyReportText）と同じく、失敗・見切り時間切れ・
-    // 取得済みなのに本文が無い場合は読み込み中と表示し続けず、
-    // 失敗として打ち切って再試行できるようにする（2026-11-19）。
-    const failed = bodiesQuery.isError || bodiesQuery.isSuccess;
-    if (failed) {
-      return (
-        <span className="text-[var(--dim)]">
-          読み込めませんでした
-          <button
-            type="button"
-            aria-label="既読の結果報告を再読み込みする"
-            onClick={() => {
-              void bodiesQuery.refetch();
-            }}
-            className="ml-2 font-bold underline"
-            style={{ color: "var(--accent)" }}
-          >
-            再読み込み
-          </button>
-        </span>
-      );
-    }
-    return <span className="text-[var(--dim)]">読み込み中…</span>;
-  };
+  const [expanded, setExpanded] = useState(false);
+  const person = parsePeople(item.people).main ?? "担当者";
+  return <details data-new={unread ? "" : undefined} onToggle={(event) => setExpanded(event.currentTarget.open)}>
+    <summary><Face name={person} src={personPortrait(person)} size="s" />
+      <div><b>{item.title}</b><span>{person}</span></div>
+      <time dateTime={item.report_updated_at ?? undefined}>{reportShortTime(item, now)}</time>
+    </summary>
+    {expanded && <>
+      <p><LazyReportText item={item} /></p>
+      <div className="acts">
+        <button className="btn" type="button" onClick={() => openItem("talk")}>案件を開く</button>
+        {item.files.length > 0 && <button className="btn" type="button" onClick={() => openItem("files")}>ファイル {item.files.length}</button>}
+        {item.deliverable_url && <a href={item.deliverable_url} target="_blank" rel="noreferrer" className="btn">
+          {item.deliverable_label ?? "成果物を開く"}</a>}
+        {!item.deliverable_url && item.deliverable_label && <span>{item.deliverable_label}</span>}
+        {reportCompletionLabel(item) && <span>{reportCompletionLabel(item)}</span>}
+      </div>
+    </>}
+  </details>;
+}
 
-  if (items.length === 0) {
-    return (
-      <p className="py-10 text-center text-sm text-[var(--dim)]">
-        結果報告はまだありません。
-      </p>
-    );
-  }
-  return (
-    <section aria-label="結果報告">
-      {unreadItems.length > 0 ? (
-        <ul className="space-y-2">
-          {unreadItems.map((item) => (
-            <ReportCard
-              key={item.id}
-              item={item}
-              now={now}
-              lastSeenMs={lastSeenMs}
-              body={<LazyReportText item={item} />}
-            />
-          ))}
-        </ul>
-      ) : (
-        <p className="py-4 text-center text-sm text-[var(--dim)]">
-          未読の報告はありません。
-        </p>
-      )}
-      {readItems.length > 0 && (
-        <div className="mt-4">
-          <button
-            type="button"
-            aria-expanded={showRead}
-            aria-label={`既読の報告${readItems.length}件を${showRead ? "閉じる" : "表示する"}`}
-            onClick={() => setShowRead((v) => !v)}
-            className="flex w-full items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-left"
-          >
-            <span aria-hidden="true" className="text-[var(--dim)]">
-              {showRead ? "▾" : "▸"}
-            </span>
-            <span className="text-sm font-bold text-[var(--text)]">
-              既読の報告（{readItems.length}件）
-            </span>
-            <span className="ml-auto text-xs text-[var(--dim)]">
-              {showRead ? "タップで畳む" : "タップで表示"}
-            </span>
-          </button>
-          {showRead && (
-            <>
-              <ul className="mt-3 space-y-2">
-                {readItems.map((item) => (
-                  <ReportCard
-                    key={item.id}
-                    item={item}
-                    now={now}
-                    lastSeenMs={lastSeenMs}
-                    body={readBody(item)}
-                  />
-                ))}
-              </ul>
-              {/* 「隠す」ボタンは展開内容の一番下に置く。以前はリストの
-                  先頭（ヘッダーのトグルの真下）にも出していたが、同じ
-                  機能のボタンが上に2つ並んで重複して見えるため、読み
-                  終わった後にその場で畳める一番下へ寄せた（2026-11-18
-                  本人指示）。文言・機能は従来どおり。既読が少なくても
-                  長文の報告は画面数枚分になるため、この下部ボタンは
-                  件数で制限せず常時出す（2026-11-23、subtask 1320 で
-                  一度「10件以上の時だけ」にしたが、Codex先生のレビュー
-                  で読み終えた位置から畳めなくなる後退と指摘され、
-                  subtask 1325 で撤回）。 */}
-              <button
-                type="button"
-                aria-expanded={showRead}
-                aria-label={`既読の報告${readItems.length}件を隠す`}
-                onClick={() => setShowRead(false)}
-                className="mt-3 w-full rounded-lg border border-dashed border-[var(--border)] px-3 py-2 text-sm font-medium text-[var(--dim)]"
-              >
-                既読の報告 {readItems.length}件を隠す
-              </button>
-            </>
-          )}
+function useReportBodySearch(missing: readonly SummaryItem[]) {
+  return useQuery({
+    queryKey: ["bplus-report-search", missing.map((item) => [item.id, item.report_updated_at])],
+    enabled: missing.length > 0,
+    queryFn: async () => {
+      const bodies = new Map<number, string | null>();
+      for (let offset = 0; offset < missing.length; offset += 500) {
+        const { reports } = await withActionTimeout<{ reports: { id: number; report: string | null }[] }>(
+          api.getItemReports({ ids: missing.slice(offset, offset + 500).map((item) => item.id) }), READ_ACTION_TIMEOUT_MS);
+        for (const row of reports) bodies.set(row.id, row.report);
+      }
+      return bodies;
+    },
+  });
+}
+
+function PastReportRows({ items, query, now, lastSeenMs, todayOnly, setTodayOnly, openItem, openSheet }: {
+  items: SummaryItem[]; query: string; now: Date; lastSeenMs: number;
+  todayOnly: boolean; setTodayOnly: (value: boolean) => void;
+  openItem: (id: number, tab: "talk" | "files") => void; openSheet: () => void;
+}) {
+  const candidates = todayOnly ? items.filter((item) => isReportToday(item, now)) : items;
+  const missing = query.trim() ? candidates.filter((item) => item.report == null && !matchesPastQuery(query, item.title, item.category)) : [];
+  const searchBodies = useReportBodySearch(missing);
+  const rows = candidates.filter((item) =>
+    matchesPastQuery(query, item.title, item.category, item.report ?? searchBodies.data?.get(item.id)))
+    .sort((a, b) => Number(reportIsUnread(b, lastSeenMs)) - Number(reportIsUnread(a, lastSeenMs)) ||
+      reportSortMs(b) - reportSortMs(a));
+  return <>
+    {todayOnly && <p className="undo">今日の報告だけを出しています
+      <button type="button" onClick={() => setTodayOnly(false)}>全部を見る</button></p>}
+    {missing.length > 0 && searchBodies.isPending && <p className="vnote" role="status">報告の本文をさがしています…</p>}
+    {searchBodies.isError && <p className="undo">報告の本文を読み込めませんでした
+      <button type="button" onClick={() => void searchBodies.refetch()}>もう一度</button></p>}
+    {rows.length > 0 ? <div className="list">
+      <div className="cap" aria-hidden="true"><span /><div><span>案件</span><span>だれから</span></div><span>時刻</span></div>
+      {rows.map((item) =>
+      <PastReportRow key={item.id} item={item} now={now} unread={reportIsUnread(item, lastSeenMs)}
+        openItem={(tab) => openItem(item.id, tab)} />)}</div> :
+      (missing.length === 0 || searchBodies.isSuccess) &&
+        <p className="empty">{query.trim() ? `「${query.trim()}」の報告はありません` : "報告はまだありません"}</p>}
+    <div className="fold-group"><details className="fold">
+      <summary>報告の出し方</summary>
+      <p className="vnote">報告 {candidates.length}件・未読 {candidates.filter((item) => reportIsUnread(item, lastSeenMs)).length}件</p>
+      <div className="acts">
+        <button className="btn" type="button" aria-pressed={todayOnly} onClick={() => setTodayOnly(!todayOnly)}>今日の報告だけ</button>
+        <button className="btn" type="button" onClick={openSheet}>全文を続けて読む</button>
+      </div>
+    </details></div>
+  </>;
+}
+
+type BoardCaseHistory = {
+  requests: { id: string; at: string; text: string | null }[];
+  replies: { id: string; at: string; kind: "done" | "redo"; comment: string | null }[];
+  next_steps: { id: number; at: string; text: string }[];
+  lessons?: { id: number; text: string }[];
+};
+
+function BoardCase({ item, now, backLabel, close, initialTab, inert, bare, request, requestOpen, openRequest, progress, ago, column, onPerson, onEdit, menu, renderCompletion, openLesson }: {
+  item: SummaryItem; now: Date; backLabel: string; close: () => void;
+  initialTab?: CaseTab; inert: boolean; bare?: boolean; request?: NowRequest; requestOpen: boolean; openRequest: () => void;
+  progress: number; ago: string; column: NowColumn; onPerson: (name: string) => void;
+  onEdit?: (item: ItemScalars) => void; menu?: ReactNode;
+  renderCompletion: (item: Item) => ReactNode;
+  openLesson: (id: number) => void;
+}) {
+  const person = parsePeople(item.people).main ?? "担当者";
+  const editingIds = useWaitingEditingIds();
+  const waitingDisplay = useRef(item);
+  if (!editingIds.has(item.id)) waitingDisplay.current = item;
+  const displayed = waitingDisplay.current;
+  // 答え終わって依頼が消えたら、このシートを閉じて来た所へ戻す。
+  const answering = useRef(false);
+  const [sent, setSent] = useState(false);
+  const [leaving, setLeaving] = useState(false);
+  useEffect(() => {
+    if (!requestOpen) { answering.current = false; setSent(false); setLeaving(false); return; }
+    if (displayed.waiting_request) answering.current = true;
+    else if (answering.current) { answering.current = false; setSent(true); }
+  }, [requestOpen, displayed.waiting_request]);
+  // 「返事を送りました」の印をひと呼吸見せてから閉じる。動きを減らす設定では待たない。
+  useEffect(() => {
+    if (!sent) return;
+    const timer = window.setTimeout(() => setLeaving(true), calm() ? 0 : 1100);
+    return () => window.clearTimeout(timer);
+  }, [sent]);
+  const staleNext = item.next_step != null && isStaleNextStep(item.next_step, item.subtasks);
+  const currentNext = staleNext ? item.next_title : firstUserLine(item.next_step ?? "") ?? item.next_title;
+  const next = item.status === "完了" ? undefined :
+    oneLine((currentNext ?? "").replace(/~\/workspace\/[^\s<>"'、。]+/g, "（作業フォルダ）"), 80);
+  const full = itemFromSummary(item);
+  const demoMode = useDemoMode();
+  const history = useQuery({
+    queryKey: ["bplus-case-history", item.id, item.updated_at, item.last_touched_at],
+    queryFn: () => withActionTimeout<BoardCaseHistory>(api.getBoardCaseHistory({ item_id: item.id }), READ_ACTION_TIMEOUT_MS),
+    enabled: !demoMode,
+  });
+  const historyStatus = !demoMode && (history.isPending ?
+    <p role="status">記録を読み込み中…</p> :
+    history.isError && <button className="btn" type="button" onClick={() => void history.refetch()}>記録を再読み込み</button>);
+  const response = item.latest_waiting_response;
+  const talks = [
+    ...(history.data?.requests ?? []).filter((request) => request.id !== displayed.waiting_request?.request_id)
+      .map((request) => ({ key: `request:${request.id}`, at: request.at, mine: false,
+        body: <CaseText text={request.text ?? "確認依頼"} /> })),
+    ...(displayed.waiting_request ? [{ key: `request:${displayed.waiting_request.request_id}`, at: displayed.waiting_request.created_at,
+      mine: false, body: <CaseText text={waitingCardShownText(displayed) || displayed.title} /> }] : []),
+    ...(history.data?.replies ?? (response ? [{
+      id: response.request_id, at: response.resolved_at, kind: response.kind, comment: response.comment,
+    }] : [])).map((reply) => ({ key: `reply:${reply.id}`, at: reply.at, mine: true,
+      body: <CaseText text={`${reply.kind === "done" ? "済み" : "やり直し"}${reply.comment ? `・${reply.comment}` : ""}`} /> })),
+    ...(item.has_report ? [{ key: "report", at: item.report_updated_at,
+      mine: false, body: <LazyReportText item={item} foldPaths /> }] : []),
+  ].sort((a, b) => (Date.parse(a.at ?? "") || 0) - (Date.parse(b.at ?? "") || 0));
+  const nextHistory = history.data?.next_steps ?? [];
+  const failures = (item.subtasks as SubtaskT[]).filter((task) => task.first_pass === false);
+  // 記録タブの線：済んだ作業を古い順に、いま動いている作業を最後に（モックの log と同じ形）。
+  const todayKey = instantDateKey(now.toISOString());
+  const liveIds = new Set((item.live_subtasks ?? []).map((sub: LiveSub) => sub.id));
+  const logRows = (item.subtasks as SubtaskT[]).flatMap((task) => {
+    const live = !task.done && liveIds.has(task.id);
+    const at = task.done ? task.end_at ?? task.updated_at : live ? task.start_at ?? task.updated_at : null;
+    if (!at || !instantDateKey(at)) return [];
+    const who = parsePeople(task.people).main ?? person;
+    return [{ id: task.id, at, live, title: task.title, who,
+      label: instantDateKey(at) === todayKey ? instantTime(at) ?? "" : instantDateKey(at)!.slice(5).replace("-", "/") }];
+  }).sort((x, y) => Number(x.live) - Number(y.live) || (Date.parse(x.at) || 0) - (Date.parse(y.at) || 0));
+  return <>
+    <CasePage title={item.title} backLabel={backLabel} close={close} initialTab={initialTab} inert={inert} bare={bare}
+    waiting={request ? 1 : 0} openRequest={openRequest} next={next} editNext={onEdit && item.status !== "完了" ? () => onEdit(item) : undefined}
+    subtitle={`${request ? "あなたの番 1件" : item.status === "完了" ? "済み" : effectiveStatus(item, now) ?? (sIsWorkingNow(item) ? "作業中" : "順番待ち")}・ファイル ${item.files.length}・最後の動き ${ago}`}
+    menu={menu} readLessons={history.data?.lessons} openLesson={openLesson}
+    renderTab={(tab) => {
+      if (tab === "act") return <div className="col flat">
+        <div className="meta"><Progress value={progress} /><span>{Math.round(progress * 100)}%</span></div>
+        <CaseTree flat column={column} portrait={personPortrait} onPerson={onPerson} />
+      </div>;
+      if (tab === "talk") return <>
+        {historyStatus}
+        {talks.length ? <div className="msgs">{talks.map(({ key, at, body, mine }) =>
+          <div key={key} className={mine ? "msg me" : "msg"}>
+            {!mine && <Face name={person} src={personPortrait(person)} size="s" />}
+            <div><small>{mine ? "あなた" : person}
+              {at && instantDateKey(at) && <>・<time dateTime={at}>{instantDateKey(at) === todayKey ? instantTime(at) :
+                `${instantDateKey(at)!.slice(5).replace("-", "/")} ${instantTime(at)}`}</time></>}</small>{body}</div>
+          </div>)}</div> : !historyStatus && <p className="empty">やりとりはまだありません</p>}
+      </>;
+      if (tab === "files") return <>
+        {item.files.length ? <ItemFiles item={item} now={now} bplusTitle={item.title} /> : <p className="empty">ファイルはまだありません</p>}
+        {item.deliverable_url ? <p className="links"><a href={item.deliverable_url} target="_blank" rel="noreferrer">
+          {item.deliverable_label ?? "成果物を開く"}</a></p> : item.deliverable_label && <p className="vnote">{item.deliverable_label}</p>}
+      </>;
+      return <>
+        {logRows.length ? <ul className="tl">{logRows.map((row) => <li key={row.id} className={row.live ? "now" : "done"}><div>
+          <time dateTime={row.at}>{row.label}</time>{row.live && <em>いま</em>}
+          <b>{row.title}</b><span>{row.who}</span>
+        </div></li>)}</ul> : <p className="empty">記録はまだありません</p>}
+        <div className="fold-group">
+          <details className="fold"><summary>サブタスクの一覧</summary>
+            <div className="legacy"><SubtaskList item={full} now={now} /></div>
+          </details>
+          <details className="fold"><summary>これまでの次</summary>
+            {historyStatus}
+            {item.next_step && (staleNext || item.status === "完了") && <div className="ptext"><CaseText text={item.next_step} /></div>}
+            {nextHistory.length ? <ul className="tl">{nextHistory.map((entry) => <li key={entry.id} className="done"><div>
+              <time dateTime={entry.at}>{instantDateKey(entry.at) === todayKey ? instantTime(entry.at) ?? "—" :
+                instantDateKey(entry.at)?.slice(5).replace("-", "/") ?? "—"}</time>
+              <span className="ptext"><CaseText text={entry.text} /></span>
+            </div></li>)}</ul> : !historyStatus && !((staleNext || item.status === "完了") && item.next_step) &&
+              <p className="empty">済んだ「次」の記録はありません</p>}
+          </details>
+          <details className="fold"><summary>案件の情報と作業メモ</summary>
+            <div className="legacy"><ItemDetailHeader item={item} now={now} /></div>
+            {item.status_note && <div className="ptext"><CaseText text={item.status_note} /></div>}
+            <QueueCleanupDisplay item={item} />
+            {item.rank_restore_pending && item.rank == null && <p className="vnote">配置できる状態になったら、編集の「キュー」に空いている順位を入力してください。</p>}
+            {item.next_step && !staleNext && item.status !== "完了" && <div className="ptext"><b>次の手順・補足</b><CaseText text={item.next_step} /></div>}
+          </details>
+          <div className="legacy"><WaitingResultBlock item={item} now={now} /></div>
+          {renderCompletion(full)}
+          {failures.length > 0 && <details className="fold"><summary>失敗の記録</summary>
+            <div className="list bare">{failures.map((task) => <div key={task.id}>
+              <b>{task.title}</b><span>{task.failure_cause ?? "原因の記録なし"}</span>
+              {task.recovery_detail && <span className="ptext"><CaseText text={task.recovery_detail} /></span>}
+            </div>)}</div>
+          </details>}
         </div>
-      )}
-    </section>
-  );
+      </>;
+    }} />
+    {requestOpen && <div className="bp">
+      <NowSheet label="確認依頼" close={close} leaving={leaving} heading={<span>{bare ? "あなたの番" : "この案件のあなたの番"}</span>}>
+        {displayed.waiting_request ? <div className="req">
+          <div className="who"><Face name={person} src={personPortrait(person)} size="l" /><div><b>{person}</b><span>{ago}</span></div></div>
+          <h3>{item.title}</h3>
+          <div><CaseText text={waitingCardShownText(displayed) || displayed.title} /></div>
+          {request && <Attachments request={request} />}
+          {displayed.waiting_request.target_label && <div>対象 <CaseText text={displayed.waiting_request.target_label} /></div>}
+          {displayed.waiting_request.target_version && <div>版 <CaseText text={displayed.waiting_request.target_version} /></div>}
+          {displayed.waiting_request.prerequisites && <div>必要なもの <CaseText text={displayed.waiting_request.prerequisites} /></div>}
+          {displayed.waiting_request.done_criteria && <div>済みの条件 <CaseText text={displayed.waiting_request.done_criteria} /></div>}
+          <WaitingResponseActions item={displayed} latestItem={item} onEditingChange={setWaitingEditing}
+            okLine={splitWaitingProcedure(displayed.next_step ?? "").okLine} />
+        </div> : sent ? <div className="sent" role="status">
+          <svg viewBox="0 0 52 52" aria-hidden="true"><circle cx="26" cy="26" r="23" pathLength={1} /><path d="M15 27l8 8 15-17" pathLength={1} /></svg>
+          <b>返事を送りました</b>
+        </div> : <p>回答する依頼はありません</p>}
+      </NowSheet>
+    </div>}
+  </>;
 }
 
 /* ---- 状態フィルタ ---- */
@@ -19920,44 +19717,28 @@ export function App() {
   // カテゴリ絞り込み（多段フィルタ）と3表示モードは廃止した。
   const [listQuery, setListQuery] = useState("");
   const [showHidden, setShowHidden] = useState(false);
-  // ビューの切り替え状態。ホーム（概要）が本体で、確認・予定・
-  // 一覧・検証・報告・成果物はホームの章の入口から開く内部
-  // ビュー（各ビューの先頭に戻る導線がある）。下部タブバーは
-  // 重複整理（subtask 2011、本人決定 E案2）で廃止し、画面移動
-  // は章レールと各章の入口に一本化した。
-  const [tab, setTab] = useState<
-    "概要" | "確認" | "予定" | "一覧" | "検証" | "報告" | "成果物"
-  >("概要");
-  // 報告の全文一覧シート（タブ集約T2・subtask 1980）：第4章「報告」
-  // の「全文一覧」ボタンから開く。タブへの切り替えではないため
-  // tab とは独立した開閉状態で持つ。
-  const [reportSheetOpen, setReportSheetOpen] = useState(false);
-  // ホームの報告行タップから開くときの初期展開対象（subtask 2021）。
-  // 要約帯の数字タップ／第4章「全文一覧」から開くときは使わず、
-  // 未読すべてのIDを reportSheetInitialExpandedIds へ入れる
-  // （subtask 2246、item 293 のやり直し）。未読が無ければ null
-  // （何も展開しない）。シートを閉じたら null へ戻す。
-  const [reportSheetFocusId, setReportSheetFocusId] = useState<
-    number | null
-  >(null);
-  // 要約帯の数字タップ／第4章「全文一覧」から開くときの初期展開
-  // 対象（subtask 2246、item 293 のやり直し）：未読の報告すべて。
-  // 未読が無ければ null（何も展開しない）。シートを閉じたら null
-  // へ戻す。ホームの報告行タップから開くときは使わない
-  // （reportSheetFocusId だけを使う）。
+  const { route, navigate, openItem, openSheet, close } = useBoardNavigation();
+  const viewNames = {
+    now: "概要", today: "予定", "past/cases": "一覧",
+    "past/reports": "報告", "past/look": "検証", "past/files": "成果物",
+  } as const;
+  const tab = viewNames[route.view];
+  const sheet = route.sheet;
+  const caseId = route.itemId;
+  const reportSheetOpen = sheet === "reports";
+  const setView = (view: BoardView) => {
+    if (!route.sheet && route.itemId == null && view !== route.view) {
+      setReportsTodayOnly(false);
+      navigate({ view });
+    }
+  };
   const [reportSheetInitialExpandedIds, setReportSheetInitialExpandedIds] =
     useState<readonly number[] | null>(null);
-  // ホームの報告行（第1章の未読報告・第4章の本日の報告）のタップ
-  // 先（subtask 2021）：報告シートをその報告の展開状態で開き、
-  // 本文を見せる。以前は openSummaryItem（案件の編集フォーム）へ
-  // 直結していて、報告を開くと編集画面が出てしまっていた。案件の
-  // 詳細（編集フォーム）へは、シート内の展開表示にある
-  // 「案件の詳細を開く」ボタンから移る。
-  const openReportInSheet = useCallback((id: number) => {
-    setReportSheetFocusId(id);
-    setReportSheetInitialExpandedIds(null);
-    setReportSheetOpen(true);
-  }, []);
+  const [caseWorkPerson, setCaseWorkPerson] = useState<string>();
+  const openCaseWork = (name: string) => {
+    setCaseWorkPerson(name);
+    openSheet("working");
+  };
 
   // タブごとのスクロール位置の保持（段7-C-2、仕様 §10.11(b)）：
   // 詳細を開く・別タブへ移るなどして戻ってきたときに、元の閲
@@ -19988,7 +19769,7 @@ export function App() {
   const tabScrollPositionsRef = useRef<
     Partial<Record<typeof tab, number>>
   >({});
-  const currentTabForScrollRef = useRef(tab);
+  const currentTabForScrollRef = useRef<typeof tab>(tab);
   const scrollRestoreRef = useRef<{ tab: typeof tab; y: number } | null>(
     null,
   );
@@ -20121,28 +19902,11 @@ export function App() {
     };
   }, []);
 
-  // キューの展開行（詳細を開いている案件）の保持（段7-C-2、
-  // 仕様 §10.11(b)）：NowNext はタブ切り替えで再マウントされ
-  // るため、内部 state だとタブ往復で開いていた詳細が閉じて
-  // しまう。キュー操作の状態を App に置く従来の方針（NowNext
-  // の props のコメント参照）と揃えてここに置く。
-  const [queueExpandedId, setQueueExpandedId] = useState<number | null>(
-    null,
-  );
-
   // 報告タブの既読表示条件の保持（段7-C-2、仕様 §10.11(b)）：
   // 「既読の報告」セクションを開いているかどうか。Reports
   // Section はタブ切り替えで再マウントされるため、内部 state
   // だとタブ往復で畳まれてしまう。
-  const [reportShowRead, setReportShowRead] = useState(false);
-
-  // 一覧ビューで詳細を展開している案件の保持（段7-C-2、仕様
-  // §10.11(b)）：ItemCard はタブ切り替えで再マウントされるた
-  // め、一覧の展開だけ App で保持する（確認タブのカードは従
-  // 来どおりカード内部の状態のまま）。
-  const [listExpandedId, setListExpandedId] = useState<number | null>(
-    null,
-  );
+  const [reportsTodayOnly, setReportsTodayOnly] = useState(false);
 
   // 検証タブ「確認・修正」の完了確認の行の保存ロック（2026-11-23、
   // item 181 subtask 1180、再レビュー指摘2の修正）。保存開始から
@@ -20160,10 +19924,6 @@ export function App() {
     },
     [],
   );
-  // ホームの確認依頼スロットに表示中の行数（応答直後の処理状態
-  // カードを含む。段3fix1、高3）。WaitingList が通知する。
-  const [homeWaitingDisplayCount, setHomeWaitingDisplayCount] = useState(0);
-
   // スクショ用ダミー表示（2026-11-18）：ON の間、3つの読み取りクエリは
   // サーバーではなく demoData のダミーを返し、ポーリングも止まる。
   // 実データ（企業名・締切など）を写さずにボード画面を撮るための
@@ -20299,7 +20059,7 @@ export function App() {
   }, [tab]);
 
   const { isUnread: waitingIsUnread, recordDisplayed: recordWaitingDisplayed } =
-    useWaitingUnread(tab === "確認" && !demoMode, !demoMode);
+    useWaitingUnread(route.view === "now" && caseId == null && !demoMode, !demoMode);
 
   // 5秒ごとに自動で再取得する（誰かがボードを更新したら、開いて
   // いる画面にもほぼ即時に反映される）。サマリは全サブタスクを含む
@@ -21176,8 +20936,9 @@ export function App() {
   // 単位は案件×担当者）。活動文の文面・案件リンクはここでは一切
   // 見ない（活動文は表示専用）。本人（ひろむ）は名簿にも集計にも
   // 入れない（PEOPLE_STRIP_EXCLUDED）。各割り当てには作業中サブ
-  // タスクの経路（route）も集めて載せ、PeopleStrip の種別ラベル
-  // 判定に使う（2026-11-20、subtask 670）。
+  // タスクの経路（route）も集めて載せる（当初は種別ラベルの判定
+  // 材料だったが、subtask 2122 でラベルは役割だけに一本化し、
+  // 経路は channels として別表示に使う）。
   const workingAssignments = useMemo(() => {
     const list: WorkingAssignment[] = [];
     const byKey = new Map<string, WorkingAssignment>();
@@ -21256,35 +21017,6 @@ export function App() {
     // activityStale として残す。
     return resolveWorkingAssignmentActivities(merged, storedByAssignment);
   }, [baseItems, storedByAssignment, itemsQuery.data?.auto_working]);
-
-  const pausedAssignments = useMemo(() => {
-    const active = new Set(workingAssignments.map((entry) => `${entry.name}#${entry.itemId}`));
-    const assignments = new Map<string, WorkingAssignment>();
-    for (const item of baseItems) {
-      if (item.status === "完了") continue;
-      const owner = parsePeople(item.people);
-      for (const sub of item.subtasks) {
-        if (!sub.paused_at || sub.done) continue;
-        const people = parsePeople(sub.people);
-        const name = people.main ?? owner.main;
-        if (!name || name === PEOPLE_STRIP_EXCLUDED) continue;
-        const key = `${name}#${item.id}`;
-        if (active.has(key)) continue;
-        const previous = assignments.get(key);
-        if (previous && latestStartedLiveSub([...previous.liveSubs, sub])?.id !== sub.id) continue;
-        const supervisors = [...people.subs, ...(name === owner.main ? owner.subs : [])]
-          .filter((person) => person !== name && person !== PEOPLE_STRIP_EXCLUDED);
-        const channel = channelFromRoute(sub.route);
-        assignments.set(key, {
-          name, itemId: item.id, title: item.title, activity: sub.title,
-          routes: [sub.route], channels: channel ? [channel] : [],
-          secondaryNames: new Set(supervisors), liveSubs: [sub],
-          presenceStale: false, presenceHeartbeatAt: null, locating: false, activityStale: false,
-        });
-      }
-    }
-    return [...assignments.values()];
-  }, [baseItems, workingAssignments]);
 
   // 「いま動いている人」に人物として並ぶのは主担当だけ（2026-11-18）。
   // 副担当は独立した人物に数えないので、結合名の謎の人物も出ない。
@@ -21434,49 +21166,13 @@ export function App() {
   // 先頭3件もこの順で決まる（タブ集約T1・subtask 1975）。
   // 出るし、未納品の依頼は open でも出ない。
   const waitingItems = useMemo(
-    () => waitingNewestFirst(baseItems.filter((i) => i.waiting_listed)),
+    () => waitingNewestFirst<SummaryItem>(baseItems.filter((i: SummaryItem) => i.waiting_listed)),
     [baseItems],
   );
 
   // 要約帯の脇の「結果待ち ◯件」チップは 2026-11-29 本人決定
   // （subtask 1840）で表示ごと削除したため、件数の集計も外した。
   // 一覧側の「結果待ち」フィルタとステータス自体は残る。
-
-  // 要約帯の「作業中 ◯件」（見た目ラウンド第2段・段3、仕様 §6.1／
-  // R3-3）：案件数で数える（担当×サブタスクの割り当て数ではない。
-  // 割り当て単位の数はライブ欄の PeopleStrip 側で使う）。
-  const workingItemCount = useMemo(
-    () => baseItems.filter(sIsWorkingNow).length,
-    [baseItems],
-  );
-
-  // 確認依頼の最長待ち（仕様 §6.1。表示先は段7-A-5・§10.8で
-  // 確認依頼セクションの見出しへ移設）：受付時刻
-  // （waiting_request.created_at）が最も古い依頼の案件名と経過分。
-  // 【段3fix1、低10】選出は受付時刻そのもので比較し、分への丸めは
-  // 表示値を作るときだけにする（分へ切り捨ててから比べると、同分
-  // 内の前後が入れ替わり得る）。
-  const longestWaiting = useMemo(() => {
-    let best: { title: string; createdMs: number } | null = null;
-    for (const i of waitingItems) {
-      const r = i.waiting_request;
-      if (!r) continue;
-      const t = Date.parse(r.created_at);
-      if (Number.isNaN(t)) continue;
-      if (!best || t < best.createdMs) {
-        best = { title: i.title, createdMs: t };
-      }
-    }
-    return best
-      ? {
-          title: best.title,
-          minutes: Math.max(
-            0,
-            Math.floor((now.getTime() - best.createdMs) / 60000),
-          ),
-        }
-      : null;
-  }, [waitingItems, now]);
 
   // 報告タブ用：結果報告が入っている案件だけを、報告を書いた日時
   // （report_updated_at）の新しい順に。
@@ -21507,10 +21203,9 @@ export function App() {
   // 初期展開の未読はすべて「開いた」扱いで既読化候補に入る。
   const openReportsSheet = useCallback(() => {
     const ids = unreadReportIds(reportItems, reportLastSeenMs);
-    setReportSheetFocusId(null);
     setReportSheetInitialExpandedIds(ids.length > 0 ? ids : null);
-    setReportSheetOpen(true);
-  }, [reportItems, reportLastSeenMs]);
+    openSheet("reports");
+  }, [reportItems, reportLastSeenMs, openSheet]);
 
   // タブ集約T1（subtask 1975）の第1章「いま」・第3章「今日」・
   // 第4章「報告」の材料。本日の報告は report_updated_at が
@@ -21521,74 +21216,13 @@ export function App() {
     () => reportItems.filter((i) => isReportToday(i, now)),
     [reportItems, now],
   );
-  const todayPlans = useMemo(
-    () => collectTodayPlans(baseItems, now),
-    [baseItems, now],
-  );
-  // 第2章「進行中」のプール先頭の出し分け用：NowNext のキュー
-  // （rankedAll）と同じ条件で数える。rank 付きで、完了でないか
-  // 順位ロック付きの案件が1件でもあればキューは空ではない。
-  const queueItemCount = useMemo(
-    () =>
-      nowNextItems.filter(
-        (i) =>
-          i.rank != null &&
-          (effectiveStatus(i, now) !== "完了" || i.rank_locked),
-      ).length,
-    [nowNextItems, now],
-  );
-
-  // 予定タブの「その他の予定」：順位なし・ステータスなしで締切か
-  // 開始予定日が入っているキュー外案件（otherPlans.ts の規則）。
-  // ホームのキュー下にある「その他の案件」欄と同じ顔ぶれ。
-  const otherPlans = useMemo(
-    () => collectOtherPlans(fullBaseItems),
-    [fullBaseItems],
-  );
-
-  const upcoming = useMemo(
-    () =>
-      baseItems
-        .filter((i) => i.deadline != null && effectiveStatus(i, now) !== "完了")
-        .sort((a, b) =>
-          (a.deadline ?? "").localeCompare(b.deadline ?? ""),
-        ),
-    [baseItems, now],
-  );
-
-  // 一覧の表示対象：状態フィルタと検索（案件名・カテゴリへの
-  // 部分一致）で絞る（段6-5・§10.10、subtask 1801）。カテゴリ
-  // 絞り込みのチップ群は廃止し、カテゴリは検索の対象に含める
-  // ことで到達手段を残した。
-  const visibleItems = useMemo(() => {
-    const q = listQuery.trim();
-    return baseItems.filter(
-      (i) =>
-        matchesFilter(i, filter, now) &&
-        (q === "" || i.title.includes(q) || i.category.includes(q)),
-    );
-  }, [baseItems, filter, listQuery, now]);
-
-  // 一覧（内部ビュー）の単一リストの並び（段6-5・§10.10、
-  // subtask 1801）：ステータス順（ステータスなし→対応待ち→
-  // 結果待ち→完了）を最優先にし、同じステータス同士は順位順
-  // にする。3表示モードの廃止に伴い、これが一覧の唯一の並び。
-  const prioritySorted = useMemo(
-    () =>
-      [...visibleItems].sort(
-        (a, b) =>
-          statusPriority(effectiveStatus(a, now)) -
-            statusPriority(effectiveStatus(b, now)) || compareByRank(a, b),
-      ),
-    [visibleItems, now],
-  );
-
   // QueueRow の memo（第3段階）を効かせるため、編集コールバックは
   // useCallback で安定させる（中身は従来どおり）。
   const openEdit = useCallback((item: ItemScalars) => {
     // ダミー表示中は編集を開かない（ダミーの id は実在しないため、
     // 開いても保存先が無い。スクショ用途は見るだけに限定する）。
     if (demoMode) return;
+    openSheet("edit");
     setForm({
       id: item.id,
       category: item.category,
@@ -21608,130 +21242,264 @@ export function App() {
       est_start_at: item.est_start_at ?? "",
       est_end_at: item.est_end_at ?? "",
     });
-  }, [demoMode]);
+  }, [demoMode, openSheet]);
 
-  // 予定タブの「その他の予定」の行タップで案件の詳細（編集フォーム）
-  // を開く。openEdit は ItemScalars を受けるため、fullBaseItems から
-  // 探した実体を渡す（見つからなければ何もしない）。
-  const openPlanItem = useCallback(
-    (id: number) => {
-      const item = fullBaseItems.find((i) => i.id === id);
-      if (item) openEdit(item);
-    },
-    [fullBaseItems, openEdit],
-  );
+  const openSummaryItem = useCallback((id: number) => openItem(id), [openItem]);
+  const openCase = useCallback((item: ItemScalars) => openItem(item.id), [openItem]);
+  const selectedCase = items.find((item: SummaryItem) => item.id === caseId);
+  const pendingForNow = usePendingWaitingOps();
+  const nowEnabled = route.view === "now" && !demoMode;
+  const nowDelegations: { id: number; itemId: number; subtaskId: number }[] =
+    demoMode ? [] : itemsQuery.data?.active_delegations ?? [];
+  const nowProposals = useQuery({
+    queryKey: ["reorder-proposals"],
+    queryFn: (): Promise<{ pending: {
+      id: number; item_id: number; item_title: string | null; proposed_rank: number;
+      basis_category: string; basis_direction: "up" | "down"; reference_event_count: number;
+    }[] }> => api.getReorderProposals({}),
+    enabled: nowEnabled,
+  });
+  const nowPool = useQuery({
+    queryKey: ["reserve-pool"],
+    queryFn: (): Promise<{ entries: Parameters<typeof buildReservePoolRows>[0] }> =>
+      withActionTimeout(api.listReservePool({}), READ_ACTION_TIMEOUT_MS),
+    enabled: nowEnabled,
+    refetchInterval: RESERVE_POOL_REFETCH_INTERVAL_MS,
+  });
+  const nowRequests = waitingItems.flatMap((item: SummaryItem): NowRequest[] => {
+    const request = item.waiting_request;
+    if (!request || pendingForNow.some((op) =>
+      op.requestId === request.request_id && op.targetVersion === request.target_version &&
+      (op.state === "pending" || op.state === "grace") && !op.sendRejected)) return [];
+    const body = waitingCardShownText(item) || item.title;
+    return [{
+      key: JSON.stringify([request.request_id, request.target_version, request.instruction,
+        request.answer_mode, request.target_subtask_id, answerScopeSubtaskIds(item), body, waitingDisplayScope(item, item.status)]),
+      itemId: item.id, title: item.title,
+      person: parsePeople(item.people).main ?? "担当者",
+      ago: relativeSignal(Date.parse(request.created_at), now), createdAt: Date.parse(request.created_at),
+      body,
+      version: request.target_version, structured: Boolean(request.questions?.length),
+      files: item.files,
+    }];
+  });
+  const oldestNowRequest = Math.min(...nowRequests.map((request) => request.createdAt));
+  const requestItems = useRef(waitingItems);
+  requestItems.current = waitingItems;
+  const displayNowRequest = useCallback((request: NowRequest) => {
+    if (demoMode) return;
+    const item = requestItems.current.find((entry: SummaryItem) => entry.id === request.itemId);
+    if (item) recordWaitingDisplayed([item]);
+  }, [demoMode, recordWaitingDisplayed]);
+  const replyNow = (shown: NowRequest, kind: "done" | "redo", comment: string) => {
+    const item = waitingItems.find((entry: SummaryItem) => entry.id === shown.itemId);
+    const request = item?.waiting_request;
+    if (demoMode || !item || !request?.published || !nowRequests.some((entry) => entry.key === shown.key)) {
+      throw new Error("確認依頼が変わりました。最新の内容を開いてください");
+    }
+    const scope = waitingDisplayScope(item, item.status);
+    if (scope && !scope.consistent) throw new Error("確認の内容が更新途中です。少し待ってからお試しください");
+    const createdAt = Date.now();
+    const operation: PendingWaitingOp = {
+      operationId: newOperationId(), itemId: item.id, itemTitle: item.title, kind,
+      requestId: request.request_id, targetVersion: request.target_version,
+      presentedInstruction: request.instruction, presentedAnswerMode: request.answer_mode,
+      presentedTargetSubtaskId: request.target_subtask_id,
+      presentedConfirmationIds: answerScopeSubtaskIds(item),
+      presentedConfirmationTitles: scope?.mode === "legacy" && kind === "done" ? scope.confirmationTitles : undefined,
+      presentedTargetTitle: scope?.mode === "standalone" ? scope.targetTitle : undefined,
+      comment: comment || null, createdAt,
+      state: kind === "done" ? "grace" : "pending",
+      graceUntil: kind === "done" ? createdAt + WAITING_DONE_GRACE_MS : undefined,
+    };
+    if (!savePendingWaitingOp(operation)) throw new Error("端末に回答を保存できませんでした");
+    if (operation.state === "pending") kickWaitingSync(operation.operationId);
+  };
+  const progressOf = (item: SummaryItem) => item.subtasks.length
+    ? item.subtasks.filter((sub: SubtaskT) => sub.done).length / item.subtasks.length : 0;
+  const lastMove = (item: SummaryItem) => Date.parse(item.last_touched_at ?? item.updated_at);
+  const nowWork = workingAssignments.flatMap((entry): NowWork[] => {
+    const item = items.find((candidate: SummaryItem) => candidate.id === entry.itemId);
+    if (!item) return [];
+    const signals = entry.liveSubs.flatMap((sub) => sub.board_progress?.last_signal_at ?? []);
+    const heartbeat = Date.parse(entry.presenceHeartbeatAt ?? "");
+    if (Number.isFinite(heartbeat)) signals.push(heartbeat);
+    const at = signals.length ? Math.max(...signals) : lastMove(item);
+    const started = entry.liveSubs.flatMap((sub) => parseDeadline(sub.start_at ?? "")?.getTime() ?? []);
+    return [{
+      itemId: item.id, title: item.title, name: entry.name, summary: entry.activity,
+      at, ago: relativeSignal(at, now), progress: progressOf(item),
+      since: started.length ? `${boardClock(Math.min(...started))} から` : undefined,
+      stalled: entry.presenceStale || entry.liveSubs.some((sub) => signalState(sub, now) === "stale"),
+    }];
+  });
+  const caseColumn = (item: SummaryItem): NowColumn => {
+    const work = nowWork.filter((row) => row.itemId === item.id);
+    const waiting = nowRequests.some((row) => row.itemId === item.id);
+    const assigned = parsePeople(item.people);
+    // レビューする人：この案件で残っている作業が「レビュー」だけの人（主担当を除く）。木のいちばん下に置く。
+    // だれがだれを見直すかの専用の記録はまだ無いので、作業の名前と種類から読む。
+    const open = (item.subtasks as SubtaskT[]).filter((sub) => !sub.done);
+    const isReview = (sub: SubtaskT) => /レビュー|review/i.test(`${sub.title} ${sub.work_type ?? ""}`);
+    const owner = (sub: SubtaskT) => parsePeople(sub.people).main;
+    const reviewing = new Set(open.filter(isReview).flatMap((sub) => owner(sub) ?? [])
+      .filter((name) => name !== assigned.main && !open.some((sub) => !isReview(sub) && owner(sub) === name)));
+    const everyone = [...new Set([assigned.main, ...assigned.subs, ...work.map((row) => row.name), ...reviewing])]
+      .flatMap((name) => {
+        if (!name) return [];
+        const active = work.find((row) => row.name === name);
+        // その人が今やっていること → その人の残っているサブタスク → 案件の「次」の順で一言を選ぶ（くろこ）
+        const own = open.find((sub) => owner(sub) === name);
+        const idle = reviewing.has(name) ? "待機" : own?.title || item.next_title || "";
+        return [{ name, summary: active?.stalled ? `${active.ago.replace(/前$/, "")} 動きなし` :
+          active?.summary || idle, live: Boolean(active) && !active?.stalled, stalled: active?.stalled }];
+      });
+    // 主担当が居ない案件では分けない（木のいちばん上が無いと、レビューの線の行き先が無い）。
+    const split = Boolean(assigned.main);
+    const people = split ? everyone.filter((person) => !reviewing.has(person.name)) : everyone;
+    const reviewers = split ? everyone.filter((person) => reviewing.has(person.name)) : [];
+    const delegations = nowDelegations.flatMap((record) => {
+      if (record.itemId !== item.id) return [];
+      const sub = item.subtasks.find((candidate: SubtaskT) => candidate.id === record.subtaskId);
+      if (!sub) return [];
+      const name = parsePeople(sub.people).main ?? assigned.main ?? "担当者";
+      return [{ id: record.id, person: { name, summary: sub.title, live: work.some((row) => row.name === name) } }];
+    });
+    return { id: item.id, title: item.title, waiting, people, delegations, reviewers, stalled: work.some((row) => row.stalled),
+      ago: relativeSignal(Math.max(lastMove(item), ...work.map((row) => row.at)), now), progress: progressOf(item) };
+  };
+  const nowColumns: NowColumn[] = baseItems.filter((item: SummaryItem) => item.status !== "完了" &&
+    (sIsWorkingNow(item) || nowWork.some((row) => row.itemId === item.id) || nowRequests.some((row) => row.itemId === item.id)))
+    .map(caseColumn).sort((a: NowColumn, b: NowColumn) => Number(b.waiting) - Number(a.waiting));
+  const fullNowRank: SummaryItem[] = nowNextItems.filter((item: SummaryItem) =>
+    item.rank != null && (item.status !== "完了" || item.rank_locked))
+    .sort((a: SummaryItem, b: SummaryItem) => compareByRank(a, b) || a.id - b.id);
+  const nowQueue = fullNowRank.filter((item) => !item.queue_excluded && !hiddenIds.has(item.id));
+  const rankNow = async (id: number, action: "top" | "end" | "position" | "drop" | "unlock", target?: number) => {
+    const from = fullNowRank.findIndex((item) => item.id === id);
+    const row = fullNowRank[from];
+    if (!row || row.rank == null) throw new Error("順位が変わりました");
+    if (queueOpsBusyRef.current) throw new Error("キューを更新中です");
+    queueOpsBusyRef.current = true;
+    setQueueOpsBusy(true);
+    try {
+      if (action === "unlock") {
+        await api.setItemRankLock({ id, locked: false, expected_rank: row.rank });
+        return "固定を外しました";
+      }
+      let to = target == null ? -1 : fullNowRank.findIndex((item) => item.id === target);
+      if (action === "top" || action === "end") {
+        const direction = action === "top" ? -1 : 1;
+        to = from;
+        while (fullNowRank[to + direction] && !fullNowRank[to + direction]?.rank_locked) to += direction;
+      }
+      if (to < 0 || row.rank_locked ||
+          fullNowRank.slice(Math.min(from, to), Math.max(from, to) + 1).some((item) => item.rank_locked)) {
+        throw new Error("固定された順位を越えて移動できません");
+      }
+      if (action === "position" && target != null) {
+        const result = await api.moveItemRank({
+          id, direction: from < to ? "down" : "up", operation_id: newOperationId(),
+          position: { target_id: target, expected_ordered_ids: fullNowRank.map((item) => item.id) },
+        });
+        if (!result.moved) throw new Error("順位が変わりました。最新の位置を確認してください");
+      } else if (from !== to) {
+        const expected = fullNowRank.map((item) => item.id);
+        const ordered = [...expected];
+        ordered.splice(from, 1);
+        ordered.splice(to, 0, id);
+        await api.reorderItems({
+          ordered_ids: ordered, expected_ordered_ids: expected,
+          expected_rank_snapshot: queueRankSnapshot(nowNextItems),
+          moved_item_id: id, operation_id: newOperationId(),
+        });
+      }
+      if (action === "top") {
+        const refreshed = await itemsQuery.refetch();
+        const moved = refreshed.data?.items.find((item: SummaryItem) => item.id === id);
+        const refreshedOrder = refreshed.data?.items.filter((item: SummaryItem) =>
+          item.rank != null && (item.status !== "完了" || item.rank_locked))
+          .sort((a: SummaryItem, b: SummaryItem) => compareByRank(a, b) || a.id - b.id);
+        if (refreshed.isError || moved?.rank == null || refreshedOrder?.[to]?.id !== id) {
+          throw new Error("順位が変わりました。固定する位置を確認してください");
+        }
+        await api.setItemRankLock({ id, locked: true, expected_rank: moved.rank });
+      }
+      return action === "top" ? "この位置を固定しました" : "順位を変更しました";
+    } finally {
+      try {
+        await queryClient.invalidateQueries({ queryKey: ["items"] });
+        void queryClient.invalidateQueries({ queryKey: ["reorder-proposals"] });
+      } finally {
+        releaseQueueOp();
+      }
+    }
+  };
+  const respondNowProposal = async (id: number, accept: boolean) => {
+    if (queueOpsBusyRef.current) throw new Error("キューを更新中です");
+    queueOpsBusyRef.current = true;
+    setQueueOpsBusy(true);
+    try {
+      const result = await api.respondReorderProposal({ proposal_id: id, response: accept ? "approved" : "rejected" });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["items"] }),
+        queryClient.invalidateQueries({ queryKey: ["reorder-proposals"] }),
+        queryClient.invalidateQueries({ queryKey: ["reorder-learning"] }),
+      ]);
+      if (result.outcome === "premise_changed") return "順位が変わったため、提案を更新しました";
+      if (result.outcome === "saved") return "提案どおりに並べ替えました";
+      return result.outcome === "rejected" ? "今の順番のままにしました" : "回答済みの提案です";
+    } finally {
+      releaseQueueOp();
+    }
+  };
+  const pendingProposal = demoMode ? undefined : nowProposals.data?.pending[0];
+  const reserve = buildReservePoolRows(demoMode ? [] : nowPool.data?.entries ?? [], now);
+  const todayProgress = itemsQuery.data?.today_progress ?? { hands: [], done: 0, start_at: 0 };
+  useEffect(() => {
+    if (caseId == null && sheet !== "edit") return;
+    if (sheet === "edit" && !form) return;
+    if (sheet && sheet !== "edit") return;
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.repeat && !event.defaultPrevented &&
+          (sheet === "edit" || !document.querySelector('[role="dialog"]:not([data-board-case])'))) close();
+    };
+    window.addEventListener("keydown", handleEscape);
+    return () => window.removeEventListener("keydown", handleEscape);
+  }, [caseId, sheet, close, form]);
 
-  // 概要タブの行タップ用（sub 1913、レビュー指摘1）：fullBaseItems は
-  // 予定タブで初めて取得する全詳細に依存するため、新規セッションで
-  // 予定タブ未訪問だと空で、行タップが無反応になる。概要タブは常時
-  // 取得済みの listSummary（items）から ID で引いて openEdit へ渡す
-  // （SummaryItem は ItemScalars の全項目を持つ）。「手が空いたら」
-  // プールの行タップはこの経路を使う。
-  const openSummaryItem = useCallback(
-    (id: number) => {
-      const item = items.find((i) => i.id === id);
-      if (item) openEdit(item);
-    },
-    [items, openEdit],
-  );
-
-  // レスポンシブ（第3段階＋抜本改修 stage 2、subtask 451）：ワイド骨格
-  // （lg 以上でコンテンツ列を max-w-6xl まで広げる）を使うのは、いまタブ
-  // に加えて対応待ち（確認）・ガント（タイムライン）・検証タブ。報告・
-  // 一覧タブは stage 2 の対象外で、スマホ幅とあわせて従来の max-w-3xl
-  // のまま。判定と幅クラスは wideLayoutTabs.ts に一本化する（本体と
-  // 下部バーは同じ wideLayoutContainerClass を使う）。
-
-  const upcomingDeadlines = upcoming.length > 0 && (
-    <section
-      id="home-deadlines"
-      aria-label="締切が近い案件"
-      className="mb-6"
-      style={{ scrollMarginTop: 12 }}
-    >
-      <h2 className="text-[22px] font-bold tracking-tight text-[var(--text)]">
-        締切が近い
-      </h2>
-      <ul className="mt-1 divide-y divide-[var(--border)]">
-        {upcoming.map((item) => {
-          const days =
-            item.deadline != null
-              ? calendarDaysUntil(item.deadline, now)
-              : null;
-          const dateKey = isoDateKey(item.deadline);
-          const [, mo = "", d = ""] = (dateKey ?? "").split("-");
-          const time = isoTime(item.deadline);
-          // 近いほど太く濃く（暖色は使わない）：超過・
-          // 今日は800、明日は700、2〜3日は600、それ
-          // 以遠は500＋一段薄い文字にする。
-          const weight =
-            days == null || days > 3
-              ? 500
-              : days <= 0
-                ? 800
-                : days === 1
-                  ? 700
-                  : 600;
-          const tone =
-            days == null || days > 3
-              ? "var(--dim)"
-              : "var(--text)";
-          return (
-            <li key={item.id} className="flex gap-3 py-3">
-              <span className="w-[52px] shrink-0 text-center">
-                <span
-                  className="block text-[15px] tabular-nums leading-tight"
-                  style={{ fontWeight: weight, color: tone }}
-                >
-                  {dateKey != null
-                    ? `${Number(mo)}/${Number(d)}`
-                    : ""}
-                </span>
-                <span className="mt-0.5 block text-xs tabular-nums text-[var(--dim)]">
-                  {time ?? "終日"}
-                </span>
-              </span>
-              <span className="min-w-0 flex-1">
-                <span
-                  className="block text-[15px] leading-snug [overflow-wrap:anywhere]"
-                  style={{
-                    fontWeight: weight,
-                    color:
-                      days == null || days > 3
-                        ? "var(--sub)"
-                        : "var(--text)",
-                  }}
-                >
-                  {item.title}
-                </span>
-                <span className="mt-1 flex flex-wrap items-baseline gap-x-2 text-xs text-[var(--dim)]">
-                  <span>{item.category}</span>
-                  {days != null && (
-                    <span
-                      className="tabular-nums"
-                      style={{
-                        fontWeight: days <= 1 ? 700 : 500,
-                        color: tone,
-                      }}
-                    >
-                      {deadlineDaysLabel(days)}
-                    </span>
-                  )}
-                </span>
-              </span>
-            </li>
-          );
-        })}
-      </ul>
-    </section>
-  );
+  const today = instantDateKey(now.toISOString())!;
+  const nowHour = Number(instantTime(now.toISOString())?.slice(0, 2));
+  const { count: todayHands, hours: todayHours } = tokyoTodayHands(todayProgress.hands, now);
+  const timeline = boardTimeline(items, now, itemsQuery.data?.recent_entries);
+  const caseMatches = (item: SummaryItem) => matchesPastQuery(listQuery, item.title, item.category,
+    item.status_note, item.next_step, item.report);
+  const missingCaseReports = tab === "一覧" && listQuery.trim() ? baseItems.filter((item: SummaryItem) =>
+    item.has_report && item.report == null && matchesFilter(item, filter, now) && !caseMatches(item)) : [];
+  const caseSearch = useReportBodySearch(missingCaseReports);
+  const caseRows = tab === "一覧" ? [...baseItems]
+    .filter((item: SummaryItem) => matchesFilter(item, filter, now) &&
+      (caseMatches(item) || matchesPastQuery(listQuery, caseSearch.data?.get(item.id))))
+    .sort((a: SummaryItem, b: SummaryItem) => lastMove(b) - lastMove(a) || b.id - a.id) : [];
+  const selectedRequests = nowRequests.filter((request) => request.itemId === caseId);
+  const parentLabel = route.view === "now" ? "いま" : route.view === "today" ? "今日" : "これまで";
+  const renderCaseCompletion = (item: Item) => {
+    const [target] = completionReviewTargets([{ ...item, isPermanentMission: item.permanent_mission != null }]);
+    return target && <details className="fold">
+      <summary>案件の完了確認</summary>
+      <div className="list"><CompletionReviewRow target={target} onEdit={openEdit} demoMode={demoMode}
+        onContinue={close} lock={completionRowLocks[item.id] ?? EMPTY_COMPLETION_ROW_LOCK}
+        onLockEvent={(event) => handleCompletionRowLock(item.id, event)}
+        onRefresh={(origin) => handleCompletionRefresh(item.id, origin)} /></div>
+    </details>;
+  };
 
   return (
     <PendingWaitingSyncEngine enabled={!demoMode}>
     <ActionGroupsContext.Provider value={actionGroups}>
     <DemoModeContext.Provider value={demoMode}>
     <div
-      className="min-h-screen bg-[var(--bg)]"
+      className="bplus-board min-h-screen bg-[var(--bg)]"
       // 【subtask 2042】subtask 2028 で確認タブの間だけ最外枠・
       // セーフエリア・main の地を画面専用の濃色に切り替えていた
       // 色分岐は、本人の「元のオレンジでよい」で全廃し、2028
@@ -21740,8 +21508,11 @@ export function App() {
     >
       <SafeAreaTopScrim backgroundColor="var(--bg)" />
       <main
-        className={`mx-auto w-full px-5 pb-20 pt-3 ${wideLayoutContainerClass(tab)}`}
+        className="bplus-main"
+        inert={caseId != null || (Boolean(sheet) && sheet !== "waiting" && sheet !== "working")}
       >
+        <BoardHeader view={route.view} now={now} waiting={nowRequests.length} onNavigate={setView} />
+
         {/* 旧版検知バナー（2026-11-19）：サーバーのビルドIDと自前の
             CLIENT_BUILD_ID に差を検知したら表示する。再読み込みは
             自動では行わず、本人のボタン操作で行う。ボタンの遷移は
@@ -21821,474 +21592,127 @@ export function App() {
             </button>
           </div>
         ) : null}
-        {/* 対応待ち応答の同期エンジン（INBOX ステージ4）：表示と分離
-            し、アプリ全体を包む PendingWaitingSyncEngine として常駐
-            する（デモ表示中は enabled=false で止まる）。表示は
-            ライブ欄（InboxLiveActivity の pendingSlot）に収めた
-            PendingWaitingBannerDisplay が担う。タブを切り替えても
-            エンジンは止まらない。 */}
-        {/* INBOXホーム（概要タブ、ステージ1＋タブ集約T1）：並びは
-            要約帯 → 第1章「いま」（確認依頼・未読報告）→ 第2章
-            「進行中」（動いている人・キュー）→ 第3章「今日」
-            （今日の予定・手が空いたらプール）→ 第4章「報告」
-            （本日の報告・全文一覧）→ 第5章「案件と検証」
-            （全案件リスト・検証・記録・タイムライン・成果物ファイル）
-            → その他の欄。タブは「概要」だけに集約し、予定・報告・
-            確認・一覧・検証・成果物タブは第1〜第5章の入口と要約帯
-            から開く内部ビューとして残す（タブ集約T1・subtask
-            1975）。ライブ欄はステージ4で InboxLiveActivity へ
-            統合した（稼働中の担当・ブラウザ担当・未処理バナー、
-            E決定）。宿題一覧はライブ欄から第3章のプールへ移した。
-            「今日の予定」は記録済みの日付だけから抽出する
-            （collectTodayPlans。推定ベースの表示は 2026-11-18
-            本人指示で外したまま）。
-            ホームの確認依頼カードには onDisplayed を渡さない：未読の
-            既読化は従来どおり全件一覧（確認ビュー）の表示で行う。 */}
-        {tab === "概要" && itemsQuery.data && (
-          <InboxHome
-            todayProgress={itemsQuery.data.today_progress}
-            now={now}
-            staleCount={items.filter((item) => sIsStaleWorking(item, now)).length}
-            waitingCount={waitingItems.length}
-            workingCount={workingItemCount}
-            unreadReportCount={unreadReportCount}
-            longestWaiting={longestWaiting}
-            onOpenWaiting={() => setTab("確認")}
-            // 要約帯の数字タップ／第4章「全文一覧」から報告シート
-            // を開く（タブ集約T2・subtask 1980）。報告タブへの切り
-            // 替えではない。開くときは最新の未読1件を初期展開の
-            // 対象として渡す（subtask 2223、item 293）。
-            onOpenReports={openReportsSheet}
-            // 第4章のもう1つの入口：報告ビュー（未読・既読の管理）。
-            // 下部タブバーの廃止（重複整理 subtask 2011、E案2）で
-            // タブから移設した。
-            onOpenReportsTab={() => setTab("報告")}
-            onOpenList={() => setTab("一覧")}
-            onOpenValidation={() => setTab("検証")}
-            onOpenPlans={() => setTab("予定")}
-            onOpenFiles={() => setTab("成果物")}
-            totalReportCount={reportItems.length}
-            waitingHasDisplay={homeWaitingDisplayCount > 0}
-            // タブ集約T4・subtask 1861：報告シートか案件フォームが
-            // 開いている間は章レールを隠す。
-            overlayOpen={reportSheetOpen || form !== null}
-            waitingSlot={
-              <WaitingList
-                key={demoMode ? "demo" : "real"}
-                items={itemsQuery.data.today_progress ? waitingItems.slice(0, 1) : waitingItems.slice(0, 3)}
-                allItems={items}
-                now={now}
-                onEdit={openEdit}
-                activityMap={activityMap}
-                isUnread={waitingIsUnread}
-                onDisplayCountChange={setHomeWaitingDisplayCount}
-                suppressEmptyMessage
-                yourTurn={Boolean(itemsQuery.data.today_progress)}
-              />
-            }
-            liveSlot={
-              <InboxLiveActivity
-                peopleSlot={
-                  <PeopleStrip
-                    people={peopleList}
-                    activityMap={activityMap}
-                    stored={storedGeneric}
-                    storedByAssignment={storedByAssignment}
-                    workingAssignments={workingAssignments}
-                    pausedAssignments={pausedAssignments}
-                    now={now}
-                  />
-                }
-                pendingSlot={<PendingWaitingBannerDisplay />}
-              />
-            }
-            queueSlot={
-              <NowNext
-                items={nowNextItems}
-                now={now}
-                onEdit={openEdit}
-                setQueueMembership={setQueueMembership}
-                toggleQueueExcluded={toggleQueueExcluded}
-                queueOpsBusy={queueOpsBusy}
-                membershipErrorNotice={membershipErrorNotice}
-                expandedId={queueExpandedId}
-                onExpandedIdChange={setQueueExpandedId}
-              />
-            }
-            // 第2章：キューが空のときにだけプールの先頭（最大3行）を
-            // 出す。キューがあるときは出さない（Home 側で判定）。
-            poolHeadSlot={
-              <ReservePoolSheet
-                now={now}
-                onOpenItem={openSummaryItem}
-                maxRows={3}
-              />
-            }
-            queueCount={queueItemCount}
-            todayPlansSlot={
-              <TodayPlanRows
-                plans={todayPlans}
-                onOpenItem={openSummaryItem}
-                emptyText="今日の予定はありません"
-              />
-            }
-            // 第3章：キューがあるときにだけプール（全件）を出す。
-            // キューが空のときは出さない（Home 側で判定）。第2章の
-            // 先頭と両方出すと ReservePoolSheet が2つ同時マウント
-            // になる（AI Studioレビュー・中③、subtask 1985）。
-            poolSlot={
-              <ReservePoolSheet now={now} onOpenItem={openSummaryItem} />
-            }
-            todayReportsSlot={
-              <LatestReportBlock
-                items={todayReportItems}
-                now={now}
-                // 報告行のタップは報告シートをその報告の展開状態で
-                // 開く（subtask 2021）。編集フォームへは飛ばない。
-                onOpenItem={openReportInSheet}
-                emptyText="本日の報告はまだありません"
-              />
-            }
-            // 第3章先頭の「次の締切」1行（subtask 1999、統合案
-            // §5-1 の本人決定 C）：upcoming は締切の早い順なので
-            // 先頭が最も近い1件。日付は保存値の文字列から読み、
-            // 残り日数は暦日ベース（calendarDaysUntil）。
-            nextDeadline={(() => {
-              const next = upcoming[0];
-              if (next == null || next.deadline == null) return null;
-              const days = calendarDaysUntil(next.deadline, now);
-              if (days == null) return null;
-              const dateKey = isoDateKey(next.deadline);
-              const [, mo = "", d = ""] = (dateKey ?? "").split("-");
-              const time = isoTime(next.deadline);
-              return {
-                dateLabel: `${Number(mo)}/${Number(d)}${time != null ? ` ${time}` : ""}`,
-                title: next.title,
-                daysLabel: deadlineDaysLabel(days),
-              };
-            })()}
-            onOpenDeadlines={() => {
-              const el = document.getElementById("home-deadlines");
-              if (!el) return;
-              const reduced = window.matchMedia(
-                "(prefers-reduced-motion: reduce)",
-              ).matches;
-              el.scrollIntoView({
-                behavior: reduced ? "auto" : "smooth",
-                block: "start",
-              });
-            }}
-            sectionsSlot={!itemsQuery.data.today_progress && upcomingDeadlines}
-          />
-        )}
-
-        {/* 予定タブ（INBOXステージ6）：並びは「その他の予定 →
-            タイムライン」（確定事項12）。タイムライン（ガント風）の
-            中身は現行のまま。全詳細をこのタブで初めて取得。
-            タブ集約T3・subtask 1857：下部バーから予定の枠を外した
-            ため、概要へ戻るボタンを先頭に付ける（検証・一覧と
-            同じ導線）。 */}
-        {tab === "予定" && itemsQuery.data && (
-          <InboxBackButton onBack={() => setTab("概要")} />
-        )}
-        {tab === "予定" && itemsQuery.data?.today_progress && (
+        {/* 同期中・送信失敗の表示は既存の同期エンジンにつなぐ。 */}
+        {route.view === "now" && itemsQuery.data && (
           <>
-            <section aria-label="今日の予定" className="mb-6">
-              <h2 className="mb-2 text-xl font-extrabold text-[var(--text)]">今日の予定</h2>
-              <TodayPlanRows plans={todayPlans} onOpenItem={openSummaryItem} emptyText="今日の予定はありません" />
-            </section>
-            <ReservePoolSheet now={now} onOpenItem={openSummaryItem} />
-            {upcomingDeadlines}
+            <PendingWaitingBannerDisplay successAs="toast" />
+            {membershipErrorNotice}
+            <NowTab
+              portrait={personPortrait} requests={nowRequests}
+              oldest={Number.isFinite(oldestNowRequest) ? relativeSignal(oldestNowRequest, now) : "たった今"}
+              columns={nowColumns} work={nowWork}
+              queue={nowQueue.map((item) => {
+                const status = effectiveStatus(item, now);
+                const waiting = item.waiting_listed || status === "対応待ち";
+                const active = sWorkingSubtask(item);
+                const over = active?.est_minutes != null &&
+                  item.subtasks.some((sub: SubtaskT) => sub.id === active.id &&
+                    subtaskWorkedElapsedSec(sub, now) > active.est_minutes! * 90);
+                return {
+                  id: item.id, rank: item.rank!, title: item.title, person: parsePeople(item.people).main ?? "担当者",
+                  detail: item.next_title ?? undefined,
+                  waiting, locked: item.rank_locked, removable: status !== "作業中" && status !== "完了",
+                  status: waiting ? "あなたの返事待ち" : sIsStaleWorking(item, now) ? "止まってる？" :
+                    over ? "目安超え" : nowWork.some((row) => row.itemId === item.id) ? "作業中" :
+                    status ?? "順番待ち",
+                };
+              })}
+              held={fullNowRank.filter((item) => item.queue_excluded && !hiddenIds.has(item.id))}
+              proposal={pendingProposal && {
+                id: pendingProposal.id, title: pendingProposal.item_title ?? `案件${pendingProposal.item_id}`,
+                rank: pendingProposal.proposed_rank,
+                reason: `${pendingProposal.basis_category}の${pendingProposal.basis_direction === "up" ? "繰り上げ" : "繰り下げ"}傾向・参照${pendingProposal.reference_event_count}件`,
+              }}
+              pool={[...reserve.ready, ...reserve.waiting].filter((row) => !hiddenIds.has(row.entry.item_id))
+                .map((row) => ({ key: row.key, itemId: row.entry.item_id, title: row.title }))}
+              poolError={nowPool.isError} onRetryPool={() => { void nowPool.refetch(); }}
+              unread={unreadReportCount} hands={todayHands}
+              hours={todayHours} timeline={{ rows: timeline.next, today, nowHour }}
+              sheet={sheet === "waiting" || sheet === "working" ? sheet : undefined}
+              disabled={demoMode} queueBusy={queueOpsBusy}
+              openItem={openItem} openSheet={openSheet} close={close}
+              openWaitingList={() => openSheet("waiting-list")}
+              undo={demoMode ? [] : pendingForNow.filter((op) => op.state === "grace")
+                .map((op) => ({ title: op.itemTitle, id: op.operationId }))}
+              onUndo={(id) => {
+                if (readPendingWaitingOp(id)?.state === "grace") removePendingWaitingOp(id);
+              }}
+              openReports={() => setView("past/reports")} openToday={() => setView("today")}
+              onDisplayed={displayNowRequest} onReply={replyNow} onRank={rankNow}
+              onRemove={(id) => setQueueMembership(id, false)} onExclude={toggleQueueExcluded}
+              onProposal={respondNowProposal}
+              onPoke={(row) => copyToClipboard(`${row.name}、 「${row.title}」は進んでる？`)}
+            />
           </>
         )}
-        {tab === "予定" && itemsQuery.data && !fullQuery.data && (
-          <p className="py-10 text-center text-sm text-[var(--dim)]">
-            読み込み中…
-          </p>
-        )}
-        {tab === "予定" && fullQuery.data && (
-          <InboxPlansTab
-            plans={otherPlans}
-            now={now}
-            onOpenItem={openPlanItem}
-            timelineSlot={
-              <Timeline
-                items={fullBaseItems}
-                now={now}
-                hiddenIds={hiddenIds}
-              />
-            }
-          />
-        )}
 
-        {tab === "予定" && itemsQuery.data && (
-          <>
+        {tab === "予定" && itemsQuery.data && <>
+          <TodayTab timeline={timeline} today={today} nowHour={nowHour} hands={todayHands}
+            hours={todayHours} reports={todayReportItems.length} openItem={openSummaryItem}
+            openReports={() => { setView("past/reports"); setReportsTodayOnly(true); }} openNow={() => setView("now")} />
+          <div className="bp stack10 fold-group"><details className="fold">
+            <summary>アクションと最近の動き</summary>
             <ActionGroupsSection items={baseItems} now={now} />
-            <RecentActivity
-              entries={itemsQuery.data.recent_entries}
-              visibleIds={baseIds}
-              now={now}
-            />
-          </>
-        )}
+            <RecentActivity entries={itemsQuery.data.recent_entries} visibleIds={baseIds} now={now} />
+          </details>
+          <details className="fold">
+            <summary>作業期間の詳細を見る</summary>
+            {fullQuery.data ? <Timeline items={fullBaseItems} now={now} hiddenIds={hiddenIds} /> :
+              fullQuery.isError ? <button type="button" onClick={() => void fullQuery.refetch()}>再読み込み</button> :
+                <p>読み込み中…</p>}
+          </details></div>
+        </>}
 
-        {/* 検証タブ：中身は4グループに分けた折りたたみ
-            （VerificationGroups。タブ集約T3・subtask 1857）。
-            ①今の振り返り ②完了確認レビュー ③失敗記録・学び
-            ④履歴・月次・その他。デフォルトで開くのは完了確認
-            レビューだけ（対象がある時）。中身（行・集計ブロック）は
-            従来のまま（B決定）。概要へ戻るボタンは一覧タブと共通の
-            導線。 */}
-        {tab === "検証" && itemsQuery.data && (
-          <InboxBackButton onBack={() => setTab("概要")} />
-        )}
-        {tab === "検証" && itemsQuery.data && (
-          <div className="vis-screen-enter">
-            <VerificationGroups
-              items={summaryFullItems}
-              now={now}
-              onEdit={openEdit}
-              completionRowLocks={completionRowLocks}
-              onCompletionRowLock={handleCompletionRowLock}
-              onCompletionRefresh={handleCompletionRefresh}
-            />
-            {/* スクショ用ダミー表示の入口（段5、2026-11-29、
-                subtask 1798、仕様 §10.9）：画面上部の通常表示から
-                検証タブの末尾へ退避した。出し分け（?shot=1 等の
-                パラメータ付きで開いた時だけ）と切り替えの挙動は
-                従来どおり。ダミー表示中は画面上部のバナーから実
-                データへ戻れるため、ここには ON にする入口だけを
-                置く。
-                【subtask 1829、2026-11-29】ビルド番号の表示は画面
-                上部の常時表示行からこのセクションへ移した。版の
-                確認（旧版検知の目印）はここで常時できるよう、
-                セクション自体は常時出し、ビルド番号の行は出し
-                分け（demoToggleVisible）の対象外にする。ダミー
-                表示の説明とボタンは従来どおり出し分けの対象。 */}
-            <section
-              aria-label="撮影用"
-              className="mt-8 border-t border-[var(--border)] pt-4"
-            >
-              <h3 className="text-sm font-extrabold tracking-tight text-[var(--dim)]">
-                撮影用
-              </h3>
-              <p className="mt-1 text-xs text-[var(--dim)]">
-                ビルド {CLIENT_BUILD_ID}
-              </p>
-              {demoToggleVisible && !demoMode && (
-                <>
-                  <p className="mt-1 text-xs text-[var(--dim)]">
-                    記事のスクショ用に、実データの代わりにダミーデータを表示します。
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => toggleDemoMode(true)}
-                    aria-label="スクショ用ダミーデータ表示に切り替える"
-                    className="mt-2 rounded-full border border-dashed border-[var(--border)] px-3 py-2 text-xs font-bold text-[var(--dim)]"
-                  >
-                    📷 スクショ用ダミー表示
-                  </button>
-                </>
-              )}
-            </section>
-            {/* 一覧への導線（段6・§9.4、subtask 1800）：検証タブ
-                末尾のテキストリンク。第5章「案件と検証」の
-                全案件リスト入口と同じ行き先だが、検証ビューから
-                直接辿る導線として残す。 */}
-            <div className="mt-8 border-t border-[var(--border)] pt-4">
-              <button
-                type="button"
-                onClick={() => setTab("一覧")}
-                aria-label="一覧を開く"
-                className="text-sm font-bold text-[var(--accent)] underline underline-offset-4"
-              >
-                全案件の一覧を開く
-              </button>
-              <p className="mt-1 text-xs text-[var(--dim)]">
-                順位なし・完了を含む全案件のリストです。
-              </p>
-              {itemsQuery.data.today_progress && (
-                <button
-                  type="button"
-                  onClick={() => setTab("成果物")}
-                  aria-label="成果物ファイルを開く"
-                  className="mt-3 block text-sm font-bold text-[var(--accent)] underline underline-offset-4"
-                >
-                  成果物ファイル
-                </button>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* 報告ビュー（INBOXステージ6）：未読はサマリ同梱の本文で
-            即時表示、既読は畳んで開いたときに本文を遅延取得する。
-            並びは新しい順、既読管理と末尾の「隠す」常時表示は現行
-            のまま。下部タブバーの廃止（重複整理 subtask 2011、
-            E案2）で、ホーム第4章「報告」から開く内部ビューに
-            移ったため、先頭に戻る導線を置く。 */}
-        {tab === "報告" && itemsQuery.data && (
-          <InboxBackButton onBack={() => setTab("概要")} />
-        )}
-        {tab === "報告" && itemsQuery.data && (
-          <InboxReportsTab
-            unreadCount={unreadReportCount}
-            totalCount={reportItems.length}
-          >
-            <ReportsSection
-              items={reportItems}
-              now={now}
-              lastSeenMs={reportLastSeenMs}
-              showRead={reportShowRead}
-              onShowReadChange={setReportShowRead}
-            />
-          </InboxReportsTab>
-        )}
-
-        {/* 成果物ビュー（INBOXステージ1＋6）：全案件のファイル一覧。
-            横断検索の入口はステージ6で整えた。完了＋予定なしで通常
-            非表示の案件も、ファイルの検索対象に含める（ステージ7
-            指摘3・中）：baseItems ではなく全件の items を渡す。
-            段6（§9.1／§9.3、subtask 1800）で下部バーからは外れた
-            ため、通常の画面移動では開かない内部ビューとして残る。
-            ファイルの登録・ダウンロードは案件詳細の成果物セク
-            ションが受け皿（§9.3）。 */}
-        {tab === "成果物" && itemsQuery.data && (
-          <InboxBackButton onBack={() => setTab("概要")} />
-        )}
-        {tab === "成果物" && itemsQuery.data && (
-          <InboxFilesTab items={items} now={now} />
-        )}
-
-        {/* 対応待ちタブ：まとめてコピーは見出し横の ⋯（操作シート）
-            の中へ移設した（段5、subtask 1799。WaitingBulkActions）。
-            同期結果・未送信の控えもこの画面で追えるよう、概要の
-            ライブ欄と同じバナーを置く（ステージ7指摘4・中）。
-            同期エンジン自体は常駐のため、表示をここに置くだけで
-            よい。戻る導線は subtask 1863 の受け入れ条件（ビュー
-            側で持つ形は稼働版のタブ側配線に合わせて、予定・検証・
-            一覧と同じタブ先頭のボタンで満たす）。 */}
-        {tab === "確認" && itemsQuery.data && (
-          <section aria-label="対応待ちの確認" className="vis-screen-enter">
-            <WaitingList
-              key={demoMode ? "demo" : "real"}
-              items={waitingItems}
-              allItems={items}
-              now={now}
-              onEdit={openEdit}
-              activityMap={activityMap}
-              isUnread={waitingIsUnread}
-              header={
-                <>
-                  <PendingWaitingBannerDisplay />
-                  {/* 段5（§8.5、subtask 1797）：見出し下の説明「コピー
-                      した文をチャットに貼ると…」は、まとめてコピーの
-                      操作シートの補足と重複するため見出しの場からは
-                      外した（説明はシート側に残る）。 */}
-                  <div className="mb-3 flex flex-wrap items-center gap-2">
-                    {/* 【見出し整理・subtask 2005／2007、2026-11-30 本人
-                        訂正】「対応待ち」の見出し文字は付けない（タブ自体
-                        が行き先を示す）。件数の数字だけを情報として残す。 */}
-                    <div className="flex items-baseline gap-2">
-                      <span
-                        className="vis-num font-extrabold leading-none"
-                        style={{ fontSize: 40, color: "var(--ink)" }}
-                      >
-                        {waitingItems.length}
-                      </span>
-                      <span className="text-sm font-bold">件</span>
-                    </div>
-                    {waitingItems.length > 0 && (
-                      <WaitingBulkActions items={waitingItems} now={now} />
-                    )}
-                  </div>
-                </>
-              }
-              onBackToOverview={() => setTab("概要")}
-              onDisplayed={demoMode ? undefined : recordWaitingDisplayed}
-            />
-          </section>
-        )}
-
-        {/* 一覧（内部ビュー、段6-5・§10.10、subtask 1801）：
-            状態フィルタ＋検索だけの簡素な全案件リストに作り
-            替えた。3表示モード（カテゴリ別／状態別／キュー順）
-            とカテゴリ絞り込みは廃止。アクションの作成・編集は
-            概要タブの ActionGroupsSection が受け皿で、この画面
-            には複製を置かない。概要へ戻るボタンは検証タブと
-            共通の導線。 */}
-        {tab === "一覧" && itemsQuery.data && (
-          <InboxBackButton onBack={() => setTab("概要")} />
-        )}
-
-        {/* 一覧の見出し・検索・状態フィルタ（段6-5・§10.10、
-            subtask 1801）：フィルタは状態の1段だけにし、説明は
-            ⓘ へ畳む。検索は案件名・カテゴリへの部分一致。 */}
-        {tab === "一覧" && itemsQuery.data && (
-          <div className="vis-screen-enter mb-3">
-            <h2 className="mb-2 flex flex-wrap items-center gap-2 vis-heading text-[var(--text)]">
-              全案件
-              <span className="text-sm font-medium text-[var(--dim)]">
-                {visibleItems.length}件
-              </span>
-              <InfoButton
-                label="一覧の説明を開く"
-                title="一覧の見方"
-                lines={[
-                  "順位なし・完了を含む全案件のリストです。",
-                  "並びは状態順（キュー内→対応待ち→結果待ち→完了）で、同じ状態の中では順位順です。",
-                  "カードの ⋯ から順位の前後や編集ができます。",
-                ]}
-              />
-            </h2>
-            <input
-              type="search"
-              value={listQuery}
-              onChange={(e) => setListQuery(e.target.value)}
-              placeholder="案件名・カテゴリで検索"
-              aria-label="案件を検索"
-              className="mb-2 w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--text)]"
-            />
-            <div className="flex flex-wrap items-center gap-1.5">
-            {FILTERS.map((f) => {
-              const isActive = filter === f;
-              const n = f === "全部" ? baseItems.length : counts[f];
-              const label = f === "なし" ? "キュー内" : f;
-              return (
-                <button
-                  key={f}
-                  type="button"
-                  aria-pressed={isActive}
-                  onClick={() => setFilter(f)}
-                  className={`rounded-full px-2.5 py-1 text-xs font-bold${isActive ? " vis-btn-primary" : ""}`}
-                  style={
-                    isActive
-                      ? undefined
-                      : {
-                          background: "var(--surface)",
-                          color: "var(--dim)",
-                          border: "1px solid var(--border)",
-                        }
-                  }
-                >
-                  {label} {n}
-                </button>
-              );
-            })}
-            {hiddenItems.length > 0 && (
-              <button
-                type="button"
-                aria-pressed={showHidden}
-                aria-label={`非表示中の案件${hiddenItems.length}件を${showHidden ? "隠す" : "表示する"}`}
-                onClick={() => setShowHidden(!showHidden)}
-                className="rounded-full border border-dashed border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-xs font-bold text-[var(--dim)]"
-              >
-                非表示 {hiddenItems.length}件を{showHidden ? "隠す" : "表示"}
-              </button>
-            )}
-            </div>
-          </div>
-        )}
+        {route.view.startsWith("past/") && <PastTab view={route.view} onNavigate={setView} query={listQuery} onSearch={setListQuery}>
+          {itemsQuery.data && tab === "一覧" && <>
+            {missingCaseReports.length > 0 && caseSearch.isPending && <p className="vnote" role="status">報告の本文をさがしています…</p>}
+            {caseSearch.isError && <p className="undo">報告の本文を読み込めませんでした
+              <button type="button" onClick={() => void caseSearch.refetch()}>もう一度</button></p>}
+            {caseRows.length ? <div className="list" aria-label="全案件">
+              <div className="cap" aria-hidden="true"><span>案件</span><span>担当・最後の動き</span><span>状態</span></div>
+              {caseRows.map((item) => {
+              const status = effectiveStatus(item, now);
+              const stalled = sIsStaleWorking(item, now);
+              return <button key={item.id} type="button" onClick={() => openItem(item.id)}>
+                <b>{item.title}</b>
+                <span className="who" aria-hidden="true">{splitPeople(item.people).slice(0, 3).map((name) =>
+                  <Face key={name} name={name} src={personPortrait(name)} size="s" />)}</span>
+                <span>{item.people ? `${peopleEditText(item.people).replaceAll("、", "・")}・` : ""}{relativeSignal(lastMove(item), now)}</span>
+                <span className={item.waiting_listed ? "st w" : stalled ? "st x" : status === "完了" ? "st d" : "st"}>
+                  {item.waiting_listed ? "確認待ち" : stalled ? "止まってる？" : status === "完了" ? "済み" :
+                    status ?? (sIsWorkingNow(item) ? "作業中" : "順番待ち")}
+                </span>
+              </button>;
+            })}</div> : (missingCaseReports.length === 0 || caseSearch.isSuccess) &&
+              <p className="empty">{listQuery.trim() ? `「${listQuery.trim()}」の案件はありません` : "この絞り込みの案件はありません"}</p>}
+            <div className="fold-group"><details className="fold" open={filter !== "全部" || showHidden || undefined}>
+              <summary>案件の絞り込み</summary>
+              <div className="acts">{FILTERS.map((value) =>
+                <button className="btn" key={value} type="button" aria-pressed={filter === value} onClick={() => setFilter(value)}>
+                  {value === "なし" ? "キュー内" : value} {value === "全部" ? baseItems.length : counts[value]}
+                </button>)}
+                {hiddenItems.length > 0 && <button className="btn" type="button" aria-pressed={showHidden}
+                  onClick={() => setShowHidden(!showHidden)}>非表示 {hiddenItems.length}件を{showHidden ? "隠す" : "表示"}</button>}
+              </div>
+            </details></div>
+          </>}
+          {itemsQuery.data && tab === "報告" && <PastReportRows items={reportItems} query={listQuery} now={now}
+            lastSeenMs={reportLastSeenMs} todayOnly={reportsTodayOnly} setTodayOnly={setReportsTodayOnly}
+            openItem={(id, tab) => openItem(id, false, tab)} openSheet={openReportsSheet} />}
+          {itemsQuery.data && tab === "成果物" && <PastFilesRows items={items} query={listQuery}
+            openItem={(id) => openItem(id, false, "files")} />}
+          {itemsQuery.data && tab === "検証" && <BoardVerification
+            items={summaryFullItems} now={now} onEdit={openEdit} completionRowLocks={completionRowLocks}
+            onCompletionRowLock={handleCompletionRowLock} onCompletionRefresh={handleCompletionRefresh}
+            query={listQuery} focusedLesson={route.lessonId} reportLastSeenMs={reportLastSeenMs}
+            tools={<div className="acts" aria-label="撮影用">
+              <span>ビルド {CLIENT_BUILD_ID}</span>
+              {demoToggleVisible && !demoMode && <button type="button" className="btn"
+                onClick={() => toggleDemoMode(true)} aria-label="スクショ用ダミーデータ表示に切り替える">
+                📷 スクショ用ダミー表示
+              </button>}
+            </div>} />}
+        </PastTab>}
 
         {/* 初回読み込み時のみスケルトンで領域を確保する（isPending
             はデータ未取得の間だけ true。再取得・ポーリング更新では
@@ -22317,64 +21741,89 @@ export function App() {
           </p>
         )}
 
-        {tab === "一覧" && itemsQuery.data && items.length > 0 && visibleItems.length === 0 && (
-          <p className="py-10 text-center text-sm text-[var(--dim)]">
-            {filter === "全部" && listQuery.trim() === "" && hiddenItems.length > 0 && !showHidden
-              ? `表示できる案件はありません（非表示 ${hiddenItems.length}件）。`
-              : `「${[filter !== "全部" ? (filter === "なし" ? "キュー内" : filter) : null, listQuery.trim() !== "" ? `検索：${listQuery.trim()}` : null]
-                  .filter(Boolean)
-                  .join("・")}」の案件はありません。`}
-          </p>
-        )}
-
-        {/* 全案件リスト（段6-5・§10.10、subtask 1801）：単一の
-            フラットなリスト。並びは prioritySorted（状態順→
-            順位順）。行は段6-3でキュー行と統一した ItemCard。 */}
-        {tab === "一覧" && itemsQuery.data && (
-          <section aria-label="全案件" className="vis-screen-enter mb-5">
-            <ul className="space-y-2">
-              {prioritySorted.map((item) => (
-                <ItemCard
-                  key={item.id}
-                  item={item}
-                  now={now}
-                  onEdit={openEdit}
-                  activityMap={activityMap}
-                  hidden={hiddenIds.has(item.id)}
-                  expandedOverride={listExpandedId === item.id}
-                  onExpandedChange={(next) =>
-                    setListExpandedId(next ? item.id : null)
-                  }
-                />
-              ))}
-            </ul>
-          </section>
-        )}
       </main>
 
-      {/* 下部タブバーは重複整理（subtask 2011、本人決定 E案2）で
-          廃止した。画面移動はホームの章レール（下端バー）と各章の
-          入口に一本化し、報告・成果物も確認・一覧・検証・予定と
-          同じ内部ビューとして章から開く（戻る導線は各ビューの
-          先頭の戻るボタンが担う）。タブのドット（作業中・未読）
-          も要約帯の数字への一本化（三者一致3）で合わせて廃止。 */}
-      {form && <ItemForm form={form} onClose={() => setForm(null)} />}
-      {/* 報告の全文一覧シート（タブ集約T2・subtask 1980）：第4章
-          「報告」の「全文一覧」ボタンから開く。未読・既読の管理が
-          要る場合は、同じく第4章の入口から報告ビューを開く。 */}
+      {caseId != null && (selectedCase ?
+        <BoardCase key={caseId} item={selectedCase} now={now} backLabel={parentLabel} close={close}
+          initialTab={route.caseTab} inert={Boolean(sheet)} request={selectedRequests[0]}
+          requestOpen={sheet === "case-waiting" || sheet === "answer"} bare={sheet === "answer"}
+          openRequest={() => openSheet("case-waiting")}
+          progress={progressOf(selectedCase)} ago={relativeSignal(lastMove(selectedCase), now)}
+          column={caseColumn(selectedCase)} onPerson={openCaseWork} renderCompletion={renderCaseCompletion}
+          openLesson={(id) => { setListQuery(""); navigate({ view: "past/look", lessonId: id }); }}
+          onEdit={demoMode ? undefined : openEdit}
+          menu={demoMode ? <details className="fold case-more"><summary>その他の操作</summary>
+            <CopyButton text={() => itemCheckTextSummary(selectedCase, now)} label="確認用にコピー" />
+          </details> : <><CaseActions item={selectedCase} now={now} onEdit={openEdit}
+            setQueueMembership={setQueueMembership} toggleQueueExcluded={toggleQueueExcluded} busy={queueOpsBusy} rankTargets={nowQueue}
+            onRank={(action, target) => rankNow(selectedCase.id, action, target)}>
+              <CopyButton text={() => itemCheckTextSummary(selectedCase, now)} label="確認用にコピー"
+                ariaLabel={`${selectedCase.title}の確認用テキストをコピー`} />
+            </CaseActions>
+            {membershipErrorNotice}</>} /> :
+        <CasePage title={itemsQuery.isPending ? "読み込み中…" : "案件が見つかりません"} backLabel={parentLabel}
+          close={close} renderTab={() => null} />)}
+      {caseId != null && sheet === "working" && <div className="bp">
+        <WorkingSheet rows={nowWork} focus={caseWorkPerson ? { name: caseWorkPerson, itemId: caseId } : undefined}
+          portrait={personPortrait} close={close} openItem={(id) => openItem(id, true)}
+          onPoke={(row) => copyToClipboard(`${row.name}、 「${row.title}」は進んでる？`)} />
+      </div>}
+      {sheet === "edit" && (form
+        ? <ItemForm form={form} onClose={close} />
+        : <ActionSheet open onClose={close} ariaLabel="案件を編集" closeLabel="戻る"
+            header={<p className="flex-1">編集を開き直してください</p>}>{null}</ActionSheet>)}
+      {sheet === "waiting-list" && itemsQuery.data && (
+        <ActionSheet open onClose={close} ariaLabel="対応待ちの確認"
+          header={<h2 className="flex-1 font-extrabold">続けて片付ける</h2>} closeLabel="戻る">
+          <div className="bplus-sheet-scroll">
+            <WaitingList
+              key={demoMode ? "demo" : "real"}
+              items={waitingItems}
+              allItems={items}
+              now={now}
+              onEdit={openCase}
+              activityMap={activityMap}
+              isUnread={waitingIsUnread}
+              header={
+                <>
+                    {/* 段5（§8.5、subtask 1797）：見出し下の説明「コピー
+                      した文をチャットに貼ると…」は、まとめてコピーの
+                      操作シートの補足と重複するため見出しの場からは
+                      外した（説明はシート側に残る）。 */}
+                  <div className="mb-3 flex flex-wrap items-center gap-2">
+                    {/* 【見出し整理・subtask 2005／2007、2026-11-30 本人
+                        訂正】「対応待ち」の見出し文字は付けない（タブ自体
+                        が行き先を示す）。件数の数字だけを情報として残す。 */}
+                    <div className="flex items-baseline gap-2">
+                      <span
+                        className="vis-num font-extrabold leading-none"
+                        style={{ fontSize: 40, color: "var(--ink)" }}
+                      >
+                        {waitingItems.length}
+                      </span>
+                      <span className="text-sm font-bold">件</span>
+                    </div>
+                    {waitingItems.length > 0 && (
+                      <WaitingBulkActions items={waitingItems} now={now} />
+                    )}
+                  </div>
+                </>
+              }
+              detailBackLabel="対応待ちの一覧へ戻る"
+              onDisplayed={demoMode ? undefined : recordWaitingDisplayed}
+            />
+          </div>
+        </ActionSheet>
+      )}
       {reportSheetOpen && itemsQuery.data && (
         <ReportListSheet
           items={reportItems}
           now={now}
           lastSeenMs={reportLastSeenMs}
-          initialExpandedId={reportSheetFocusId}
           initialExpandedIds={reportSheetInitialExpandedIds}
           onMarkRead={handleReportSheetMarkRead}
           onOpenItem={(id) => {
-            setReportSheetOpen(false);
-            setReportSheetFocusId(null);
-            setReportSheetInitialExpandedIds(null);
-            openSummaryItem(id);
+            openItem(id, true, "talk");
           }}
           renderBody={(sheetItem) => {
             const full = reportItems.find((i) => i.id === sheetItem.id);
@@ -22388,11 +21837,9 @@ export function App() {
               <ItemFiles item={{ ...full, files: full.files ?? [] }} now={now} />
             ) : null;
           }}
-          onClose={() => {
-            setReportSheetOpen(false);
-            setReportSheetFocusId(null);
-            setReportSheetInitialExpandedIds(null);
-          }}
+          onClose={close}
+          closeLabel="戻る"
+          markReadOnHistoryChange
         />
       )}
     </div>

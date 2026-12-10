@@ -422,7 +422,9 @@ describe("畳んだキューカードのソース文面（C1）", () => {
     );
     expect(metaStart).toBeGreaterThanOrEqual(0);
     const metaEnd = queueRowBlock.indexOf(
-      "{!detailOpen && lead &&",
+      // 本番では subtask 2199 の作業中名行を残すため、メタ行の
+      // 次は順位あり行のセグメント表示が来る。
+      "{!detailOpen && shownRank != null && <ItemSegments",
       metaStart,
     );
     expect(metaEnd).toBeGreaterThan(metaStart);

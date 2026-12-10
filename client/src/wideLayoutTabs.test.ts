@@ -42,16 +42,16 @@ describe("isWideLayoutTab", () => {
     expect(isWideLayoutTab("検証")).toBe(true);
   });
 
-  test("報告タブは stage 2 の対象外でワイドにしない", () => {
-    expect(isWideLayoutTab("報告")).toBe(false);
+  test("B+：これまでの報告も見出しが動かないようワイド骨格を使う", () => {
+    expect(isWideLayoutTab("報告")).toBe(true);
   });
 
-  test("一覧タブは stage 2 の対象外でワイドにしない", () => {
-    expect(isWideLayoutTab("一覧")).toBe(false);
+  test("B+：これまでの一覧も見出しが動かないようワイド骨格を使う", () => {
+    expect(isWideLayoutTab("一覧")).toBe(true);
   });
 
-  test("INBOXの成果物タブは一覧と同じ単純なリストでワイドにしない", () => {
-    expect(isWideLayoutTab("成果物")).toBe(false);
+  test("B+：これまでの成果物も見出しが動かないようワイド骨格を使う", () => {
+    expect(isWideLayoutTab("成果物")).toBe(true);
   });
 
   test("知らないタブ名はワイドにしない", () => {
@@ -61,33 +61,27 @@ describe("isWideLayoutTab", () => {
 
 describe("wideLayoutContainerClass", () => {
   test("ワイド対象タブは lg（1024px）以上で max-w-6xl まで広がる", () => {
-    for (const tab of ["概要", "確認", "予定", "検証"]) {
+    for (const tab of ["概要", "確認", "予定", "検証", "報告", "一覧", "成果物"]) {
       expect(wideLayoutContainerClass(tab)).toBe("max-w-3xl lg:max-w-6xl");
     }
   });
 
   test("対象外タブは 1024px をまたいでも max-w-3xl のまま", () => {
-    for (const tab of ["報告", "一覧", "成果物", "その他"]) {
+    for (const tab of ["その他"]) {
       expect(wideLayoutContainerClass(tab)).toBe("max-w-3xl");
     }
   });
 
-  test("App.tsx では本体（main）だけが wideLayoutContainerClass(tab) を呼ぶ", () => {
-    // 下部タブバーの廃止（重複整理 subtask 2011、E案2）で、バーの
-    // 呼び出しは無くなり、本体の1箇所だけになった。下余白は
-    // タブバー分を外して pb-16（章レール分）に縮めた。
+  test("App.tsx の本体（main）の幅は B+ の .bplus-main で決め、wideLayoutContainerClass は呼ばない", () => {
+    // B+ の作り直し（2026-12-10）：本体の幅と左右の余白はモックの .wrap と同じ
+    // （最大 1240px、左右は 4vw か 16px の大きい方）。タブごとの幅の出し分けは無い。
     const source = readFileSync(join(import.meta.dir, "App.tsx"), "utf8");
-    // 共有関数の import があること。
-    expect(source).toContain(
-      'import { wideLayoutContainerClass } from "./wideLayoutTabs";',
-    );
-    const calls = source.match(/wideLayoutContainerClass\(tab\)/g) ?? [];
-    expect(calls.length).toBe(1);
-    // 本体（main）の呼び出し箇所：本文カラムの className で使う。
-    // 左右余白は INBOX の確定事項7どおり 20px（px-5）。
-    expect(source).toContain(
-      "mx-auto w-full px-5 pb-20 pt-3 ${wideLayoutContainerClass(tab)}",
-    );
+    expect(source).not.toContain("wideLayoutContainerClass");
+    expect(source).toContain('className="bplus-main"');
+    const css = readFileSync(join(import.meta.dir, "inbox/board-progress.css"), "utf8");
+    const main = css.match(/\.bplus-main \{[^}]*\}/)?.[0] ?? "";
+    expect(main).toContain("max-width: 1240px;");
+    expect(main).toContain("max(4vw, 16px");
   });
 });
 

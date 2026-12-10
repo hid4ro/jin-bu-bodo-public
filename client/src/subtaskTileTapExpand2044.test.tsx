@@ -88,10 +88,6 @@ describe("タイルに編集UIが無い（subtask 2044）", () => {
 
 describe("名簿側の編集は残る（subtask 2044）", () => {
   test("名簿行は renderMeta「編集」から編集フォームを開く", () => {
-    // sub 2307 で同期済み：renderRosterRow の第3引数は稼働版と
-    // 同じ metaEntry（sub 2177 の resolveTileUpdateAt 解決）。
-    // 呼び出し自体は同じ renderMeta「編集」導線で、判定の趣旨は
-    // 変えていない。
     expect(renderRosterRowBlock).toContain(
       "renderMeta(target, shown, metaEntry",
     );

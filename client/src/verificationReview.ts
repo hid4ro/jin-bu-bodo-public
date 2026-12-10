@@ -148,43 +148,6 @@ export function failureCauseReviewCopyText(
   return lines.join("\n");
 }
 
-/** 検証の4グループのデフォルト開閉（タブ集約T3・subtask 1857）。
-    開くのは「完了確認レビュー」だけ（対象がある時）。completionTotal
-    は「継続する」で隠す前の件数で、隠したものが残る間も開く（旧
-    reviewSectionVisibility の「隠したものが残る間は欄は残る」規則
-    の継承）。 */
-export type VerificationGroupId = "now" | "completion" | "failure" | "history";
-export function verificationGroupDefaultOpen(
-  group: VerificationGroupId,
-  completionTotal: number,
-): boolean {
-  return group === "completion" && completionTotal > 0;
-}
-
-/** 検証グループ見出しの件数（AI Studioレビュー・中④、subtask 1985）。
-    集計グラフ入りのグループ（失敗記録・学び／履歴・月次・その他）は、
-    確認対象が0件のときに「0件」と出さない（グラフがあるのに0件は
-    実態とズレる）。完了確認レビューは一覧だけが中身なので0件も出す。
-    showZero が true のグループは0件でも件数を返し、false のグループ
-    は0件のとき undefined を返す。 */
-export function verificationGroupCount(
-  listLength: number,
-  showZero: boolean,
-): number | undefined {
-  return listLength > 0 || showZero ? listLength : undefined;
-}
-
-/** 検証グループの自動で開く判定（AI Studioレビュー・中④、subtask
-    1985）。ポーリングで対象が増えて defaultOpen が false→true に
-    変わった回だけ開く。利用者が手で閉じたまま（defaultOpen が true
-    のまま）のときは開き直さない。 */
-export function shouldAutoOpenVerificationGroup(
-  prevDefaultOpen: boolean,
-  defaultOpen: boolean,
-): boolean {
-  return !prevDefaultOpen && defaultOpen;
-}
-
 /** 完了確認の1行の保存ロック（2026-11-23、item 181 subtask 1180、
     subtask 965 の再レビュー指摘（中2件）の修正）。ロックは行の中の
     useState ではなく、タブ切替で破棄されない親（App）で案件IDごと

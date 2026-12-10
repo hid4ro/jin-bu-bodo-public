@@ -1,6 +1,6 @@
 // subtask 2225（あいすたんレビュー指摘 d1・d2・b の実行時テスト）。
-// renderToStaticMarkup では effect（開いた瞬間の既読化）もクリックも
-// 走らないため、happy-dom＋act で描画する（liveTileText2114 と同じ土台）。
+// renderToStaticMarkup ではクリックが走らないため、happy-dom＋act で
+// 描画する（liveTileText2114 と同じ土台）。
 // 対象：
 // - d1：要約帯の数字タップ／第4章「全文一覧」が本当に onOpenReports を
 //   呼ぶか（InboxHome の実行時描画）。App の openReportsSheet が渡す
@@ -8,7 +8,9 @@
 //   （ReportListSheet の実行時描画。App 側の式と同じ値を渡す。
 //   subtask 2246、item 293 のやり直しで最新未読1件から全未読へ広げた）。
 // - d2：数字タップ経路相当の初期状態から閉じたときに現行ルール通り
-//   既読化されるか（未読なし時は何も起きないか）。
+//   既読化されるか（未読なし時は何も起きないか）。稼働版の既読化は
+//   「閉じるときにまとめて」（subtask 1986）で、開いた瞬間には
+//   onMarkRead は呼ばれない。
 // - b：再オープン時に initialExpandedId が再適用されるか（開くたびに
 //   新規マウントになることの実行時確認）。
 // なお App 全体の実行時描画はこのハーネスでは行わない（App は Space
@@ -163,7 +165,6 @@ describe("数字タップ経路で開いたシートは未読すべてが展開�
     item({ id: 3, report_updated_at: "2026-11-30T05:00:00+09:00" }),
   ];
   const lastSeenMs = new Date("2026-11-30T05:30:00+09:00").getTime();
-  const newestMs = new Date("2026-11-30T06:12:00+09:00").getTime();
 
   function renderSheet(initialExpandedIds: readonly number[], marks: number[]): HTMLDivElement {
     return renderElement(
@@ -195,8 +196,9 @@ describe("数字タップ経路で開いたシートは未読すべてが展開�
     expect(host.textContent).not.toContain("本文3");
     expect(host.querySelectorAll('button[aria-expanded="true"]').length).toBe(2);
     expect(host.querySelectorAll('button[aria-expanded="false"]').length).toBe(1);
-    // 開いた瞬間の既読化（subtask 2071）も走る。
-    expect(marks).toEqual([newestMs]);
+    // 開いた瞬間には既読化しない（閉じるときにまとめて行う現行
+    // ルール、subtask 1986）。
+    expect(marks).toEqual([]);
   });
 });
 
@@ -248,12 +250,12 @@ describe("閉じるときの既読化（d2）", () => {
         closes += 1;
       },
     });
-    // 開いた瞬間の既読化（subtask 2071）で最新未読まで進んでいる。
-    expect(marks).toEqual([newestMs]);
+    // 開いた瞬間には既読化しない。
+    expect(marks).toEqual([]);
     clickButton(host, CLOSE_BUTTON);
     // 閉じるときの既読化（subtask 1986）：初期展開の報告も「開いた」
-    // 扱いで候補に入るため、最新未読の日時でもう一度呼ばれる。
-    expect(marks).toEqual([newestMs, newestMs]);
+    // 扱いで候補に入るため、最も新しい未読の日時まで進む。
+    expect(marks).toEqual([newestMs]);
     expect(closes).toBe(1);
   });
 
@@ -286,7 +288,6 @@ describe("閉じるときの既読化（d2）", () => {
         closes += 1;
       },
     });
-    // 未読が無いため開いた瞬間の既読化は起きない。
     expect(marks).toEqual([]);
     clickButton(host, CLOSE_BUTTON);
     // 初期展開で開いた報告（05:45）の日時まで既読化される。

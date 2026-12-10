@@ -137,7 +137,7 @@
   --graph-2-fg: #ffffff;
   --graph-3-fg: #26241f;
   --graph-4-fg: #26241f;
-  --prio-high: #dc2626;
+  --prio-high: var(--ink);
   --prio-mid: #b45309;
   --action: #6d28d9;
   /* 「次」行専用色（ラベル・本文とも）。本文色でも作業中の
@@ -417,7 +417,7 @@
     --graph-2-fg: #0b0c10;
     --graph-3-fg: #0b0c10;
     --graph-4-fg: #0b0c10;
-    --prio-high: #f87171;
+    --prio-high: var(--ink);
     --prio-mid: #fbbf24;
     --action: #a78bfa;
     --next: #c4b5fd;
@@ -682,7 +682,7 @@
     --accent: #5046c8;
     --next: #7c5cd6;
     --prio-mid: #b45309;
-    --prio-high: #dc2626;
+    --prio-high: var(--ink);
     --working: #12604a;
     --working-ink: #12604a;
   }
@@ -1707,4 +1707,20 @@
   button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
     min-height: 2.75rem;
   }
+}
+
+/* Includes the sheets portaled to the document body. */
+:is(button, a, input, textarea, select, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--focus-ink, var(--ink)) !important;
+  outline-offset: 2px;
+}
+
+button:is(:disabled, [aria-disabled="true"]) {
+  border: 1px dashed var(--disabled-ink, var(--dim)) !important;
+  color: var(--disabled-ink, var(--dim)) !important;
+  cursor: not-allowed !important;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root { --focus-ink: white; }
 }

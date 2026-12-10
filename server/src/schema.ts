@@ -14,7 +14,7 @@
 // position already says it. Migration 0016 converted existing 進行中 /
 // 後回し rows to NULL, preserving their ranks.
 
-import { integer, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { index, integer, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
 export const STATUSES = ["対応待ち", "結果待ち", "完了"] as const;
 export type ItemStatus = (typeof STATUSES)[number];
@@ -74,6 +74,68 @@ export type Difficulty = (typeof DIFFICULTIES)[number];
 // タイトルや予定日時は使わない。
 export const WAITING_ROLES = ["confirmation", "parallel"] as const;
 export type WaitingRole = (typeof WAITING_ROLES)[number];
+
+// 表示上の重要度（item 292、migration 0080、第4ゲーム最終仕様の
+// 合意A）：standard＝通常表示、minor＝表示上の重要度を下げる。
+// minor は報告義務を免除しない。報告方針・報告処理の状態とは
+// 独立した属性で、そちらは completion_records 側が持つ。
+export const VISIBILITIES = ["standard", "minor"] as const;
+export type Visibility = (typeof VISIBILITIES)[number];
+
+// 完了実績の出所（item 292、migration 0080、前提9）：通常＝完了
+// 操作の経路でその場に記録、補記＝見張りが欠落を検知して後から
+// 補った記録、遡及＝過去分の移行で登録した記録。通常の自動記録
+// には[自動補記]の印を付けず、出所はこのフィールドで区別する。
+export const COMPLETION_ORIGINS = ["通常", "補記", "遡及"] as const;
+export type CompletionOrigin = (typeof COMPLETION_ORIGINS)[number];
+
+// 完了実績台帳の行種別：completion＝完了の事実、cancellation＝
+// 既存の完了実績への取り消し（元の行は消さず、行を追記する）。
+export const COMPLETION_RECORD_KINDS = ["completion", "cancellation"] as const;
+export type CompletionRecordKind = (typeof COMPLETION_RECORD_KINDS)[number];
+
+// 報告対象の種別（前提13）：未分類（unclassified）は対象外では
+// なく監査対象として扱う。第1フェーズで記録するのは subtask
+// （サブタスクの完了）だけ。
+export const COMPLETION_SUBJECT_KINDS = ["subtask", "unclassified"] as const;
+export type CompletionSubjectKind = (typeof COMPLETION_SUBJECT_KINDS)[number];
+
+// 報告方針（前提5・完了ゲート）：individual＝個別報告、
+// template＝定型報告を自動生成、milestone＝節目まとめ待ち、
+// none＝報告不要（理由つき）、immediate＝即報告（紐付かないと
+// 完了自体を拒否する種別。第2フェーズのゲートで使う）。
+export const REPORT_POLICIES = [
+  "individual",
+  "template",
+  "milestone",
+  "none",
+  "immediate",
+] as const;
+export type ReportPolicy = (typeof REPORT_POLICIES)[number];
+
+// 報告処理の状態（前提8の4状態モデル）：unlinked＝未紐付け
+// （通常経路で記録済み・報告待ち）、unassigned＝担当未確定
+// （見張りの自動補記で作られた暫定レコード）、reported＝担当
+// 報告済み（正式報告か定型自動反映で閉じた）、none_declared＝
+// 報告不要（理由つきで閉じた）。照合が閉じるのは reported /
+// none_declared のときだけ。
+export const REPORT_STATUSES = [
+  "unlinked",
+  "unassigned",
+  "reported",
+  "none_declared",
+] as const;
+export type ReportStatus = (typeof REPORT_STATUSES)[number];
+
+// 報告の閉じ方（前提8：閉じ方の種別も台帳に残す）：formal＝
+// 担当が書いた正式な報告、template＝定型ルールで登録済みの
+// 決定的な自動反映、none＝理由つきの報告不要。
+export const REPORT_CLOSE_KINDS = ["formal", "template", "none"] as const;
+export type ReportCloseKind = (typeof REPORT_CLOSE_KINDS)[number];
+
+// 報告履歴の種別（completion_reports.kind）：formal／template／
+// none。意味は REPORT_CLOSE_KINDS と同じで、報告側の行が持つ。
+export const COMPLETION_REPORT_KINDS = REPORT_CLOSE_KINDS;
 
 export const items = sqliteTable("items", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -136,8 +198,18 @@ export const items = sqliteTable("items", {
   nextStep: text("next_step"),
   // 結果報告：案件の完了後にエージェントが書く複数行テキスト。
   // reportUpdatedAt はその最終更新日時（作成・更新の記録用）。
+  // 第4ゲーム最終仕様（item 292、migration 0080）以降、この2列は
+  // 報告台帳（completion_reports）から作る読み取り専用の派生
+  // キャッシュとして扱う：正は台帳で、ここへの書き込み経路は
+  // completionLedger の refreshItemReportCache の1本だけに限る
+  // （移行期間中は updateItem の report 直書きが旧経路として残る
+  // ため、不一致は監査対象。詳細は completion_records のコメント）。
   report: text("report"),
   reportUpdatedAt: integer("report_updated_at", { mode: "timestamp_ms" }),
+  // キャッシュ元ID（report がどの completion_reports 行から作ら
+  // れたか）は report_cache_state テーブルが保持する（合意Eの
+  // 逆方向更新禁止のため。items への列追加にしない理由は
+  // migration 0080 のコメントを参照）。
   people: text("people"),
   deadline: text("deadline"),
   startAt: text("start_at"),
@@ -186,6 +258,7 @@ export const itemFiles = sqliteTable("item_files", {
     .notNull()
     .$defaultFn(() => new Date()),
 });
+
 
 // 対応待ちへの応答の操作記録（2026-11-18、確認依頼ID方式）：「済み」
 // 「やり直し」の応答処理1回分を、クライアントが発行する操作ID
@@ -507,6 +580,21 @@ export const waitingRequests = sqliteTable("waiting_requests", {
   // 依頼（従来の instruction だけの依頼）は NULL のまま。
   questions: text("questions"),
   answers: text("answers"),
+  // 冪等キー（第1ゲーム最終仕様 項目2＋論点A、item 139 subtask
+  // 2146 フェーズ1、2026-12-02、migration 0078）：登録窓口
+  // （createWaitingRequest）での重複防止キー。発生経路によら
+  // ない識別子（案件ID・成果物ID・対象バージョン・アクション
+  // 種別を基本とし、再確認が正当に必要な場合は試行番号などで
+  // 別依頼として識別する）を呼び出し側が組み立てて渡す。
+  // open の間だけ一意（migration 0078 の部分ユニークイン
+  // デックス）。同じキーの open 依頼への再登録は新規作成せず、
+  // 既存IDを維持して未入力項目の補完だけを行う（論点A：先に
+  // 作られた既存IDを絶対に維持し、意味を決める項目＝対象
+  // バージョン・確認対象は後から来た情報で上書きしない）。
+  // 従来経路（ステータス遷移のトリガー作成）・再確認登録の
+  // 依頼は NULL で、dedup の対象外（フェーズ1の適用範囲は
+  // 直接作成の経路だけ）。
+  dedupKey: text("dedup_key"),
   publishedAt: integer("published_at", { mode: "timestamp_ms" }),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" })
     .notNull()
@@ -1261,6 +1349,7 @@ export const subtasks = sqliteTable("subtasks", {
   // 長文になり得るため listSummary のポーリングには載せない（検証
   // タブのドリルダウンが getFailureRecords で遅延取得する）。
   recoveryDetail: text("recovery_detail"),
+  lessonDraft: text("lesson_draft"),
   // 版トークン（2026-11-18、第5ラウンド指摘2）：この行を最後に書いた
   // 操作を識別する一意なトークン。着手（startWork / createSubtask）が
   // 行を作るときに自分のトークンを保存し、補償（取り消し）は「ID＋
@@ -1275,6 +1364,10 @@ export const subtasks = sqliteTable("subtasks", {
   // の一致を条件にする（後続操作が同値を保存して版だけ進んだ行を
   // 古い値に戻さない、指摘2）。
   writeToken: text("write_token"),
+  // 表示上の重要度（visibility、合意Aの3分離の1つ）は
+  // subtask_visibility テーブルが保持する（行が無ければ
+  // standard。subtasks への列追加にしない理由は migration
+  // 0080 のコメントを参照）。
   sortOrder: integer("sort_order").notNull().default(0),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
@@ -1339,6 +1432,341 @@ export const workPresence = sqliteTable("work_presence", {
     .$defaultFn(() => new Date()),
 });
 
+// ── 第3ゲーム最終仕様の土台（item 139 subtask 2147、2026-12-02、
+// migration 0079、board_mendan_game3_final_spec_20261202.md）──
+// ※ 統合時に 0078→0079 へリネーム（第1ゲームの 0078 と番号が
+// 衝突したため。games_integration_work_20261202.md 参照）。
+//
+// 開始の制御（起動権・起動要求）と委託の照合台帳を、開始記録
+// （subtasks）とは別のテーブルで持つための土台。フェーズ1では
+// テーブルと純粋ロジック（dispatchRights.ts / startRequests.ts /
+// followupCandidates.ts）だけを用意し、共通開始APIや照合ワー
+// カーへの配線は後続フェーズで行う。
+
+// 起動権の状態（論点B）：開始可能／起動中／起動結果不明／実行中
+// ／起動失敗／終了。live_subtasks（作業中表示）へ反映してよい
+// のは「実行中（running）」だけ。
+export const DISPATCH_STATES = [
+  "startable",
+  "acquiring",
+  "unknown",
+  "running",
+  "failed",
+  "ended",
+] as const;
+export type DispatchState = (typeof DISPATCH_STATES)[number];
+
+// 起動権（論点B）：1回の起動試行ごとに1行。attempt_id は実行
+// 基盤へ渡す試行IDで一意。generation は世代番号で、古い試行の
+// 遅れて届いた結果を現在世代へ適用しないための門番。リース
+// 期限（leaseExpiresAtMs）が切れても running の行は実行中の
+// まま扱う（再委託の可否は状態と確認事実で判定する）。
+export const dispatchRights = sqliteTable("dispatch_rights", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  subtaskId: integer("subtask_id").notNull(),
+  attemptId: text("attempt_id").notNull().unique(),
+  generation: integer("generation").notNull().default(1),
+  state: text("state", { enum: DISPATCH_STATES })
+    .notNull()
+    .default("startable"),
+  leaseExpiresAtMs: integer("lease_expires_at_ms"),
+  // 実行基盤側の識別子（spawn の agent_id 等）。結果不明時に
+  // 試行IDで照合するための控え。
+  executorRef: text("executor_ref"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// 起動要求の処理状態（論点E）：pending＝未処理、processing＝
+// 処理中、done＝処理済み、waiting＝理由つき待機（正常）、
+// expired＝処理期限超過（監査対象）。
+export const START_REQUEST_STATES = [
+  "pending",
+  "processing",
+  "done",
+  "waiting",
+  "expired",
+] as const;
+export type StartRequestState = (typeof START_REQUEST_STATES)[number];
+
+// 起動要求（論点E、Transactional Outbox 型）：完了記録と同じ
+// 原子操作で永続化する「起動要求」。requestKind = "subtask" は
+// 特定サブタスクの起動、"reevaluate" は subtaskId が NULL で
+// 「キューを再評価して次を選ぶ」要求。起動の実行そのものは
+// 外部委託のため原子化できず、保証範囲は「完了記録＋起動要求
+// の永続化＋重複防止」まで。
+export const startRequests = sqliteTable("start_requests", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  requestKind: text("request_kind", {
+    enum: ["subtask", "reevaluate"],
+  }).notNull(),
+  subtaskId: integer("subtask_id"),
+  state: text("state", { enum: START_REQUEST_STATES })
+    .notNull()
+    .default("pending"),
+  // waiting のときの待機理由と解除条件。両方そろった waiting
+  // だけが正常な待機で、欠けた waiting は滞留として扱う。
+  waitReason: text("wait_reason"),
+  releaseCondition: text("release_condition"),
+  // 一意性は未処理の間だけ：migration 0079 の部分ユニークイン
+  // デックス（state IN ('pending','processing','waiting') AND
+  // dedup_key IS NOT NULL）が DB で保証する。done／expired の
+  // 行は残るが同じキーの再登録を妨げない（0078 の
+  // waiting_requests と同型。sub 2202 のレビュー修正）。
+  dedupKey: text("dedup_key"),
+  createdAtMs: integer("created_at_ms").notNull(),
+  lastAttemptAtMs: integer("last_attempt_at_ms"),
+  deadlineAtMs: integer("deadline_at_ms").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// 委託の種別（論点D）：登録時に必須。board_work＝ボードの作業
+// として開始した委託、internal＝ボードの作業ではない内部処理、
+// unclassified＝未分類（第1層では未分類も照合対象に含める）。
+export const EXECUTION_KINDS = [
+  "board_work",
+  "internal",
+  "unclassified",
+] as const;
+export type ExecutionKind = (typeof EXECUTION_KINDS)[number];
+
+// 委託レコード台帳（論点D）：第3層の独立照合は、実行基盤の
+// 一覧（スナップショット、保持保証なし）とこの台帳を委託ID
+// 単位で突き合わせる。state は active／finished。照合が済ん
+// だ行は reconciledAtMs を持つ。skipAudit は明示オプトアウト
+// のみで、許可種別と理由（skipReason）の記録が必須。
+export const delegationRecords = sqliteTable("delegation_records", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // 実行基盤側の委託ID（agent_id 等）。
+  externalId: text("external_id").notNull().unique(),
+  executionKind: text("execution_kind", { enum: EXECUTION_KINDS })
+    .notNull()
+    .default("unclassified"),
+  subtaskId: integer("subtask_id"),
+  itemId: integer("item_id"),
+  // 委託の所有種別（chat／scheduled 等、実行基盤の owner 由来）。
+  ownerKind: text("owner_kind"),
+  state: text("state", { enum: ["active", "finished"] })
+    .notNull()
+    .default("active"),
+  skipAudit: integer("skip_audit").notNull().default(0),
+  skipReason: text("skip_reason"),
+  registeredAtMs: integer("registered_at_ms").notNull(),
+  finishedAtMs: integer("finished_at_ms"),
+  reconciledAtMs: integer("reconciled_at_ms"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// 後続の出所（論点A）：structured＝構造化された確定済み宣言、
+// rule＝定型ルール、prose＝散文からの推測。
+export const FOLLOWUP_SOURCES = ["structured", "rule", "prose"] as const;
+export type FollowupSource = (typeof FOLLOWUP_SOURCES)[number];
+
+// 後続の種別（論点A・申し送りの冪等キー構成要素）：dedup_key
+// は「親ID＋種別＋成果物／バージョン」で作る。
+export const FOLLOWUP_KINDS = [
+  "fix",
+  "review",
+  "next_phase",
+  "recheck",
+  "publish",
+  "other",
+] as const;
+export type FollowupKind = (typeof FOLLOWUP_KINDS)[number];
+
+// 確認候補（論点A カテゴリ3）：散文から推測した後続と、必須
+// パラメータ欠損でフォールバックした後続の保存先。正式起票
+// はせず、dedup_key で重複を防ぐ。state は candidate／
+// promoted（正式起票済み）／dismissed（却下）。
+export const followupCandidates = sqliteTable("followup_candidates", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // 一意性は候補として生きている間（state='candidate'）だけ：
+  // migration 0079 の部分ユニークインデックスが DB で保証す
+  // る。promoted／dismissed になった候補のキーは再利用でき
+  // る（sub 2202 のレビュー修正で start_requests と同型に）。
+  dedupKey: text("dedup_key").notNull(),
+  parentItemId: integer("parent_item_id").notNull(),
+  kind: text("kind", { enum: FOLLOWUP_KINDS }).notNull(),
+  source: text("source", { enum: FOLLOWUP_SOURCES }).notNull(),
+  title: text("title").notNull(),
+  // 起票に必要なパラメータ等の控え（JSON 文字列）。
+  payload: text("payload"),
+  state: text("state", {
+    enum: ["candidate", "promoted", "dismissed"],
+  })
+    .notNull()
+    .default("candidate"),
+  promotedSubtaskId: integer("promoted_subtask_id"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// 完了実績台帳（item 292 subtask 2148、2026-12-02、migration
+// 0080、第4ゲーム最終仕様の第1フェーズ）：「完了した」という
+// ※ 統合時に 0078→0080 へリネーム（第1・第3ゲームと番号が
+// 衝突したため。games_integration_work_20261202.md 参照）。
+// 事実の層の正。追記専用で、行は書き換えず、状態の変化は
+// report_status 等の処理状態列の更新と、取り消し行の追記で表す。
+// 結果報告シートはこの台帳と completion_reports から引く派生
+// ビューにし、items.report は派生キャッシュへ格下げする（前提3）。
+//
+// 二層の持ち方：完了実績（この表）と報告履歴（completion_
+// reports）は別テーブルにする（判断の根拠は migration 0080 の
+// コメント）。この表の内部では完了行と取り消し行を record_kind
+// で区別する。
+export const completionRecords = sqliteTable("completion_records", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // 冪等キー：同じ完了イベントの再送・再処理で二重に記録しない
+  // ための一意キー。サブタスク完了は subtask:{subtask_id}:{end_at}
+  // （end_at が無い完了は固定キー subtask:{id}:no_end_at。
+  // sub 2202 のレビュー修正）。取り消し行は
+  // cancellation:{対象の行id}。再完了は end_at が変わるため新し
+  // いキーになり、新しい行（＝新しい completion_id）として発行
+  // される（前提B）。
+  completionKey: text("completion_key").notNull().unique(),
+  recordKind: text("record_kind", { enum: COMPLETION_RECORD_KINDS }).notNull(),
+  // 報告対象の種別（前提13）。第1フェーズは subtask のみ記録する。
+  subjectKind: text("subject_kind", { enum: COMPLETION_SUBJECT_KINDS })
+    .notNull()
+    .default("subtask"),
+  subtaskId: integer("subtask_id"),
+  itemId: integer("item_id").notNull(),
+  // 完了時点のスナップショット（サブタスクが後から改題・削除され
+  // ても、完了した事実の側は当時の内容で残る）。
+  titleSnapshot: text("title_snapshot"),
+  people: text("people"),
+  route: text("route"),
+  // 完了日時（naive local datetime 文字列。サブタスクの end_at、
+  // 無ければ記録時刻）。
+  completedAt: text("completed_at"),
+  origin: text("origin", { enum: COMPLETION_ORIGINS }).notNull().default("通常"),
+  // 記録済みの判定のスナップショット（前提2の「事実の層」：結果
+  // の成否はサブタスク側に記録済みの値だけを写す。文章からの
+  // 推測はしない＝前提7・10）。
+  firstPass: integer("first_pass"),
+  failureOutcome: text("failure_outcome"),
+  // 報告方針（完了ゲートで選ぶ値。第1フェーズでは報告登録時に
+  // 含意される方針を記録する。未判定は NULL）。
+  reportPolicy: text("report_policy", { enum: REPORT_POLICIES }),
+  // 報告処理の状態（4状態モデル）。取り消し行では NULL。
+  reportStatus: text("report_status", { enum: REPORT_STATUSES }),
+  // 閉じ方の種別（formal／template／none）。閉じた行だけが持つ。
+  closeKind: text("close_kind", { enum: REPORT_CLOSE_KINDS }),
+  // 節目まとめの節目の定義（バッチのキー）。節目まとめ待ちの
+  // 行はこの定義が必須（前提12。第2フェーズのゲートで強制）。
+  milestoneKey: text("milestone_key"),
+  // 報告期限（naive local datetime 文字列）。節目まとめの猶予
+  // 30分（仮置き）・絶対上限24時間（仮置き）の計算の元。
+  reportDueAt: text("report_due_at"),
+  // 取り消し行が指す元の完了行。完了行では NULL。
+  targetCompletionRecordId: integer("target_completion_record_id"),
+  // 取り消し理由（取り消し行では必須。前提B）。
+  cancelReason: text("cancel_reason"),
+  // この行を記録した主体（担当AI名など）。
+  actor: text("actor"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// 報告履歴（item 292、migration 0080）：「要約の層」の正。1件の
+// 報告は completion_ids（IDの明示集合、JSON配列文字列）で複数
+// の完了実績を覆える（前提1：範囲は min〜max では持たない）。
+// 報告が指すIDの実在検証は登録側（共通報告API）で必須。
+export const completionReports = sqliteTable("completion_reports", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // 呼び出し側が発行する冪等キー。再送は既存の報告を返す
+  // （waiting_operations.operation_id と同じ考え方）。
+  reportKey: text("report_key").notNull().unique(),
+  itemId: integer("item_id").notNull(),
+  completionIds: text("completion_ids").notNull(),
+  kind: text("kind", { enum: COMPLETION_REPORT_KINDS }).notNull(),
+  // 報告本文（formal／template では必須、none では不要）。
+  body: text("body"),
+  // 報告不要の理由（kind=none では必須。合格試験ケース9）。
+  reason: text("reason"),
+  // 書き手（前提10：文章を書いた主体を台帳に残す）。
+  author: text("author").notNull(),
+  milestoneKey: text("milestone_key"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// 報告キャッシュの更新失敗（item 292、migration 0080、合意E）：
+// items.report（派生キャッシュ）の更新失敗は、正式報告の登録や
+// シート掲載とは独立した障害としてここへ記録し、再試行と整合性
+// 監査の対象にする。登録自体はこの失敗で止めない。
+export const reportCacheFailures = sqliteTable("report_cache_failures", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  itemId: integer("item_id").notNull(),
+  reportId: integer("report_id"),
+  error: text("error").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// 報告キャッシュの状態（item 292、migration 0080、前提3）：
+// items.report のキャッシュがどの completion_reports 行から作
+// られたか（キャッシュ元ID）を案件ごとに保持する。キャッシュ
+// 更新は sourceReportId が前進するときだけ行い、古い報告が新し
+// い正式報告を上書きする逆方向更新を禁止する（合意E）。items
+// への列追加ではなく別テーブルにする理由は migration 0080 の
+// コメント（段階適用テストの保護）を参照。
+export const reportCacheState = sqliteTable("report_cache_state", {
+  itemId: integer("item_id").primaryKey(),
+  sourceReportId: integer("source_report_id").notNull(),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// サブタスクの表示上の重要度（item 292、migration 0080、合意A）：
+// 属性は visibility（表示上の重要度）／report_policy（報告方針）
+// ／report_status（報告処理の状態）の3分離で、visibility はここ
+// が持つ。行が無いサブタスクは standard。minor は表示上の重要
+// 度だけを下げ、報告義務は免除しない（minor の完了も完了実績
+// として照合の分母に入る）。report_policy と report_status は
+// completion_records 側が持つ。minor 指定時の理由必須の検証と
+// 入力経路は、完了ゲートとあわせて第2フェーズで入れる。
+// subtasks への列追加ではなく別テーブルにする理由は migration
+// 0080 のコメント（段階適用テストの保護）を参照。
+export const subtaskVisibility = sqliteTable("subtask_visibility", {
+  subtaskId: integer("subtask_id").primaryKey(),
+  visibility: text("visibility", { enum: VISIBILITIES })
+    .notNull()
+    .default("standard"),
+  visibilityReason: text("visibility_reason"),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
 export const subtaskSteps = sqliteTable("subtask_steps", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   subtaskId: integer("subtask_id").notNull().references(() => subtasks.id, { onDelete: "cascade" }),
@@ -1357,3 +1785,43 @@ export const subtaskEvents = sqliteTable("subtask_events", {
   actor: text("actor"),
   detail: text("detail"),
 });
+
+// sub 2519（item 19）：済みになったサブタスクを名指ししたままの
+// 「次の一手」（items.next_step）を、migration 0083 のトリガーが
+// 空にしたときの記録。何を空にしたかを後から確かめられるように残す。
+export const nextStepClears = sqliteTable("next_step_clears", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  itemId: integer("item_id").notNull().references(() => items.id, { onDelete: "cascade" }),
+  subtaskId: integer("subtask_id").notNull(),
+  oldNextStep: text("old_next_step").notNull(),
+  clearedAt: integer("cleared_at").notNull(),
+});
+
+export const lessons = sqliteTable("lessons", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  text: text("text").notNull(),
+  sourceSubtaskId: integer("source_subtask_id").references(() => subtasks.id, { onDelete: "set null" }),
+  sourceCause: text("source_cause"),
+  scopeCategories: text("scope_categories", { mode: "json" }).$type<string[]>().notNull().default([]),
+  scopeWorkTypes: text("scope_work_types", { mode: "json" }).$type<string[]>().notNull().default([]),
+  scopeKeywords: text("scope_keywords", { mode: "json" }).$type<string[]>().notNull().default([]),
+  status: text("status", { enum: ["active", "retired"] }).notNull().default("active"),
+  createdAt: integer("created_at").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+  retiredAt: integer("retired_at"),
+}, (table) => [uniqueIndex("lessons_source").on(table.sourceSubtaskId)]);
+
+export const lessonReads = sqliteTable("lesson_reads", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  lessonId: integer("lesson_id").notNull().references(() => lessons.id, { onDelete: "cascade" }),
+  subtaskId: integer("subtask_id").notNull().references(() => subtasks.id, { onDelete: "cascade" }),
+  itemId: integer("item_id").notNull().references(() => items.id, { onDelete: "cascade" }),
+  reader: text("reader"),
+  readAt: integer("read_at").notNull(),
+  outcome: text("outcome", { enum: ["passed", "recurred", "failed_other"] }),
+  outcomeAt: integer("outcome_at"),
+}, (table) => [
+  uniqueIndex("lesson_reads_pair").on(table.subtaskId, table.lessonId),
+  index("lesson_reads_lesson").on(table.lessonId),
+  index("lesson_reads_item").on(table.itemId),
+]);

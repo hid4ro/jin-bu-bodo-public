@@ -55,6 +55,25 @@ describe("formatReportTime", () => {
   });
 });
 
+describe("UTC（Z付き）で届く実データの表示（2026-12-01 本人指摘の回帰）", () => {
+  // サーバーは report_updated_at を toISOString()（UTC）で返す。
+  // 文字列をそのまま読むと 9 時間ずれる。本人のスクショ
+  // （12月1日 05:35 JST）の実例で固定する。
+  const NOW_JST = new Date("2026-12-01T05:35:00+09:00");
+
+  test("UTC 17:30 は翌日 02:30 で今日の報告になる", () => {
+    const it = item({ id: 1, report_updated_at: "2026-11-30T17:30:00.000Z" });
+    expect(isReportToday(it, NOW_JST)).toBe(true);
+    expect(formatReportTime(it, NOW_JST)).toBe("02:30");
+  });
+
+  test("UTC 11月29日 17:19 は 11/30 02:19 と出す", () => {
+    const it = item({ id: 2, report_updated_at: "2026-11-29T17:19:00.000Z" });
+    expect(isReportToday(it, NOW_JST)).toBe(false);
+    expect(formatReportTime(it, NOW_JST)).toBe("11/30 02:19");
+  });
+});
+
 // 第4章「報告」の面の中身（subtask 1999、統合案 §4 第4章）：
 // 最新報告が主役（17px/700・最大2行＋種別と時刻）、残りの
 // 本日分は下に続ける。

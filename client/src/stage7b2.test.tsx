@@ -13,7 +13,7 @@
 // - 種別ラベルはファイル名の拡張子から導出する（データ側に種別
 //   フィールドは無い）。拡張子なしは汎用の FILE。
 // - 行を使う置き場所（ItemFiles＝確認依頼カード・詳細・報告、
-//   InboxFilesTab＝内部ビューの横断一覧）は共通の .vis-file-row
+//   PastFilesRows＝内部ビューの横断一覧）は共通の .vis-file-row
 //   と FileTypeIcon を使う。ダウンロード・期限切れ表示・削除の
 //   機能は落とさない。
 import { describe, expect, test } from "bun:test";
@@ -22,7 +22,7 @@ import { join } from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 import { fileTypeLabel } from "./itemFilesDisplay";
 import { FileTypeIcon } from "./inbox/FileTypeIcon";
-import { InboxFilesTab } from "./inbox/FilesTab";
+import { PastFilesRows } from "./inbox/FilesTab";
 
 const themeSource = readFileSync(join(import.meta.dir, "theme.css"), "utf8");
 const appSource = readFileSync(join(import.meta.dir, "App.tsx"), "utf8");
@@ -92,15 +92,17 @@ describe("ファイル行の適用（段7-B-2・置き場所）", () => {
     expect(appSource).toContain("の登録を削除");
   });
 
-  test("InboxFilesTab も共通の行とアイコンを使う", () => {
-    expect(filesTabSource).toContain('className="vis-file-row"');
-    expect(filesTabSource).toContain("<FileTypeIcon name={file.name} />");
+  test("ファイルの横断一覧はモックの .list と案件へのボタンを使う", () => {
+    expect(filesTabSource).toContain('className="list"');
+    expect(filesTabSource).toContain("onClick={() => openItem(itemId)}");
+    expect(appSource).toContain('openItem={(id) => openItem(id, false, "files")}');
   });
 
-  test("横断一覧の描画に行・アイコン・種別・サイズが出る", () => {
+  test("横断一覧の行にファイル名と案件名が出る", () => {
     const html = renderToStaticMarkup(
-      <InboxFilesTab
-        now={new Date("2026-11-29T12:00:00+09:00")}
+      <PastFilesRows
+        query=""
+        openItem={() => {}}
         items={[
           {
             id: 1,
@@ -120,10 +122,10 @@ describe("ファイル行の適用（段7-B-2・置き場所）", () => {
         ]}
       />,
     );
-    expect(html).toContain("vis-file-row");
-    expect(html).toContain("vis-file-icon");
-    expect(html).toContain("APK");
-    expect(html).toContain("414.0 MB");
-    expect(html).toContain("ダウンロード");
+    expect(html).toContain('class="list"');
+    expect(html).toContain("<b>myuchan_mascot_v3937.apk</b>");
+    expect(html).toContain("<span>常駐マスコット</span>");
+    expect(appSource).toContain('bplusTitle={item.title}');
+    expect(appSource).toContain("ダウンロード");
   });
 });

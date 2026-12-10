@@ -146,8 +146,6 @@ describe("ライブ面タイルの名前と鉛筆（残差3）", () => {
   test("編集機能は名簿側に残る（renderMeta「編集」）", () => {
     // タイル側の編集UIは廃止したが、編集導線は名簿側の
     // renderMeta「編集」に残してある（subtask 2044）。
-    // sub 2307 で同期済み：renderRosterRow の第3引数は稼働版と
-    // 同じ metaEntry（sub 2177 の resolveTileUpdateAt 解決）。
     expect(appSource).toContain("renderMeta(target, shown, metaEntry");
     expect(appSource).toContain("編集");
   });

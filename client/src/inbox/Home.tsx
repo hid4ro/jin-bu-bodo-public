@@ -1,4 +1,4 @@
-import { boardClock, TodayPanel } from "./BoardProgress";
+import { TodayStrip } from "./BoardProgress";
 // INBOXホームの骨格（ステージ1、subtask 449＋タブ集約T1、subtask 1975）。
 // 並びは5章の固定順：第1章「いま」（確認依頼・未読報告）→ 第2章
 // 「進行中」（動いている人・キュー）→ 第3章「今日」（今日の予定・
@@ -18,23 +18,11 @@ import { boardClock, TodayPanel } from "./BoardProgress";
 // 見た目には使わない。間隔・角丸・文字サイズなど色に依らない
 // トークンは --inbox-* を使う。色の適用はステージ2以降で行う。
 import {
-  useEffect,
   useRef,
   useState,
   type ReactNode,
   type RefObject,
 } from "react";
-import {
-  ChapterRail,
-  ChapterRailShowTab,
-  pickActiveChapter,
-  readRailEnabled,
-  resolveRailJump,
-  updateVisibleChapterIds,
-  writeRailEnabled,
-  type ChapterRailId,
-} from "./chapterRail";
-
 /* 要約帯の数字の大きさ（段3fix2、中6）：当初は3セル一律で、
    件数の最大桁数に応じて clamp を切り替えていた。320px 幅では
    数字は1桁あたり約0.616em（レビュー実測。Inter の等幅数字で、
@@ -589,15 +577,14 @@ const BAND_TIE_ORDER: BandKey[] = ["waiting", "reports", "working"];
 
 export function InboxHome({
   todayProgress,
-  now,
   staleCount = 0,
   waitingCount,
   workingCount,
   unreadReportCount,
   longestWaiting,
   onOpenWaiting,
-  onOpenReports,
   onOpenReportsTab,
+  onOpenReports = onOpenReportsTab,
   onOpenList,
   onOpenValidation,
   // 第5章の入口（タブ集約T1・subtask 1975）：タイムラインと
@@ -615,7 +602,7 @@ export function InboxHome({
   poolHeadSlot,
   // キューが空かどうかの判定用（NowNext の ranked と同じ条件で
   // App 側が数えた順位付き案件数）。
-  queueCount,
+  queueCount = 0,
   // 第3章：今日の予定の行（空のときは1行の空状態を含む）と
   // 手が空いたらプール（全行）。
   todayPlansSlot,
@@ -627,11 +614,7 @@ export function InboxHome({
   onOpenDeadlines,
   // 第4章：本日の報告の行（空のときは1行の空状態を含む）。
   todayReportsSlot,
-  // シート（報告の全文一覧）や案件フォームが開いている間は
-  // レールを隠す（タブ集約T4）。App 側が reportSheetOpen と
-  // form の有無から渡す。内部ビュー中はこのコンポーネント自体が
-  // 描画されないため、ここで扱うのは重なり表示だけ。
-  overlayOpen,
+  onOpenWorking,
 }: {
   todayProgress?: { hands: number[]; done: number; start_at: number };
   now?: Date;
@@ -648,7 +631,7 @@ export function InboxHome({
   // （分だけを使う）。案件名は見出しにもセルにも出さない。
   longestWaiting: { title: string; minutes: number } | null;
   onOpenWaiting: () => void;
-  onOpenReports: () => void;
+  onOpenReports?: () => void;
   // 第4章から報告ビュー（未読・既読の管理）を開く入口（重複整理
   // subtask 2011、E案2でタブバーを廃止したための移設先）。
   onOpenReportsTab: () => void;
@@ -664,10 +647,10 @@ export function InboxHome({
   waitingSlot: ReactNode;
   liveSlot: ReactNode;
   queueSlot: ReactNode;
-  sectionsSlot: ReactNode;
-  poolHeadSlot: ReactNode;
-  queueCount: number;
-  todayPlansSlot: ReactNode;
+  sectionsSlot?: ReactNode;
+  poolHeadSlot?: ReactNode;
+  queueCount?: number;
+  todayPlansSlot?: ReactNode;
   poolSlot: ReactNode;
   nextDeadline?: {
     dateLabel: string;
@@ -675,8 +658,9 @@ export function InboxHome({
     daysLabel: string;
   } | null;
   onOpenDeadlines?: () => void;
-  todayReportsSlot: ReactNode;
-  overlayOpen: boolean;
+  todayReportsSlot?: ReactNode;
+  overlayOpen?: boolean;
+  onOpenWorking?: () => void;
 }) {
   const nowRef = useRef<HTMLDivElement | null>(null);
   const progressRef = useRef<HTMLDivElement | null>(null);
@@ -687,144 +671,10 @@ export function InboxHome({
   const bandRef = useRef<HTMLDivElement | null>(null);
   const todayRef = useRef<HTMLElement | null>(null);
   const itemsRef = useRef<HTMLElement | null>(null);
-  // レールの表示条件：要約帯が見えている間は隠す（最上部では
-  // 出さない）。初期値は見えている扱い（開いた瞬間は最上部）。
-  const [bandVisible, setBandVisible] = useState(true);
-  // スクロールスパイの現在位置（章の id。未確定の間は null）。
-  const [activeChapter, setActiveChapter] = useState<string | null>(null);
-  // 検証用フラグ：レールの有無。この端末の localStorage にだけ残る。
-  const [railEnabled, setRailEnabled] = useState<boolean>(() =>
-    readRailEnabled(),
-  );
-  useEffect(() => {
-    if (typeof IntersectionObserver === "undefined") return;
-    const band = bandRef.current;
-    if (!band) return;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        const entry = entries[0];
-        if (entry) setBandVisible(entry.isIntersecting);
-      },
-      { threshold: 0 },
-    );
-    observer.observe(band);
-    return () => observer.disconnect();
-  }, []);
-  // スクロールスパイ：章のうち画面の中央帯（上から20%〜70%）に
-  // 入っているもののうち最も上に近いものを現在位置とする。第1章は
-  // 両方0件だと描画自体が無く、件数の変化で出入りするため、件数
-  // が変わるたびに観察対象を組み直す。
-  const hasTurn = waitingCount > 0 || waitingHasDisplay;
-  const chapter1Present = hasTurn || unreadReportCount > 0;
-  useEffect(() => {
-    if (typeof IntersectionObserver === "undefined") return;
-    const targets = new Map(
-      [
-        nowRef.current,
-        progressRef.current,
-        todayRef.current,
-        reportsRef.current,
-        itemsRef.current,
-      ]
-        .filter((el): el is HTMLElement => el !== null)
-        .map((el) => [el.id, el] as const),
-    );
-    if (targets.size === 0) return;
-    // 見えている章 id の集合だけをためる。IntersectionObserver の
-    // コールバックに来るのは変化したエントリだけなので、entries
-    // だけから見えている章を組むと、変化しなかった章が見えていて
-    // も無視されて現在地を誤判定したり、抜けた章だけが来た回は
-    // 空になって直前の現在位置に張り付いたままになったりする
-    // （AI Studioレビュー・高②、subtask 1984）。entries の変化を
-    // 集合へ反映し、監視の開始時に全対象の初期状態がコールバック
-    // へ来るため、集合は最初から全対象分がそろう。
-    // 座標は集合に持たず、コールバックのたびに targets から各章の
-    // 現在位置を取り直して pickActiveChapter へ渡す。帯の中に居続
-    // ける章の top を使い回すと大小比較が実位置と逆転する（AI
-    // Studio再レビュー・高②、subtask 1990）。
-    let visibleIds: ReadonlySet<string> = new Set();
-    const observer = new IntersectionObserver(
-      (entries) => {
-        visibleIds = updateVisibleChapterIds(
-          visibleIds,
-          entries.map((entry) => ({
-            id: (entry.target as HTMLElement).id,
-            isIntersecting: entry.isIntersecting,
-          })),
-        );
-        const visible = [...visibleIds].flatMap((id) => {
-          const el = targets.get(id);
-          return el ? [{ id, top: el.getBoundingClientRect().top }] : [];
-        });
-        const picked = pickActiveChapter(visible);
-        if (picked !== null) setActiveChapter(picked);
-      },
-      { rootMargin: "-20% 0px -30% 0px" },
-    );
-    for (const target of targets.values()) observer.observe(target);
-    // 第1章が描画されていない時は、現在位置の「いま」を落とす。
-    // 第1章が消えて effect が張り直された直後は、帯に入っている
-    // 章が無ければ picked が null のままになり、存在しない章の
-    // ハイライトが残る（幽霊ハイライト。AI Studio再レビュー・
-    // 高②条件3、subtask 1990）。他の章が activeChapter に残る
-    // 分は、張り直し後の最初のコールバックで実在の章へ更新される。
-    if (!chapter1Present) {
-      setActiveChapter((prev) => (prev === "chapter-now" ? null : prev));
-    }
-    return () => observer.disconnect();
-  }, [chapter1Present]);
   const smoothScrollTo = (el: HTMLElement) => {
-    const reduced =
-      typeof window !== "undefined" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     el.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" });
   };
-  // レールタップの行き先：該当章が描画されていればその章へ。
-  // 無ければ先頭へ戻る（第1章は両方0件だと描画自体が無く、その
-  // 情報は要約帯に残っているため）。
-  const jumpToChapter = (chapterId: ChapterRailId) => {
-    if (todayProgress) {
-      if (chapterId === "chapter-today") return onOpenPlans();
-      if (chapterId === "chapter-reports") return onOpenReportsTab();
-      if (chapterId === "chapter-items") return onOpenValidation();
-    }
-    if (typeof document === "undefined") return;
-    const existing = new Set(
-      ["chapter-now", "chapter-progress", "chapter-today", "chapter-reports", "chapter-items"].filter(
-        (id) => document.getElementById(id) !== null,
-      ),
-    );
-    const targetId = resolveRailJump(chapterId, existing);
-    if (targetId === null) {
-      const reduced =
-        typeof window !== "undefined" &&
-        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      window.scrollTo({ top: 0, behavior: reduced ? "auto" : "smooth" });
-      return;
-    }
-    const el = document.getElementById(targetId);
-    if (el) smoothScrollTo(el);
-  };
-  // レール自体の「隠す」ボタン用（subtask 1996）。重複整理
-  // （subtask 2011）で隠す操作はバー右端のボタンに一本化し、
-  // ホーム最下部の切替ボタンは廃止した。
-  const hideRail = () => {
-    setRailEnabled(false);
-    writeRailEnabled(false);
-  };
-  // 再表示タブ用（subtask 1998）：フラグを ON にする。最下部の
-  // 切替を廃止したため、戻し方はこのタブが担う。
-  const showRail = () => {
-    setRailEnabled(true);
-    writeRailEnabled(true);
-  };
-  // レールはフラグがON・要約帯が画面外・重なり表示なしのときだけ出す。
-  const railVisible = railEnabled && (Boolean(todayProgress) || !bandVisible) && !overlayOpen;
-  // 再表示タブはフラグが OFF の間だけ出す（subtask 1998）。要約帯が
-  // 見えている最上部でも出す：隠した直後に最上部へ戻っても、その場
-  // で戻せることが目的のため。シート／フォーム表示中はレールと
-  // 同じく隠す。
-  const railShowTabVisible = !railEnabled && !overlayOpen;
   const scrollToSection = (ref: RefObject<HTMLDivElement | null>) => {
     const el = ref.current;
     if (!el) return;
@@ -945,23 +795,8 @@ export function InboxHome({
         );
     }
   };
-  // 【2026-12-07 ひろむ「PC幅が間延び」】H-dot の広幅表示を2列にする。
-  const wrapColumn = (className: string, content: ReactNode) =>
-    todayProgress ? <div className={className}>{content}</div> : content;
   return (
-    // 下端バー分の下余白を常時確保する（subtask 2000）：バーは
-    // 高さ52pxで画面下端に固定されるため、本文末尾がバーに
-    // 隠れないよう 64px（バー＋12pxの間）を常に空ける。出現・
-    // 消失やフラグ切替で余白を変えるとスクロール位置が動いて
-    // しまうため、常時確保で開閉時のスクロール位置補正を不要に
-    // している（統合案 §6）。バー非表示中の再表示タブ（下端・
-    // 中央の細いタブ）も同じ余白の中に収まる。
-    // 2026-12-07 赤いカードが無いときは今日すすんだ手を全幅に（処理中のカードだけ残る時を含む）
-    <div className={todayProgress ? `hdot-home pb-20${waitingCount > 0 ? " hdot-has-turn" : ""}` : "pb-20"}>
-      {todayProgress && now && <>
-        <header className="hdot-home-head"><h1>進捗ボード</h1><time>{boardClock(now)}</time></header>
-        <TodayPanel today={todayProgress} now={now} />
-      </>}
+    <div className={todayProgress ? "hdot-home" : undefined}>
       {/* 要約帯（見た目ラウンド第2段・段3、仕様 §6.1／R3-1.1）：
           数字は3つ——確認依頼／報告（未読）／作業中の
           案件。並びは件数の大きい順（同数は固定順）で、開いた
@@ -1038,7 +873,7 @@ export function InboxHome({
           「報告（未読）」の数字タップで全文一覧シートが直接開く
           （subtask 2034）ため、タイトル一覧は二重表示で不要と
           本人が判断した。未読の有無だけでは第1章は出ない。 */}
-      {hasTurn && (
+      {(waitingCount > 0 || waitingHasDisplay) && (
         <section
           id="chapter-now"
           ref={nowRef}
@@ -1051,7 +886,7 @@ export function InboxHome({
               の見出しは見出し整理 subtask 2005／2007 で撤去済みで、
               第1章だけ残っていたのを本人指摘 2026-12-01 で揃えた）。
               章の名前は aria-label と章 id が引き続き担う。 */}
-          {hasTurn && (
+          {(waitingCount > 0 || waitingHasDisplay) && (
             <div className={todayProgress && waitingCount > 0 ? "hdot-you" : "mb-4"}>
               {/* 【段7-A-5、仕様 §10.8、subtask 1806】最長待ち時間は
                   要約帯のセルからこの見出しへ移した（分離方式：
@@ -1105,7 +940,6 @@ export function InboxHome({
         </section>
       )}
 
-      {wrapColumn("hdot-main", <>
       {/* 第2章「進行中」（T1）：いま動いている人（緑タイル維持）と
           キューを1ブロックに統合する。キューが空なら手が空いたら
           プールの先頭をここに出す。
@@ -1123,24 +957,28 @@ export function InboxHome({
         style={{ animationDelay: "0.13s", scrollMarginTop: 12 }}
       >
         {todayProgress && <div ref={bandRef} className="hdot-mini">
-          <button type="button" onClick={onOpenReports}>報告 <b>{unreadReportCount}</b></button>
-          <button type="button" onClick={() => scrollToSection(progressRef)}>作業中 <b>{workingCount}</b>
+          <button type="button" onClick={onOpenReportsTab}>新しい報告 <b>{unreadReportCount}</b></button>
+          <button type="button" onClick={onOpenWorking ?? (() => scrollToSection(progressRef))}>作業中 <b>{workingCount}</b>
             {staleCount > 0 && <small>止まってる？{staleCount}</small>}
           </button>
         </div>}
         {liveSlot}
+        {todayProgress && <h2 className="mb-2 text-lg font-bold">次にやる</h2>}
         {queueSlot}
+        {todayProgress && <details><summary>手が空いたら</summary>{poolSlot}</details>}
         {!todayProgress && queueCount === 0 && poolHeadSlot}
       </section>
-      </>)}
 
-      {!todayProgress && <>
       {/* 第3章「今日」（T1）：今日の予定（リスト形式、時間・案件名・
           担当のみ）＋手が空いたらプール。今日の予定が無い日は
           予定の欄を1行に縮める。プールはキューがあるときにだけ
           ここへ出し、キューが空のときは第2章の先頭だけに出す
           （AI Studioレビュー・中③、subtask 1985：両方出すと
-          ReservePoolSheet が2つ同時マウントになる）。 */}
+          ReservePoolSheet が2つ同時マウントになる）。
+          【断捨離 0b41c78 の本番反映】H-dot ホーム（todayProgress
+          あり）では第3〜5章をホームに出さず、今日・報告・案件と
+          検証は下端バー／タブから開く（Home.test.tsx の期待）。 */}
+      {!todayProgress && <>
       <section
         id="chapter-today"
         ref={todayRef}
@@ -1302,26 +1140,8 @@ export function InboxHome({
 
       {sectionsSlot}
       </>}
+      {todayProgress && <TodayStrip today={todayProgress} onOpen={onOpenPlans} />}
 
-      {/* 章へ飛ぶ下端バー（タブ集約T4・subtask 1861 → subtask 2000
-          で画面下端の横並びバーへ作り替え）：フラグがON・要約帯が
-          画面外・重なり表示なしのときだけ出す。最上部では要約帯の
-          数字タップが同じ行き先を担う。 */}
-      <ChapterRail
-        visible={railVisible}
-        activeId={activeChapter}
-        onJump={jumpToChapter}
-        onHide={hideRail}
-      />
-
-      {/* バー非表示中の再表示タブ（subtask 1998 → subtask 2000 で
-          下端版へ作り替え）：フラグが OFF の間、画面下端の中央に
-          細いタブを常時出す。その場でバーを再表示できる。
-          【重複整理 subtask 2011】ホーム最下部にあった切替ボタン
-          （章レールを隠す／表示する）は、隠す操作がバー右端の
-          ボタンと二重だったため廃止した。隠すはバー右端、表示
-          するはこのタブに一本化する。 */}
-      <ChapterRailShowTab visible={railShowTabVisible} onShow={showRail} />
     </div>
   );
 }

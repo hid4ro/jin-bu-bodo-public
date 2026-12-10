@@ -1060,11 +1060,32 @@ describe("migration 0070 answer_mode 埋め戻し", () => {
     const applyAfter = async (after: string) => {
       for (const f of files) {
         if (f > after) {
-          await client.executeMultiple(readFileSync(join(dir, f), "utf8"));
+          let sql = readFileSync(join(dir, f), "utf8");
+          if (f.startsWith("0081_")) {
+            // B1 の列追加は段階ハーネス側で先に足してあるため、
+            // ここでは列追加だけを除いて適用する。
+            sql = sql
+              .split("--> statement-breakpoint")
+              .filter(
+                (part) => !part.includes("ALTER TABLE subtasks ADD COLUMN"),
+              )
+              .join("--> statement-breakpoint");
+          }
+          await client.executeMultiple(sql);
         }
       }
     };
     await apply("0068_waiting_done_result_status.sql");
+    // B1（migration 0081）で subtasks へ足した列（last_signal_at
+    // ／stage／suspend_reason／est_source）も現行スキーマが前提と
+    // するため、列だけ先に足しておく。0081 本体の先行適用はでき
+    // ない（後段テーブルのトリガーを含むため）。
+    await client.executeMultiple(`
+      ALTER TABLE subtasks ADD COLUMN last_signal_at integer;
+      ALTER TABLE subtasks ADD COLUMN stage text NOT NULL DEFAULT 'todo';
+      ALTER TABLE subtasks ADD COLUMN suspend_reason text;
+      ALTER TABLE subtasks ADD COLUMN est_source text;
+    `);
     const rawDb = drizzle(client, { schema });
     const ctx = {
       db: () => rawDb,
@@ -1196,11 +1217,32 @@ describe("migration 0071 answer_mode 埋め戻し是正", () => {
     const applyAfter = async (after: string) => {
       for (const f of files) {
         if (f > after) {
-          await client.executeMultiple(readFileSync(join(dir, f), "utf8"));
+          let sql = readFileSync(join(dir, f), "utf8");
+          if (f.startsWith("0081_")) {
+            // B1 の列追加は段階ハーネス側で先に足してあるため、
+            // ここでは列追加だけを除いて適用する。
+            sql = sql
+              .split("--> statement-breakpoint")
+              .filter(
+                (part) => !part.includes("ALTER TABLE subtasks ADD COLUMN"),
+              )
+              .join("--> statement-breakpoint");
+          }
+          await client.executeMultiple(sql);
         }
       }
     };
     await apply("0069_waiting_request_answer_mode.sql");
+    // B1（migration 0081）で subtasks へ足した列（last_signal_at
+    // ／stage／suspend_reason／est_source）も現行スキーマが前提と
+    // するため、列だけ先に足しておく。0081 本体の先行適用はでき
+    // ない（後段テーブルのトリガーを含むため）。
+    await client.executeMultiple(`
+      ALTER TABLE subtasks ADD COLUMN last_signal_at integer;
+      ALTER TABLE subtasks ADD COLUMN stage text NOT NULL DEFAULT 'todo';
+      ALTER TABLE subtasks ADD COLUMN suspend_reason text;
+      ALTER TABLE subtasks ADD COLUMN est_source text;
+    `);
     const rawDb = drizzle(client, { schema });
     const ctx = {
       db: () => rawDb,
@@ -1379,6 +1421,26 @@ describe("migration 0072 answer_mode 作成経路の証拠による是正", () =
         "utf8",
       ),
     );
+    // 0078（dedup_key 列、第1ゲーム最終仕様 項目2、subtask
+    // 2146）も現行スキーマが前提とする追加列のため、0074・
+    // 0075 と同じく先に適用しておく（範囲適用の上限は 0073
+    // のため二重適用にはならない）。
+    await client.executeMultiple(
+      readFileSync(
+        join(dir, "0078_waiting_request_dedup_key.sql"),
+        "utf8",
+      ),
+    );
+    // B1（migration 0081）で subtasks へ足した列（last_signal_at
+    // ／stage／suspend_reason／est_source）も現行スキーマが前提と
+    // するため、列だけ先に足しておく。0081 本体の先行適用はでき
+    // ない（後段テーブルのトリガーを含むため）。
+    await client.executeMultiple(`
+      ALTER TABLE subtasks ADD COLUMN last_signal_at integer;
+      ALTER TABLE subtasks ADD COLUMN stage text NOT NULL DEFAULT 'todo';
+      ALTER TABLE subtasks ADD COLUMN suspend_reason text;
+      ALTER TABLE subtasks ADD COLUMN est_source text;
+    `);
     const rawDb = drizzle(client, { schema });
     const ctx = {
       db: () => rawDb,
@@ -1767,6 +1829,26 @@ describe("migration 0073 answer_mode 証拠範囲の見直し", () => {
         "utf8",
       ),
     );
+    // 0078（dedup_key 列、第1ゲーム最終仕様 項目2、subtask
+    // 2146）も現行スキーマが前提とする追加列のため、0074・
+    // 0075 と同じく先に適用しておく（範囲適用の上限は 0073
+    // のため二重適用にはならない）。
+    await client.executeMultiple(
+      readFileSync(
+        join(dir, "0078_waiting_request_dedup_key.sql"),
+        "utf8",
+      ),
+    );
+    // B1（migration 0081）で subtasks へ足した列（last_signal_at
+    // ／stage／suspend_reason／est_source）も現行スキーマが前提と
+    // するため、列だけ先に足しておく。0081 本体の先行適用はでき
+    // ない（後段テーブルのトリガーを含むため）。
+    await client.executeMultiple(`
+      ALTER TABLE subtasks ADD COLUMN last_signal_at integer;
+      ALTER TABLE subtasks ADD COLUMN stage text NOT NULL DEFAULT 'todo';
+      ALTER TABLE subtasks ADD COLUMN suspend_reason text;
+      ALTER TABLE subtasks ADD COLUMN est_source text;
+    `);
     const rawDb = drizzle(client, { schema });
     const ctx = {
       db: () => rawDb,
@@ -2153,6 +2235,26 @@ describe("応答方式の競合と原子性（item 139 subtask 1294）", () => {
         "utf8",
       ),
     );
+    // 0078（dedup_key 列、第1ゲーム最終仕様 項目2、subtask
+    // 2146）も現行スキーマが前提とする追加列のため、0074・
+    // 0075 と同じく先に適用しておく（範囲適用の上限は 0073
+    // のため二重適用にはならない）。
+    await client.executeMultiple(
+      readFileSync(
+        join(dir, "0078_waiting_request_dedup_key.sql"),
+        "utf8",
+      ),
+    );
+    // B1（migration 0081）で subtasks へ足した列（last_signal_at
+    // ／stage／suspend_reason／est_source）も現行スキーマが前提と
+    // するため、列だけ先に足しておく。0081 本体の先行適用はでき
+    // ない（後段テーブルのトリガーを含むため）。
+    await client.executeMultiple(`
+      ALTER TABLE subtasks ADD COLUMN last_signal_at integer;
+      ALTER TABLE subtasks ADD COLUMN stage text NOT NULL DEFAULT 'todo';
+      ALTER TABLE subtasks ADD COLUMN suspend_reason text;
+      ALTER TABLE subtasks ADD COLUMN est_source text;
+    `);
     const rawDb = drizzle(client, { schema });
     const ctx = {
       db: () => rawDb,

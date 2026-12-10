@@ -15,7 +15,12 @@ export function isWideLayoutTab(tab: string): boolean {
     tab === "概要" ||
     tab === "確認" ||
     tab === "予定" ||
-    tab === "検証"
+    tab === "検証" ||
+    // B+（2026-12-10）：これまでの報告・一覧・成果物も同じ幅にして、
+    // タブを移っても見出しの位置が動かないようにする。中身の幅は bplus.css の .past で絞る。
+    tab === "報告" ||
+    tab === "一覧" ||
+    tab === "成果物"
   );
 }
 

@@ -76,10 +76,11 @@ describe("角丸の適用（段7-B-1・面の格）", () => {
     expect(appSource).toContain("hdot-tile");
   });
 
-  test("白シート群（詳細ペイン・タイムライン・報告）は格「中」", () => {
-    expect(appSource).toContain(
-      "rounded-[var(--radius-md)] border border-transparent bg-[var(--surface)] shadow-[var(--sheet-shadow)]",
-    );
+  test("作業期間の詳細は旧パネル、案件と報告は B+ の面で出る", () => {
+    const casePage = readFileSync(join(import.meta.dir, "inbox/CasePage.tsx"), "utf8");
+    expect(casePage).toContain('className="page"');
+    // 報告の一覧は B+ の面（.list）。広い画面用の見出しの行（.cap）が先頭に入る
+    expect(appSource).toMatch(/<div className="list">\s*<div className="cap" aria-hidden="true"><span \/><div><span>案件<\/span><span>だれから<\/span><\/div><span>時刻<\/span><\/div>\s*\{rows\.map\(\(item\) =>/);
     expect(appSource).toContain(
       "rounded-[var(--radius-md)] bg-[var(--surface)] p-3 shadow-[var(--sheet-shadow)]",
     );

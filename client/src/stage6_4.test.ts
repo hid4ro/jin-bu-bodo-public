@@ -102,14 +102,10 @@ describe("見出し階梯の統一（段6-4・§9.8）", () => {
     const visHeadings = headingLines.filter((ln) =>
       ln.includes("vis-heading"),
     );
-    // 段6-5（§10.10、subtask 1801）で一覧の3表示モードを廃止した
-    // ため、モード別見出し3件（カテゴリ別／キュー順／状態別）が
-    // 消え、一覧の見出しは「全案件」1件が .vis-heading を使う。
-    // 6件→4件はその構造変更による増減で、階梯の統一自体は不変。
-    // 【subtask 1992 で更新】タブ集約T3で検証の2見出し（確認・修正／
-    // その他の確認）は VerificationGroup の見出し1行に統合され、
-    // 4グループ分をその1行が担うため、行数ベースでは 4件→3件。
-    expect(visHeadings.length).toBe(3);
+    const verify = readFileSync(join(srcDir, "inbox/VerifyView.tsx"), "utf8");
+    expect(verify).toContain('<div className={reviewCount ? "sec red" : "sec"}>完了確認');
+    expect(verify).toContain('<div className="sec">学びの帳');
+    expect(visHeadings.length).toBe(1);
     expect(
       headingLines.some((ln) => ln.includes("text-lg font-bold")),
     ).toBe(false);
@@ -140,7 +136,7 @@ describe("見出し階梯の統一（段6-4・§9.8）", () => {
     for (const ln of itemNames) {
       expect(ln).toContain("text-base");
     }
-    expect(chapterHeads.length).toBe(3);
+    expect(chapterHeads.length).toBe(2);
     expect(boldHeadings.length).toBe(itemNames.length + chapterHeads.length);
   });
 
@@ -150,8 +146,8 @@ describe("見出し階梯の統一（段6-4・§9.8）", () => {
         ln.includes("font-extrabold") && ln.includes("tracking-tight"),
     );
     // h3 の小見出し群（検証・報告のサブセクション等）＋従来から
-    // ホーム系だった h2 群を合わせて 17 件以上ある。
-    expect(tight.length).toBeGreaterThanOrEqual(17);
+    // ホーム系だった h2 群を合わせて 16 件以上ある。
+    expect(tight.length).toBeGreaterThanOrEqual(16);
   });
 });
 

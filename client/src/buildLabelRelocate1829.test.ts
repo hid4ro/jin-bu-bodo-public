@@ -23,18 +23,20 @@ describe("ビルド番号表示の退避（subtask 1829）", () => {
     const firstAt = appSource.indexOf("ビルド {CLIENT_BUILD_ID}");
     const lastAt = appSource.lastIndexOf("ビルド {CLIENT_BUILD_ID}");
     // 1か所目はダミーバナー内（概要タブより前＝画面上部のバナー）。
-    const homeAt = appSource.indexOf('{tab === "概要"');
+    const homeAt = appSource.indexOf('{route.view === "now"');
     expect(firstAt).toBeGreaterThan(-1);
     expect(firstAt).toBeLessThan(homeAt);
     // 2か所目は検証タブ末尾の撮影用セクション内（StatsSection
     // より後、報告タブより前）。
-    const statsAt = appSource.indexOf("<StatsSection");
-    const sectionAt = appSource.indexOf('aria-label="撮影用"');
-    const reportsAt = appSource.indexOf('{tab === "報告"');
+    const statsAt = appSource.indexOf('{ name: "撮影用", body: tools },\n  ];');
     expect(statsAt).toBeGreaterThan(-1);
-    expect(sectionAt).toBeGreaterThan(statsAt);
+    const sectionAt = appSource.indexOf('aria-label="撮影用"');
+    const verificationAt = appSource.indexOf('{itemsQuery.data && tab === "検証" && <BoardVerification');
+    const mainEnd = appSource.indexOf("</main>", verificationAt);
+    expect(verificationAt).toBeGreaterThan(statsAt);
+    expect(sectionAt).toBeGreaterThan(verificationAt);
     expect(lastAt).toBeGreaterThan(sectionAt);
-    expect(lastAt).toBeLessThan(reportsAt);
+    expect(lastAt).toBeLessThan(mainEnd);
   });
 
   test("画面上部の単独行（mb-1 のビルド行）は無くなっている", () => {

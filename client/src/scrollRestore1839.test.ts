@@ -15,8 +15,7 @@
 //   環境では window へフォールバックする。
 // - コンテナの scroll イベントは window へバブルしないため、
 //   記録リスナーはコンテナ自体へ付ける。
-// - 展開保持（queueExpandedId／listExpandedId の App 引き
-//   上げ）は従来どおり維持する。
+// - キューと一覧は同じ履歴付きの案件ページを使う。
 //
 // 第3ラウンド（同日）：概要タブへの帰還時、即時書き込みが
 // 一度は届いても直後の再取得で高さが一時的に縮み、クラン
@@ -152,10 +151,10 @@ describe("タブ別位置保持の記録・復元（subtask 1839）", () => {
 });
 
 describe("展開保持の維持（subtask 1839 の対象外）", () => {
-  test("キューの展開行と一覧の展開は App で保持したまま", () => {
-    expect(appSource).toContain(
-      "const [queueExpandedId, setQueueExpandedId]",
-    );
-    expect(appSource).toContain("const [listExpandedId, setListExpandedId]");
+  test("キューと一覧は履歴付きの案件ページを開く", () => {
+    const nowSource = readFileSync(join(import.meta.dir, "inbox/NowTab.tsx"), "utf8");
+    expect(nowSource).toContain("openItem(row.id)");
+    expect(appSource).toContain("openItem={openItem}");
+    expect(appSource).toContain("onClick={() => openItem(item.id)}");
   });
 });

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 // 要約帯の数字サイズの回帰テスト（段3fix2、中6＋subtask 2160）。
 // 受け入れ条件：
 // - 桁数フィットの基礎段（bandNumberFontSize 系）は件数の最大桁数
@@ -679,7 +680,7 @@ describe("5章構成（タブ集約T1・subtask 1975）", () => {
       expect(html).not.toContain("今日スロット");
       expect(html).not.toContain("本日報告スロット");
       expect(html).not.toContain("プール先頭スロット");
-      expect(html).not.toContain("プールスロット");
+      expect(html).toContain("プールスロット");
     }
   });
 
@@ -1120,66 +1121,6 @@ describe("要約帯の報告セルは0件でもタップできる（subtask 2034
   });
 });
 
-// アイコンレール（タブ集約T4・subtask 1861）：ホームへの組み込み。
-// レール自体の描画は chapterRail.test.tsx で見る。ここでは、
-// - 検証用フラグの切り替えボタンがホームの一番下にある
-// - 開いた瞬間（要約帯が見えている状態）ではレールは出ない
-// の2点だけを確認する。スクロール後の出現・スクロールスパイは
-// IntersectionObserver 経由のため、実機での観察が対象。
-describe("アイコンレールの組み込み（タブ集約T4・subtask 1861）", () => {
-  function renderHome(overlayOpen: boolean): string {
-    const noop = () => {};
-    return renderToStaticMarkup(
-      <InboxHome
-        waitingCount={1}
-        workingCount={0}
-        unreadReportCount={0}
-        longestWaiting={null}
-        onOpenWaiting={noop}
-        onOpenReports={noop}
-        onOpenReportsTab={noop}
-        onOpenList={noop}
-        onOpenValidation={noop}
-        onOpenPlans={noop}
-        onOpenFiles={noop}
-        totalReportCount={0}
-        waitingHasDisplay={false}
-        overlayOpen={overlayOpen}
-        waitingSlot={null}
-        liveSlot={null}
-        queueSlot={null}
-        sectionsSlot={null}
-        poolHeadSlot={null}
-        queueCount={0}
-        todayPlansSlot={null}
-        poolSlot={null}
-        todayReportsSlot={null}
-      />,
-    );
-  }
-
-  test("ホーム最下部の切替ボタンは無い（重複整理 subtask 2011）", () => {
-    // 隠す操作はバー右端のボタン、表示する操作は再表示タブに
-    // 一本化したため、最下部の切替（章レールを隠す／表示する）は
-    // 廃止した。この描画（レール非表示の静的描画）では、どちらの
-    // aria-label もホームに出ない。
-    const html = renderHome(false);
-    expect(html).not.toContain('aria-label="章レールを隠す"');
-    expect(html).not.toContain('aria-label="章レールを表示する"');
-  });
-
-  test("開いた瞬間（要約帯が見えている状態）ではレールは出ない", () => {
-    expect(renderHome(false)).not.toContain('aria-label="章へ移動"');
-  });
-
-  test("重なり表示中もレールは出ない", () => {
-    expect(renderHome(true)).not.toContain('aria-label="章へ移動"');
-  });
-
-  test("レール表示中（既定）は再表示タブは出ない（subtask 1998）", () => {
-    // 再表示タブはレール非表示の間だけ出す。既定値はレール表示の
-    // ため、タブの aria-label はホームのどこにも出ない（最下部の
-    // 切替も「隠す」側の文言になっている）。
-    expect(renderHome(false)).not.toContain('aria-label="章レールを表示する"');
-  });
+test("いまの中身は独自の章ナビゲーションを描画しない", () => {
+  expect(readFileSync(new URL("./Home.tsx", import.meta.url), "utf8")).not.toContain("ChapterRail");
 });

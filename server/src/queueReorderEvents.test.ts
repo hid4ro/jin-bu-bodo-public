@@ -231,6 +231,30 @@ describe("手動の並べ替えの学習・第1段階（記録のみ）", () => 
     expect(await rankOf(rawDb, first)).toBe(1);
   });
 
+  test("位置指定は最新の並びと照合し、複数行を越えても1操作で保存する", async () => {
+    const { ctx, rawDb } = await makeHarness();
+    const first = await createRankedItem(ctx, rawDb, "先頭", 1);
+    const second = await createRankedItem(ctx, rawDb, "中間", 2);
+    const third = await createRankedItem(ctx, rawDb, "末尾", 3);
+    const request = {
+      id: third,
+      direction: "up" as const,
+      operation_id: crypto.randomUUID(),
+      position: { target_id: first, expected_ordered_ids: [first, second, third] },
+    };
+    const stale = await Actions.moveItemRank.handler(ctx, {
+      ...request, position: { ...request.position, expected_ordered_ids: [second, first, third] },
+    });
+    expect(stale.moved).toBe(false);
+    expect(await rankOf(rawDb, third)).toBe(3);
+    expect(await Actions.moveItemRank.handler(ctx, request)).toEqual({ ok: true, moved: true });
+    expect(await rankOf(rawDb, third)).toBe(1);
+    expect(await rankOf(rawDb, first)).toBe(2);
+    expect(await rankOf(rawDb, second)).toBe(3);
+    expect(await Actions.moveItemRank.handler(ctx, request)).toEqual({ ok: true, moved: true });
+    expect(await reorderEvents(rawDb)).toHaveLength(1);
+  });
+
   test("moveItemRank で1つ下げると move_down で記録される", async () => {
     const { ctx, rawDb } = await makeHarness();
     const first = await createRankedItem(ctx, rawDb, "1位の案件", 1);

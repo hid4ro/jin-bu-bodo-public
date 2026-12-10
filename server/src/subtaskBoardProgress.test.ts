@@ -3,13 +3,16 @@ import { expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 
 const directory = new URL("../../drizzle/", import.meta.url);
-const migration = "0078_subtask_progress_events.sql";
+// 本番では番号が 0081（公開用コピーの 0078 と同一内容）。
+const migration = "0081_subtask_progress_events.sql";
 const now = Date.now();
 const tokyo = (ms: number) => new Date(ms + 9 * 3_600_000).toISOString().slice(0, 19);
 
 function fixture() {
   const db = new Database(":memory:");
-  for (const name of readdirSync(directory).filter((name) => name.endsWith(".sql") && name !== migration).sort()) {
+  // 0082 は 0081 適用後の補完埋め戻しなので、この fixture（0081
+  // 単体の検証）では 0081 と一緒に外す。
+  for (const name of readdirSync(directory).filter((name) => name.endsWith(".sql") && name !== migration && name !== "0082_backfill_subtask_done_events.sql").sort()) {
     db.exec(readFileSync(new URL(name, directory), "utf8"));
   }
   db.run("INSERT INTO items (id, title, category, status, created_at, updated_at) VALUES (1, '案件', '活動', '進行中', ?, ?)", [now, now]);
@@ -20,7 +23,7 @@ function fixture() {
   return { db, apply };
 }
 
-test("0078 backfills one start and preserves verification statistics and legacy progress", () => {
+test("0081 backfills one start and preserves verification statistics and legacy progress", () => {
   const { db, apply } = fixture();
   const stats = "SELECT route, attempts, first_pass, failure_cause, worked_seconds, progress_pct FROM subtasks";
   const before = db.query(stats).all();

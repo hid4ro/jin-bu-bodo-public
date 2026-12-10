@@ -314,9 +314,6 @@ describe("仕様書「4. サブタスク」の残要件は実装済み（item 69
     expect(html).not.toContain("を後ろへ移動");
     expect(html).not.toContain("を掴んで並べ替え");
     // ソース側：▲▼とグリップは編集モードの間だけ出す。
-    // W3（sub 1881）で並べ替え専用の reorderMode は廃止され、
-    // 編集モード（editMode）に一本化された。判定の趣旨
-    // （編集モードの間だけ出す）は同じ。
     const listBlock = appSource.slice(
       appSource.indexOf("export function SubtaskList"),
       appSource.indexOf("/* サブタスク並べ替え（guide45）の見切り時間"),
@@ -329,15 +326,11 @@ describe("仕様書「4. サブタスク」の残要件は実装済み（item 69
     const html = renderStatic(makeItem());
     expect(html).not.toContain("掴んでドラッグ");
     // ソース側：説明文は {editMode && (...)} の直下にある。
-    // W3（sub 1881）で reorderMode は廃止され editMode に
-    // 一本化された。公開側の文面は D1 基点より後の整理で
-    // 「⠿を掴んでドラッグ、または行の▲▼で順番を入れ替え」へ
-    // 変わっている（趣旨：説明文は並べ替えモード時のみ）。
     const listBlock = appSource.slice(
       appSource.indexOf("export function SubtaskList"),
       appSource.indexOf("/* サブタスク並べ替え（guide45）の見切り時間"),
     );
-    const textIdx = listBlock.indexOf("⠿を掴んでドラッグ");
+    const textIdx = listBlock.indexOf("編集中：左のチェックで完了を切り替え");
     expect(textIdx).toBeGreaterThan(0);
     const gateIdx = listBlock.lastIndexOf("{editMode && (", textIdx);
     expect(gateIdx).toBeGreaterThan(0);
@@ -347,10 +340,8 @@ describe("仕様書「4. サブタスク」の残要件は実装済み（item 69
   test("タイトルは2行まで＋タップで全文、担当は顔つきで1行にまとまる", () => {
     const html = renderStatic(makeItem());
     // 行タップで開くボタンがあり、閉じている間は2行まで。
-    // 公開側のボタン文言は D1 基点より後の整理で「詳しい情報を開く」
-    // から「操作を開く」へ変わっている（行タップで開く点は同じ）。
     expect(html).toContain(
-      "サブタスク「動画を見て相談する」の操作を開く",
+      "サブタスク「動画を見て相談する」の詳しい情報を開く",
     );
     expect(html).toContain("line-clamp-2");
     // ソース側：タイトルと担当アイコン（SubtaskPeopleLine）は同じ

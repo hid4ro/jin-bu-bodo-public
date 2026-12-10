@@ -11,7 +11,7 @@
 // - アクションの作成・編集は概要タブの ActionGroupsSection が
 //   受け皿。一覧側に複製を置かない。
 // - 並びは単一：状態順（なし→対応待ち→結果待ち→完了）→順位順
-//   （prioritySorted）。行は段6-3で統一した ItemCard。
+//   （caseRows）。行は段6-3で統一した ItemCard。
 // - 段6の確定形が崩れていないこと：一覧への導線は検証タブ末尾
 //   のテキストリンク1つ（§9.4）。下部タブバーは重複整理
 //   （subtask 2011、E案2）で廃止した。
@@ -42,34 +42,36 @@ describe("一覧の簡素化（段6-5・§10.10）", () => {
     expect(appSource).not.toContain("CollapsibleList");
   });
 
-  test("検索は案件名・カテゴリへの部分一致で、状態フィルタと併用する", () => {
-    expect(appSource).toContain('aria-label="案件を検索"');
+  test("検索は案件名・カテゴリ・本文を状態フィルタと併用する", () => {
+    const past = readFileSync(join(import.meta.dir, "inbox/PastTab.tsx"), "utf8");
+    expect(past).toContain('aria-label="さがす"');
     expect(appSource).toContain("const [listQuery, setListQuery] = useState");
     expect(appSource).toContain(
-      "i.title.includes(q) || i.category.includes(q)",
+      "matchesPastQuery(listQuery, item.title, item.category",
     );
-    expect(appSource).toContain("matchesFilter(i, filter, now)");
+    expect(appSource).toContain("matchesFilter(item, filter, now)");
   });
 
   test("フィルタは状態の1段（FILTERS）だけが残る", () => {
     expect(appSource).toContain("const FILTERS: Filter[]");
-    expect(appSource).toContain("{FILTERS.map((f) => {");
+    expect(appSource).toContain("{FILTERS.map((value) =>");
   });
 
   test("非表示案件への到達手段（トグル）が残る", () => {
-    expect(appSource).toContain("非表示中の案件");
+    expect(appSource).toContain("非表示 {hiddenItems.length}件");
     expect(appSource).toContain("setShowHidden(!showHidden)");
   });
 
-  test("一覧の描画は prioritySorted の単一リストだけ", () => {
-    const maps = appSource.match(/prioritySorted\.map/g) ?? [];
+  test("一覧の描画は caseRows の単一リストだけ", () => {
+    const maps = appSource.match(/caseRows\.map/g) ?? [];
     expect(maps.length).toBe(1);
-    expect(appSource).toContain('<section aria-label="全案件"');
+    expect(appSource).toContain("lastMove(b) - lastMove(a)");
+    expect(appSource).toContain('<div className="list" aria-label="全案件"');
   });
 
-  test("見出しは「全案件」＋件数で、説明は ⓘ に畳む", () => {
-    expect(appSource).toContain('label="一覧の説明を開く"');
-    expect(appSource).toContain('title="一覧の見方"');
+  test("状態と件数は案件の絞り込みに畳む", () => {
+    expect(appSource).toContain("<summary>案件の絞り込み</summary>");
+    expect(appSource).toContain('baseItems.length : counts[value]');
   });
 
   test("アクションの作成・編集は概要の1か所だけ（一覧に複製しない）", () => {
@@ -86,25 +88,18 @@ describe("一覧の簡素化（段6-5・§10.10）", () => {
     expect(appSource).toContain(
       'const FILTERS: Filter[] = ["全部", ...STATUS_ORDER, "なし", "止まってる"]',
     );
-    expect(appSource).toContain("onClick={() => setFilter(f)}");
+    expect(appSource).toContain("onClick={() => setFilter(value)}");
   });
 });
 
-describe("段6の確定形（§9.9 の検品観点）", () => {
-  test("下部タブバーは廃止した（重複整理 subtask 2011・E案2）", () => {
-    // 段6の確定形だった3枠のバーは廃止し、画面移動は章レールと
-    // 各章の入口に一本化した。
-    expect(appSource).not.toContain('aria-label="表示タブ"');
-    expect(appSource).not.toContain('{ key: "概要", label: "概要", icon: OverviewIcon }');
-    expect(appSource).not.toContain('{ key: "報告", label: "報告", icon: ReportIcon }');
-    expect(appSource).not.toContain('{ key: "成果物", label: "成果物", icon: FilesIcon }');
-    expect(appSource).not.toContain('{ key: "予定", label: "予定"');
-    expect(appSource).not.toContain('{ key: "検証", label: "検証"');
+describe("B+ の案件一覧", () => {
+  test("これまでの案件は専用の URL から開ける", () => {
+    expect(appSource).toContain('"past/cases": "一覧"');
+    expect(appSource).toContain("<PastTab");
   });
 
-  test("一覧への導線は検証タブ末尾のテキストリンク1つ（§9.4）", () => {
-    const links = appSource.match(/aria-label="一覧を開く"/g) ?? [];
-    expect(links.length).toBe(1);
-    expect(appSource).toContain("全案件の一覧を開く");
+  test("一覧の案件を開くと共通の案件ページを使う", () => {
+    expect(appSource).toContain("onClick={() => openItem(item.id)}");
+    expect(appSource).toContain("<BoardCase key={caseId} item={selectedCase}");
   });
 });

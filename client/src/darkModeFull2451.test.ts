@@ -67,13 +67,13 @@ describe("ダークモード全体追従（subtask 2451）", () => {
 
   test("H-dot スコープの上書きはライト版とダーク版の2つだけ（全体が追従する）", () => {
     const occurrences =
-      boardCss.split(":where(div:has(> main > .hdot-home)").length - 1;
+      boardCss.split(":where(.bplus-board,").length - 1;
     // ライト側の無条件ブロック＋ダーク側ブロックの2か所のみ。
     // ダーク側が無いと div:has(...) のルート全体（ページ地・
     // 待機中タイル・キュー・内包シート）がライト固定になる。
     expect(occurrences).toBe(2);
     const dark = darkBoardBlock();
-    expect(dark).toContain(":where(div:has(> main > .hdot-home)");
+    expect(dark).toContain(":where(.bplus-board,");
     expect(dark).toContain("--bg: #0b0c10;");
   });
 
@@ -106,7 +106,7 @@ describe("ダークモード全体追従（subtask 2451）", () => {
       0,
       boardCss.indexOf("@media (prefers-color-scheme: dark)"),
     );
-    const start = light.indexOf(":where(div:has(> main > .hdot-home)");
+    const start = light.indexOf(":where(.bplus-board,");
     const block = light.slice(start, light.indexOf("}", start));
     expect(block).toContain("--bg: #efefec;");
     expect(block).toContain("--card: #f8f8f6;");

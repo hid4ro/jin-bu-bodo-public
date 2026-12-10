@@ -6,7 +6,7 @@
 // 全文一覧シートが直接開くようになったため、タイトル一覧の
 // 二重表示として subtask 2039（2026-11-30 本人指示）で撤去した。
 import type { ReactNode } from "react";
-import { isoDateKey, isoTime, localDateKey } from "./todayPlans";
+import { instantDateKey, instantTime, tokyoDateKey } from "./todayPlans";
 
 export type CompactReportInput = {
   id: number;
@@ -15,22 +15,25 @@ export type CompactReportInput = {
   report_updated_at: string | null;
 };
 
-/** 報告が今日のものかどうか（保存値の日付部分で判定）。 */
+/** 報告が今日のものかどうか（東京の暦日で判定）。report_updated_at
+    はサーバーが toISOString()（UTC）で返す instant なので、文字列
+    から直接読まず instantDateKey で東京の暦日に直す（2026-12-01
+    本人指摘の 9 時間ずれ修正）。 */
 export function isReportToday(item: CompactReportInput, now: Date): boolean {
-  const d = isoDateKey(item.report_updated_at);
-  return d != null && d === localDateKey(now);
+  const d = instantDateKey(item.report_updated_at);
+  return d != null && d === tokyoDateKey(now);
 }
 
-/** 報告日時の短い表示。今日なら HH:MM、今日以外なら M/D HH:MM、
-// 日時が無ければ null。 */
+/** 報告日時の短い表示（東京）。今日なら HH:MM、今日以外なら
+    M/D HH:MM、日時が無ければ null。 */
 export function formatReportTime(
   item: CompactReportInput,
   now: Date,
 ): string | null {
-  const d = isoDateKey(item.report_updated_at);
+  const d = instantDateKey(item.report_updated_at);
   if (d == null) return null;
-  const time = isoTime(item.report_updated_at);
-  if (d === localDateKey(now)) return time;
+  const time = instantTime(item.report_updated_at);
+  if (d === tokyoDateKey(now)) return time;
   const [, mo, day] = d.split("-");
   const suffix = time != null ? ` ${time}` : "";
   return `${Number(mo)}/${Number(day)}${suffix}`;

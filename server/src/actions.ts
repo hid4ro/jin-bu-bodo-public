@@ -2,9 +2,9 @@
 //
 // Muse keeps this board current as work progresses: createItem /
 // updateItem / deleteItem are the write path, listItems is what the
-// dashboard renders. seedInitialItems imports the bundled sample items
-// when the board is empty; it is a no-op once any item exists, so it
-// never overwrites later edits.
+// dashboard renders. seedInitialItems imports the snapshot the user handed
+// over when the board was created (2026-11-16); it is a no-op once any
+// item exists, so it never overwrites later edits.
 
 import {
 defineAction,
@@ -31,6 +31,7 @@ import {
 import type { BatchItem } from "drizzle-orm/batch";
 import type { LibSQLDatabase } from "drizzle-orm/libsql";
 import * as schema from "./schema";
+import { adoptLesson, caseLessons, learningBoard, lessonsForSubtask, recordCompletionRedo } from "./learningLoop";
 import { boardProgressShape, estimateAtStart, insertStepPlan, readBoardProgress, stepPlan, stepTitle, writeStepPlan } from "./subtaskBoardProgress";
 import {
   planQueueStart,
@@ -49,6 +50,13 @@ import {
   feasibleReorderInsertionIndices,
   isReorderTendencyUsable,
 } from "./reorderProposal";
+import {
+  cancelCompletion,
+  getCompletionLedger,
+  recordCompletionForSubtask,
+  reconcileCompletionLedger,
+  registerCompletionReport,
+} from "./completionLedger";
 
 // Shared identity for the display and the activity reset of known aliases.
 // Codex先生はぴーたんとは別の人（2026-11-20、subtask 735。本人が
@@ -103,7 +111,7 @@ const waitingRoleEnum = z.enum(["confirmation", "parallel"]);
 // subtask 1046 以降は、再確認の自動掲載の照合でも「対象環境が
 // このボード自身（self）の場合の現行版」として使う（稼働中の
 // プロセスのこの定数こそが、本人が開く稼働版の版そのもの）。
-export const CLIENT_BUILD_ID = "20261208-darkmode-2451";
+export const CLIENT_BUILD_ID = "20261209-grandchildren-2483fdc";
 
 // alt_routes の保存形（2026-11-19）：他に使えた経路の配列を、重複を
 // 除いて JSON 配列文字列にする。null / undefined は未記録（null）。
@@ -279,8 +287,8 @@ const autoWorkingShape = z.object({
 });
 
 // プレゼンスの鮮度（ミリ秒）：書き手（委託漏れ照合は約5分間隔）
-// がこの間隔より長くハートビートを欠いたら、実働は終わったもの
-// として listSummary から落とす。照合2回分＋余裕を見た15分。
+// がこの間隔より長くハートビートを欠いたら「稼働確認済み」と
+// はみなさない。照合2回分＋余裕を見た15分。
 const WORK_PRESENCE_TTL_MS = 15 * 60_000;
 
 // 稼働未確認の保持上限（ミリ秒、第2ゲーム最終仕様の項目4）：
@@ -326,7 +334,30 @@ const waitingSurfaceShape = z.object({
   message: z.string().nullable(),
 });
 
+const lessonRefShape = z.object({ id: z.number(), text: z.string() });
+const lessonText = z.string().trim().min(1).max(120);
+const lessonScope = z.array(z.string().trim().min(1));
+const learningBoardShape = z.object({
+  weekStart: z.number(),
+  redoneSubtaskIds: z.array(z.number()),
+  weeks: z.array(z.object({ ratio: z.number().nullable(), added: z.boolean() })),
+  numbers: z.object({
+    replyMinutes: z.number().nullable(), pauses: z.number(), estimateDelta: z.number().nullable(),
+  }),
+  failures: z.array(z.object({
+    id: z.number(), title: z.string(), item: z.string(), person: z.string().nullable(),
+    draft: z.string().nullable(), recovery: z.string().nullable(),
+  })),
+  lessons: z.array(lessonRefShape.extend({
+    status: z.enum(["active", "retired"]), source: z.string().nullable(),
+    categories: lessonScope, workTypes: lessonScope, keywords: lessonScope,
+    used: z.number(), recurred: z.number(), cases: z.array(z.string()),
+    signal: z.enum(["様子見", "再発あり", "効いてる"]),
+  })),
+});
+
 const startWorkResponse = z.object({
+  lessons: z.array(lessonRefShape),
   ok: z.boolean(),
   subtask_id: z.number().nullable(),
   item_id: z.number(),
@@ -8047,6 +8078,11 @@ export const Actions = {
     }),
     response: z.object({
       items: z.array(summaryItemShape),
+      active_delegations: z.array(z.object({
+        id: z.number(),
+        itemId: z.number(),
+        subtaskId: z.number(),
+      })).optional(),
       today_progress: z.object({ hands: z.array(z.number()), done: z.number(), start_at: z.number() }).optional(),
       activities: z.array(activityShape),
       action_groups: z.array(actionGroupShape),
@@ -8366,11 +8402,11 @@ export const Actions = {
         .slice(0, 8);
 
       // 自動作業中プレゼンス（subtask 2056）：終了しておらず、
-      // ハートビートが保持上限（30分）以内で、案件に紐づく行だけ
-      // を返す。TTL（15分）を超えた行は stale として区別する
-      // （第2ゲーム最終仕様の項目4）。鮮度の基準はサーバー時刻
-      // （書き手もサーバー時刻で打つ）。案件が実在しない行は、
-      // タイルの出し先が無いため落とす。
+      // ハートビートが保持上限（30分）以内で、案件に紐づく行を
+      // 返す。鮮度の基準はサーバー時刻（書き手もサーバー時刻で
+      // 打つ）。案件が実在しない行は、タイルの出し先が無いため
+      // 落とす。TTL（15分）を超えた行は消さず stale=true（稼働
+      // 未確認）で返す（item 291、第2ゲーム最終仕様の項目4）。
       const presenceNowMs = Date.now();
       const presenceRows = await db
         .select()
@@ -8415,8 +8451,19 @@ export const Actions = {
           stale: presenceNowMs - p.heartbeatAtMs > WORK_PRESENCE_TTL_MS,
         }));
 
+      const activeDelegations = await db.select({
+        id: schema.delegationRecords.id,
+        itemId: schema.subtasks.itemId,
+        subtaskId: schema.subtasks.id,
+      })
+        .from(schema.delegationRecords)
+        .innerJoin(schema.subtasks, eq(schema.delegationRecords.subtaskId, schema.subtasks.id))
+        .where(and(eq(schema.delegationRecords.state, "active"), eq(schema.subtasks.done, 0)))
+        .orderBy(asc(schema.delegationRecords.registeredAtMs), asc(schema.delegationRecords.id));
+
       return {
         items,
+        active_delegations: activeDelegations,
         today_progress: progress.today,
         activities: actRows.map((a) => ({
           name: a.name,
@@ -10110,6 +10157,106 @@ export const Actions = {
     },
   }),
 
+  lessonsFor: defineAction({
+    description: "Returns up to five active lessons for the subtask and records each read once.",
+    request: z.object({ subtaskId: z.number().int().positive() }),
+    response: z.array(lessonRefShape),
+    async handler(ctx: Ctx, args: { subtaskId: number }) {
+      const lessons = await lessonsForSubtask(ctx.db(), args.subtaskId);
+      if (lessons.length) ctx.invalidateQueries();
+      return lessons;
+    },
+  }),
+
+  getLearningBoard: defineAction({
+    description: "Returns the board’s weekly first-pass figures, unadopted failures and lesson ledger.",
+    request: z.object({}),
+    response: learningBoardShape,
+    async handler(ctx: Ctx) {
+      return learningBoard(ctx.db());
+    },
+  }),
+
+  adoptLesson: defineAction({
+    description: "Adds one lesson from a recorded first-pass failure.",
+    request: z.object({ subtaskId: z.number().int().positive(), text: lessonText }),
+    response: z.object({ id: z.number() }),
+    async handler(ctx: Ctx, args: { subtaskId: number; text: string }) {
+      const lesson = await adoptLesson(ctx.db(), args.subtaskId, args.text);
+      ctx.invalidateQueries();
+      return lesson;
+    },
+  }),
+
+  editLesson: defineAction({
+    description: "Updates lesson text and matching scopes, or retires a lesson.",
+    request: z.discriminatedUnion("kind", [
+      z.object({ kind: z.literal("edit"), id: z.number().int().positive(), text: lessonText,
+        categories: lessonScope, workTypes: lessonScope, keywords: lessonScope }),
+      z.object({ kind: z.literal("retire"), id: z.number().int().positive() }),
+    ]),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx: Ctx, args: { kind: "retire"; id: number } | {
+      kind: "edit"; id: number; text: string; categories: string[]; workTypes: string[]; keywords: string[];
+    }) {
+      const db: LibSQLDatabase<typeof schema> = ctx.db();
+      const updatedAt = Date.now();
+      const patch = args.kind === "retire" ? { status: "retired" as const, retiredAt: updatedAt }
+        : { text: args.text, scopeCategories: args.categories,
+          scopeWorkTypes: args.workTypes, scopeKeywords: args.keywords };
+      const rows = await db.update(schema.lessons).set({ ...patch, updatedAt })
+        .where(and(eq(schema.lessons.id, args.id), eq(schema.lessons.status, "active")))
+        .returning({ id: schema.lessons.id });
+      if (rows.length) ctx.invalidateQueries();
+      return { ok: rows.length > 0 };
+    },
+  }),
+
+  recordCompletionRedo: defineAction({
+    description: "Marks a completed subtask as a first-pass failure during completion review.",
+    request: z.object({ itemId: z.number().int().positive(), subtaskId: z.number().int().positive() }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx: Ctx, args: { itemId: number; subtaskId: number }) {
+      const result = await recordCompletionRedo(ctx.db(), args.itemId, args.subtaskId);
+      if (result.ok) ctx.invalidateQueries();
+      return result;
+    },
+  }),
+
+  getBoardCaseHistory: defineAction({
+    description: "Recorded confirmation requests and replies, and next steps cleared by a completed subtask, for one board case.",
+    request: z.object({ item_id: z.number().int().positive() }),
+    response: z.object({
+      requests: z.array(z.object({ id: z.string(), at: z.string(), text: z.string().nullable() })),
+      replies: z.array(z.object({ id: z.string(), at: z.string(), kind: z.enum(["done", "redo"]), comment: z.string().nullable() })),
+      next_steps: z.array(z.object({ id: z.number(), at: z.string(), text: z.string() })),
+      lessons: z.array(lessonRefShape),
+    }),
+    async handler(ctx: Ctx, args: { item_id: number }) {
+      const db: LibSQLDatabase<typeof schema> = ctx.db();
+      const requests = schema.waitingRequests;
+      const replies = schema.waitingOperations;
+      const clears = schema.nextStepClears;
+      const [requestRows, replyRows, nextSteps, lessons] = await Promise.all([
+        db.select({ id: requests.requestId, at: requests.createdAt, text: requests.instruction })
+          .from(requests).where(and(eq(requests.itemId, args.item_id),
+            or(isNotNull(requests.publishedAt), eq(requests.state, "resolved")))),
+        db.select({ id: replies.operationId, at: replies.createdAt, kind: replies.kind, comment: replies.comment })
+          .from(replies).where(eq(replies.itemId, args.item_id)),
+        db.select({ id: clears.id, at: clears.clearedAt, text: clears.oldNextStep })
+          .from(clears).where(eq(clears.itemId, args.item_id))
+          .orderBy(desc(clears.clearedAt), desc(clears.id)),
+        caseLessons(db, args.item_id),
+      ]);
+      return {
+        requests: requestRows.map((row) => ({ ...row, at: row.at.toISOString() })),
+        replies: replyRows.map((row) => ({ ...row, at: row.at.toISOString() })),
+        lessons,
+        next_steps: nextSteps.map((row) => ({ ...row, at: new Date(row.at).toISOString() })),
+      };
+    },
+  }),
+
   listItemDetail: defineAction({
     description:
       "Full subtask details (and files) for ONE progress-board item. The board client no longer calls this (listSummary now carries every item's full subtask list so expansions render instantly); kept for callers that need just one item's details without the whole board. Also returns latest_waiting_response (item 139 subtask 1818): the most recently resolved confirmation request's response — kind (done/redo), the response comment (a 「済み」 comment lives only in waiting_operations.comment; this is the agent-side read-back path after resolution), and the resolution time; null when no response has resolved yet.",
@@ -11272,6 +11419,7 @@ export const Actions = {
         patch: Partial<z.infer<typeof startWorkResponse>>,
       ): z.infer<typeof startWorkResponse> => ({
         ok: false,
+        lessons: [],
         subtask_id: null,
         item_id: args.item_id,
         people: args.people,
@@ -13112,12 +13260,14 @@ export const Actions = {
           );
         }
 
+        const lessons = subtaskId == null ? [] : await lessonsForSubtask(db, subtaskId);
         ctx.invalidateQueries();
         await refreshPrioritySnapshot(ctx);
         return {
           kind: "final",
           response: {
             ok: true,
+            lessons,
             subtask_id: subtaskId,
             item_id: args.item_id,
             people: args.people,
@@ -13260,15 +13410,17 @@ export const Actions = {
   continueSubtask: defineAction({
     description: "Confirms that a started subtask is continuing.",
     request: z.object({ id: z.number().int().positive() }),
-    response: z.object({ ok: z.boolean() }),
+    response: z.object({ ok: z.boolean(), lessons: z.array(lessonRefShape) }),
     async handler(ctx, args) {
-      const rows = await ctx.db<typeof schema>().update(schema.subtasks)
+      const db = ctx.db<typeof schema>();
+      const rows = await db.update(schema.subtasks)
         .set({ contentUpdatedAt: new Date() })
         .where(and(eq(schema.subtasks.id, args.id), eq(schema.subtasks.done, 0),
           isNull(schema.subtasks.pausedAt), sql`stage <> 'todo'`))
         .returning({ id: schema.subtasks.id });
+      const lessons = rows.length ? await lessonsForSubtask(db, args.id) : [];
       if (rows.length > 0) ctx.invalidateQueries();
-      return { ok: rows.length > 0 };
+      return { ok: rows.length > 0, lessons };
     },
   }),
 
@@ -13308,6 +13460,7 @@ export const Actions = {
       recovery_method: recoveryMethodEnum.nullable().optional(),
       failure_outcome: failureOutcomeEnum.nullable().optional(),
       recovery_detail: z.string().nullable().optional(),
+      lesson_draft: z.string().trim().max(120).nullable().optional(),
       // 比較のための着手時記録（2026-11-19、検証タブ統計改善）：既存
       // フィールドと同じ流儀（キーがある時だけ変更、null でクリア可）。
       // alt_routes は経路名の配列で受け、重複を除いて JSON 配列文字列
@@ -13332,6 +13485,7 @@ export const Actions = {
     }),
     response: z.object({
       ok: z.literal(true),
+      lessons: z.array(lessonRefShape),
       // 確認サブタスクの対応待ち掲載結果（subtask 1319、高3）。
       waiting_surface: waitingSurfaceShape.optional(),
     }),
@@ -13340,7 +13494,7 @@ export const Actions = {
       privileged.readRecheckSpaceIdentity,
       privileged.readRecheckClientBuildId,
     ],
-    async handler(ctx, args): Promise<{ ok: true }> {
+    async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       // 計画的な中断・再開（2026-11-19、item 97 / subtask 388、
       // Codex先生の推奨案）：pause_at / resume_at が送られた保存は
@@ -13462,9 +13616,10 @@ export const Actions = {
         // 1019）：中断は blocked、再開は startable への遷移なの
         // で、通常保存と同じ維持処理を通す。
         await maintainHomeworkReadyAt(ctx, args.id);
+        const lessons = args.resume_at !== undefined ? await lessonsForSubtask(db, args.id) : [];
         ctx.invalidateQueries();
         await refreshPrioritySnapshot(ctx);
-        return { ok: true };
+        return { ok: true as const, lessons };
       }
       // 書き込み時点照合と再試行（2026-11-18、Codex先生のレビュー
       // 第5ラウンド指摘1＋第7ラウンド指摘1）：done / start_at を
@@ -13489,6 +13644,7 @@ export const Actions = {
       // 「残りが本人の確認だけになった案件の自動対応待ち移行」の
       // 評価へ渡す（競合で再試行した場合は、最終的に確定した試行の
       // 判定だけが残るよう、試行のたびに上書きする）。
+      let startedWork = false;
       let completionTransitionItemId: number | null = null;
       // item 139 subtask 1244：保存が確定したサブタスクの親案件
       // （完了遷移でなくても）。保存後の再評価はこの ID で行う。
@@ -13607,6 +13763,7 @@ export const Actions = {
           patch.failureOutcome = args.failure_outcome;
         if (args.recovery_detail !== undefined)
           patch.recoveryDetail = args.recovery_detail;
+        if (args.lesson_draft !== undefined) patch.lessonDraft = args.lesson_draft;
         if (args.work_type !== undefined) patch.workType = args.work_type;
         if (args.initial_route !== undefined)
           patch.initialRoute = args.initial_route;
@@ -13785,6 +13942,7 @@ export const Actions = {
           "recoveryMethod",
           "failureOutcome",
           "recoveryDetail",
+          "lessonDraft",
           "workType",
           "initialRoute",
           "altRoutes",
@@ -13883,6 +14041,7 @@ export const Actions = {
           //   たら、記録時点である書き込み時刻を優先する。
           // - 中断（pause_at 経路）では変更せず、再開（resume_at
           //   経路）では再開時刻へそろえる。完了では変更しない。
+          startedWork = Boolean(existing && !wasStarted && isStarted);
           if (existing) {
             const progressChanged = (
               [
@@ -14334,6 +14493,7 @@ export const Actions = {
           "updateSubtask: 他の操作との競合が解消せず、保存を確定できませんでした（読み取り後に done / start_at / 版トークンが変わり続けています）。状態は変更していません",
         );
       }
+      const lessons = outcome === "saved" && startedWork ? await lessonsForSubtask(db, args.id) : [];
       if (outcome === "saved") {
         // guide42（2026-11-20、item 162）＋ item 139 subtask 1244：
         // 保存が確定したら、完了遷移に限らず親案件を評価し、残り
@@ -14377,6 +14537,24 @@ export const Actions = {
         // 拾う。照合の失敗で完了の保存は失敗にしない。
         if (completionTransitionItemId != null) {
           await processRecheckPlansForCompletedSubtask(ctx, args.id);
+        }
+        // 完了実績台帳への記録（item 292 subtask 2148、2026-12-02、
+        // 第4ゲーム最終仕様の第1フェーズ）：この保存で完了へ遷移
+        // したサブタスクの「完了した事実」を台帳へ残す。再確認の
+        // 起動と同じく、台帳記録の失敗で完了の保存は失敗にしな
+        // い（欠けた分は reconcileCompletionLedger の自動補記が
+        // 回収する。前提6の回復処理が正の経路）。記録は冪等で、
+        // 同じ完了イベントの再処理では二重に増えない。
+        if (completionTransitionItemId != null) {
+          try {
+            await recordCompletionForSubtask(
+              db as unknown as LibSQLDatabase<typeof schema>,
+              args.id,
+              { origin: "通常", now: new Date() },
+            );
+          } catch {
+            // 台帳記録の失敗は完了の保存を止めない（自動補記で回収）。
+          }
         }
         // subtask 1316／1319：この保存で確認サブタスクになった
         // ／再開されたサブタスクは、対応待ち一覧への掲載を照合
@@ -14470,6 +14648,7 @@ export const Actions = {
       }
       return {
         ok: true as const,
+        lessons,
         ...(waitingSurfaceResult
           ? { waiting_surface: waitingSurfaceResult }
           : {}),
@@ -14478,7 +14657,7 @@ export const Actions = {
   }),
   importFailureCauses: defineAction({
     description:
-      "One-time server-side import of sample failure classifications for first-pass-failed completed subtasks: subtask id → (failure cause, recovery method, failure outcome). Sets all three fields to the sample values; rows already matching are left untouched, so re-running is a no-op. Returns how many rows were updated, how many already matched, and how many mapped ids were not found.",
+      "One-time server-side import of the FINAL 2026-11-18 classification of first-pass-failed completed subtasks: subtask id → (failure cause, recovery method, failure outcome) from the 「全30件の最終対応表」 in failure_cause_classification_20261118.md (deep-dive reclassification of the 11 不明 rows and the recovery-method pass included). Sets all three fields to the final values, overwriting the earlier pre-deep-dive import; rows already matching are left untouched, so re-running is a no-op. Returns how many rows were updated, how many already matched, and how many mapped ids were not found.",
     request: z.object({}),
     response: z.object({
       updated: z.number(),
@@ -14486,15 +14665,52 @@ export const Actions = {
       not_found: z.number(),
     }),
     async handler(ctx) {
-      // サンプル分類表。最終結果が「成功」の行は failure_outcome = null
-      // （成功した場合は NULL、という列の意味どおり）。
+      // 全30件の最終対応表（2026-11-18）。原因は深掘り再分類後の最終値、
+      // リカバリ方法は19件分の分類＋深掘り11件分の併記を統合したもの。
+      // 最終結果が「成功」の行は failure_outcome = null（成功した場合は
+      // NULL、という列の意味どおり）。
+      // 「結局ダメだった」3件は recovery_method = null のまま
+      // failure_outcome で表す：262（版ごと納品されず次版へ）＝打ち切り、
+      // 298（残りを別案件 item 81 へ切り出し）＝別案変更、
+      // 193（投稿先サイトに接続できず未投稿）＝対象消滅。
+      // 原因「不明」（201・237）とリカバリ「不明」（201・102・64・63・
+      // 104）は、未記録（NULL）と区別できるよう明示値で入れる。
+      // 245 のリカバリは対応表の「その他（継続・再試行で完遂）」＝
+      // enum の「その他」。
       type Cause = z.infer<typeof failureCauseEnum>;
       type Recovery = z.infer<typeof recoveryMethodEnum> | null;
       type Outcome = z.infer<typeof failureOutcomeEnum> | null;
       const mapping: Array<[number, Cause, Recovery, Outcome]> = [
-        [1, "検品での差し戻し", "手順・やり方を変えた", null],
-        [2, "外部ツールの挙動", "仕様やツールを直した", null],
-        [3, "通信・タイムアウト", null, "打ち切り"],
+        [72, "検品での差し戻し", "仕様やツールを直した", null],
+        [77, "検品での差し戻し", "手順・やり方を変えた", null],
+        [93, "外部ツールの挙動", "仕様やツールを直した", null],
+        [180, "相手側の状態変化", "本人が引き取った", null],
+        [200, "依頼・前提の不足", "依頼・前提を直した", null],
+        [201, "不明", "不明", null],
+        [214, "相手側の状態変化", "手順・やり方を変えた", null],
+        [215, "外部ツールの挙動", "本人が引き取った", null],
+        [218, "検品での差し戻し", "手順・やり方を変えた", null],
+        [223, "外部ツールの挙動", "手順・やり方を変えた", null],
+        [252, "外部ツールの挙動", "依頼・前提を直した", null],
+        [289, "みゅーちゃんの判断ミス", "手順・やり方を変えた", null],
+        [290, "外部ツールの挙動", "手順・やり方を変えた", null],
+        [291, "検品での差し戻し", "依頼・前提を直した", null],
+        [293, "検品での差し戻し", "手順・やり方を変えた", null],
+        [237, "不明", "手順・やり方を変えた", null],
+        [298, "依頼・前提の不足", null, "別案変更"],
+        [102, "外部ツールの挙動", "不明", null],
+        [64, "検品での差し戻し", "不明", null],
+        [25, "外部ツールの挙動", "経路・担当を変えた", null],
+        [63, "検品での差し戻し", "不明", null],
+        [104, "外部ツールの挙動", "不明", null],
+        [98, "みゅーちゃんの判断ミス", "仕様やツールを直した", null],
+        [150, "検品での差し戻し", "仕様やツールを直した", null],
+        [196, "通信・タイムアウト", "経路・担当を変えた", null],
+        [262, "検品での差し戻し", null, "打ち切り"],
+        [296, "外部ツールの挙動", "手順・やり方を変えた", null],
+        [74, "みゅーちゃんの判断ミス", "仕様やツールを直した", null],
+        [193, "通信・タイムアウト", null, "対象消滅"],
+        [245, "外部ツールの挙動", "その他", null],
       ];
       const db = ctx.db<typeof schema>();
       let updated = 0;
@@ -15579,7 +15795,7 @@ export const Actions = {
 
   createWaitingRequest: defineAction({
     description:
-      "Creates a user request (確認依頼) directly on an item, WITHOUT moving the item into 対応待ち status (対応待ち判定リファイン実装1, item 139 subtask 974, 2026-11-22, Codex先生の設計). Listing is decided per request, not per item: the request is born unpublished (未納品) unless `publish: true` is passed, and an unpublished request never appears in the user's 対応待ち list even though its waiting_requests record is open; publish it with publishWaitingRequest once the target build/object is actually delivered and the user can act immediately. The item's own status, rank and remaining agent-side subtasks are untouched — a published request is listed even while the parent item still has agent work left. The request carries its payload on the record itself: instruction （本人にしてほしいこと）, target_label （対象物・確認先）, target_version （対象の版/デプロイID), prerequisites （着手に必要なもの）, done_criteria （何をもって「済」とするか）. The record stands alone: items.waiting_request_id is NOT set (migration 0025's invariant allows that column only while status is 対応待ち), so the request is linked only by waiting_requests.item_id; if the item later enters 対応待ち through the legacy path and a fresh request id is issued, migration 0055's close trigger closes this standalone request as superseded (open stays at most one per item). The 済み/やり直し response actions (markWaitingDone / requestWaitingRedo) answer a standalone request too (item 139 subtask 975, 2026-11-22): they match on the request ID + target version against the waiting_requests record (open and published), not on items.waiting_request_id + 対応待ち status. Guards: the item must exist and must not already have an open request record (an item in 対応待ち always has one); any violation fails the call and changes nothing. At most one open request per item is also guaranteed by the DB itself (migration 0056's partial unique index, subtask 1055), so a concurrent create that slips past the read check fails on the INSERT and is reported with the same already-exists error. SUBTASK 1067 (2026-11-22): `target_subtask_id` optionally binds the request to one subtask of the item (validated to belong to the item); a standalone 「済み」 completes only that subtask, and a request without a binding completes no subtask.",
+      "Creates a user request (確認依頼) directly on an item, WITHOUT moving the item into 対応待ち status (対応待ち判定リファイン実装1, item 139 subtask 974, 2026-11-22, Codex先生の設計). Listing is decided per request, not per item: the request is born unpublished (未納品) unless `publish: true` is passed, and an unpublished request never appears in the user's 対応待ち list even though its waiting_requests record is open; publish it with publishWaitingRequest once the target build/object is actually delivered and the user can act immediately. The item's own status, rank and remaining agent-side subtasks are untouched — a published request is listed even while the parent item still has agent work left. The request carries its payload on the record itself: instruction （本人にしてほしいこと）, target_label （対象物・確認先）, target_version （対象の版/デプロイID), prerequisites （着手に必要なもの）, done_criteria （何をもって「済」とするか）. The record stands alone: items.waiting_request_id is NOT set (migration 0025's invariant allows that column only while status is 対応待ち), so the request is linked only by waiting_requests.item_id; if the item later enters 対応待ち through the legacy path and a fresh request id is issued, migration 0055's close trigger closes this standalone request as superseded (open stays at most one per item). The 済み/やり直し response actions (markWaitingDone / requestWaitingRedo) answer a standalone request too (item 139 subtask 975, 2026-11-22): they match on the request ID + target version against the waiting_requests record (open and published), not on items.waiting_request_id + 対応待ち status. Guards: the item must exist and must not already have an open request record (an item in 対応待ち always has one); any violation fails the call and changes nothing. At most one open request per item is also guaranteed by the DB itself (migration 0056's partial unique index, subtask 1055), so a concurrent create that slips past the read check fails on the INSERT and is reported with the same already-exists error. SUBTASK 1067 (2026-11-22): `target_subtask_id` optionally binds the request to one subtask of the item (validated to belong to the item); a standalone 「済み」 completes only that subtask, and a request without a binding completes no subtask. DEDUP (第1ゲーム最終仕様 項目2＋論点A, subtask 2146): pass `dedup_key` (an origin-independent identifier built from item id / deliverable id / target version / action kind; use a trial number in the key when a genuine re-check must be a separate request) and a repeat call with the same key while that request is still open returns the EXISTING request_id with deduplicated=true instead of failing — filling only fields that are still empty on the existing record and never overwriting meaning-defining fields (target_version / target_subtask_id mismatches fail as conflicts). The key is unique only while open (migration 0078 partial unique index), so the same key creates a fresh request after the previous one is resolved.",
     request: z.object({
       item_id: z.number().int().positive(),
       instruction: z.string().nullable().optional(),
@@ -15609,16 +15825,36 @@ export const Actions = {
         .nullable()
         .optional(),
       publish: z.boolean().optional(),
+      // 冪等キー（第1ゲーム最終仕様 項目2＋論点A、item 139 subtask
+      // 2146 フェーズ1、2026-12-02）：発生経路によらない識別子
+      // （案件ID・成果物ID・対象バージョン・アクション種別を基本
+      // とし、再確認が正当に必要な場合は試行番号などで別依頼と
+      // して識別する）。同じキーの open 依頼が既にある場合は新規
+      // 作成せず、既存の request_id を deduplicated=true で返し、
+      // 未入力項目だけを補完する（既存IDの維持と、意味を決める
+      // 項目＝対象バージョン・確認対象の上書き禁止は論点A）。
+      // キーは open の間だけ一意（migration 0078）で、解決後の
+      // 再利用は新規作成になる。省略時は従来どおり（open が
+      // 既にあればエラー）。
+      // trim してから長さを見る：空白だけのキーは未入力同然
+      // なので検証で弾く（sub 2202 のレビュー修正）。
+      dedup_key: z.string().trim().min(1).max(500).nullable().optional(),
     }),
     response: z.object({
       ok: z.literal(true),
       request_id: z.string(),
       published: z.boolean(),
+      deduplicated: z.boolean(),
     }),
     async handler(
       ctx,
       args,
-    ): Promise<{ ok: true; request_id: string; published: boolean }> {
+    ): Promise<{
+      ok: true;
+      request_id: string;
+      published: boolean;
+      deduplicated: boolean;
+    }> {
       const db = ctx.db<typeof schema>();
       const itemRows = await db
         .select({ id: schema.items.id })
@@ -15627,22 +15863,6 @@ export const Actions = {
         .limit(1);
       if (!itemRows[0])
         throw new Error("createWaitingRequest: 案件が存在しません");
-      const openRows = await db
-        .select({ id: schema.waitingRequests.id })
-        .from(schema.waitingRequests)
-        .where(
-          and(
-            eq(schema.waitingRequests.itemId, args.item_id),
-            eq(schema.waitingRequests.state, "open"),
-          ),
-        )
-        .limit(1);
-      if (openRows[0]) {
-        throw new Error(
-          "createWaitingRequest: この案件には既に未解決の確認依頼があります。状態は変更しませんでした",
-        );
-      }
-      const requestId = newWaitingRequestId();
       const now = new Date();
       const publish = args.publish === true;
       // 構造化質問の保存形（JSON）：{text, options, allowFreeText}。
@@ -15666,6 +15886,147 @@ export const Actions = {
             ? args.questions[0]!.text
             : `質問が${args.questions.length}件あります：${args.questions.map((q) => q.text).join("／")}`
           : null);
+      // 冪等マージ（第1ゲーム最終仕様 項目2＋論点A、item 139
+      // subtask 2146 フェーズ1）：同じ dedup_key の open 依頼への
+      // 再登録は新規作成せず、先に作られた既存IDを絶対に維持して
+      // 未入力（NULL）の項目だけを補完する。意味を決める項目
+      // （対象バージョン・確認対象）は、値が食い違う場合はもち
+      // ろん、既存が未入力で後から指定が来た場合も後発情報で
+      // 変えず、競合エラーにする。掲載は publish=true のとき
+      // だけ行い、対象付き依頼は掲載時点の資格照合
+      // （publishWaitingRequest と同じ assertWaitingTargetEligible）
+      // を通す。掲載済みの本文・タイトルは上書きしない（補完は
+      // 未入力項目だけなので、掲載済みの依頼文は触らない）。
+      const mergeDedupedRequest = async (
+        existing: typeof schema.waitingRequests.$inferSelect,
+      ): Promise<{
+        ok: true;
+        request_id: string;
+        published: boolean;
+        deduplicated: true;
+      }> => {
+        if (
+          (args.target_version ?? null) !== existing.targetVersion ||
+          (args.target_subtask_id ?? null) !== existing.targetSubtaskId
+        ) {
+          throw new Error(
+            "createWaitingRequest: 同じ冪等キーで対象バージョンまたは確認対象が異なる依頼が既にあります。状態は変更しませんでした",
+          );
+        }
+        const patch: {
+          instruction?: string;
+          targetLabel?: string;
+          prerequisites?: string;
+          doneCriteria?: string;
+          questions?: string;
+          publishedAt?: Date;
+          updatedAt?: Date;
+        } = {};
+        // 空文字 "" は未入力として扱う（sub 2202 のレビュー修
+        // 正）："" で作られた項目は「入力済み」にならず、後か
+        // らの補完で埋められる。逆に "" の後発情報では埋めない。
+        const isUnfilled = (v: string | null | undefined): boolean =>
+          v == null || v === "";
+        if (isUnfilled(existing.instruction) && !isUnfilled(effectiveInstruction))
+          patch.instruction = effectiveInstruction!;
+        if (isUnfilled(existing.targetLabel) && !isUnfilled(args.target_label))
+          patch.targetLabel = args.target_label!;
+        if (isUnfilled(existing.prerequisites) && !isUnfilled(args.prerequisites))
+          patch.prerequisites = args.prerequisites!;
+        if (isUnfilled(existing.doneCriteria) && !isUnfilled(args.done_criteria))
+          patch.doneCriteria = args.done_criteria!;
+        if (isUnfilled(existing.questions) && !isUnfilled(questionsJson))
+          patch.questions = questionsJson!;
+        let published = existing.publishedAt != null;
+        if (publish && !published) {
+          if (existing.targetSubtaskId != null) {
+            const [sub] = await db
+              .select({
+                done: schema.subtasks.done,
+                waitingRole: schema.subtasks.waitingRole,
+              })
+              .from(schema.subtasks)
+              .where(eq(schema.subtasks.id, existing.targetSubtaskId))
+              .limit(1);
+            assertWaitingTargetEligible("createWaitingRequest", sub);
+          }
+          patch.publishedAt = now;
+          published = true;
+        }
+        if (Object.keys(patch).length > 0) {
+          patch.updatedAt = now;
+          const updated = await db
+            .update(schema.waitingRequests)
+            .set(patch)
+            .where(
+              and(
+                eq(schema.waitingRequests.id, existing.id),
+                eq(schema.waitingRequests.state, "open"),
+              ),
+            )
+            .returning({ id: schema.waitingRequests.id });
+          if (updated.length === 0) {
+            // 読み取りの直後に解決・終了していた場合は、作り
+            // 直さず失敗させる（既存IDの維持が原則で、勝手に
+            // 別IDの依頼を生やさない）。
+            throw new Error(
+              "createWaitingRequest: 対象の確認依頼は既に解決・終了しています。状態は変更しませんでした",
+            );
+          }
+        }
+        ctx.invalidateQueries();
+        await refreshPrioritySnapshot(ctx);
+        return {
+          ok: true,
+          request_id: existing.requestId,
+          published,
+          deduplicated: true,
+        };
+      };
+      // 冪等キーは案件をまたいで一意（migration 0078 の部分ユ
+      // ニークはテーブル全体が対象）。別案件で同じキーの open
+      // 依頼がある場合は、生の UNIQUE エラーを漏らさずアプリ
+      // 側の衝突エラーにする（sub 2202 のレビュー修正）。
+      const findOpenByDedupKey = async () =>
+        args.dedup_key == null
+          ? []
+          : await db
+              .select()
+              .from(schema.waitingRequests)
+              .where(
+                and(
+                  eq(schema.waitingRequests.state, "open"),
+                  eq(schema.waitingRequests.dedupKey, args.dedup_key),
+                ),
+              )
+              .limit(1);
+      const openRows = await db
+        .select()
+        .from(schema.waitingRequests)
+        .where(
+          and(
+            eq(schema.waitingRequests.itemId, args.item_id),
+            eq(schema.waitingRequests.state, "open"),
+          ),
+        )
+        .limit(1);
+      if (openRows[0]) {
+        if (
+          args.dedup_key != null &&
+          openRows[0].dedupKey === args.dedup_key
+        ) {
+          return await mergeDedupedRequest(openRows[0]);
+        }
+        throw new Error(
+          "createWaitingRequest: この案件には既に未解決の確認依頼があります。状態は変更しませんでした",
+        );
+      }
+      if ((await findOpenByDedupKey())[0]) {
+        throw new Error(
+          "createWaitingRequest: 同じ冪等キーが別の案件の未解決の確認依頼で使われています。状態は変更しませんでした",
+        );
+      }
+      const requestId = newWaitingRequestId();
       // 対象サブタスクの検証（subtask 1067）：渡された場合は、この案件
       // のサブタスクであることを確認する。あわせて対象の資格
       // （未完了かつ waiting_role='confirmation'）も検証する
@@ -15726,6 +16087,7 @@ export const Actions = {
               schema.waitingRequests.doneCriteria,
               schema.waitingRequests.questions,
               schema.waitingRequests.publishedAt,
+              schema.waitingRequests.dedupKey,
             ].map((col) => sql.identifier(col.name)),
             sql`, `,
           );
@@ -15747,7 +16109,8 @@ export const Actions = {
               ${args.prerequisites ?? null},
               ${args.done_criteria ?? null},
               ${questionsJson},
-              ${publish ? now.getTime() : null}
+              ${publish ? now.getTime() : null},
+              ${args.dedup_key ?? null}
             WHERE EXISTS (SELECT 1 FROM ${schema.subtasks} WHERE ${schema.subtasks.id} = ${targetSubtaskId} AND ${schema.subtasks.itemId} = ${args.item_id} AND ${schema.subtasks.done} = 0 AND ${schema.subtasks.waitingRole} = ${"confirmation"})
             RETURNING ${sql.identifier(schema.waitingRequests.id.name)}
           `);
@@ -15773,6 +16136,7 @@ export const Actions = {
             doneCriteria: args.done_criteria ?? null,
             questions: questionsJson,
             publishedAt: publish ? now : null,
+            dedupKey: args.dedup_key ?? null,
           });
         }
       } catch (e) {
@@ -15782,7 +16146,7 @@ export const Actions = {
         // 同じ「既に未解決の確認依頼があります」で失敗させる
         // （レビュー指摘2の修正、subtask 1055）。
         const nowOpen = await db
-          .select({ id: schema.waitingRequests.id })
+          .select()
           .from(schema.waitingRequests)
           .where(
             and(
@@ -15792,15 +16156,37 @@ export const Actions = {
           )
           .limit(1);
         if (nowOpen[0]) {
+          // 並行作成の勝者が同じ冪等キーの依頼だった場合は、
+          // エラーにせず冪等マージで既存IDを返す（項目2：同じ
+          // イベントが複数回届いても重複作成しない）。
+          if (
+            args.dedup_key != null &&
+            nowOpen[0].dedupKey === args.dedup_key
+          ) {
+            return await mergeDedupedRequest(nowOpen[0]);
+          }
           throw new Error(
             "createWaitingRequest: この案件には既に未解決の確認依頼があります。状態は変更しませんでした",
+          );
+        }
+        // 勝者が別案件の同じ冪等キーだった場合も、生の UNIQUE
+        // エラーを漏らさずアプリ側の衝突エラーにする（sub
+        // 2202 のレビュー修正）。
+        if ((await findOpenByDedupKey())[0]) {
+          throw new Error(
+            "createWaitingRequest: 同じ冪等キーが別の案件の未解決の確認依頼で使われています。状態は変更しませんでした",
           );
         }
         throw e;
       }
       ctx.invalidateQueries();
       await refreshPrioritySnapshot(ctx);
-      return { ok: true, request_id: requestId, published: publish };
+      return {
+        ok: true,
+        request_id: requestId,
+        published: publish,
+        deduplicated: false,
+      };
     },
   }),
 
@@ -18663,6 +19049,15 @@ export const Actions = {
               SELECT 1 FROM ${schema.subtasks} s2
               WHERE s2.item_id = ${args.item_id} AND s2.done = 0
             ) AND ${permanentMissionNotComplete} AND ${completedSubtaskInThisResponse} THEN ${"完了"} ELSE ${schema.items.status} END`,
+                // sub 2453: 親を「完了」にする同じ UPDATE で依頼参照も
+                // 外す。対応待ちの案件では waiting_request_id が残った
+                // まま status だけ完了になると migration 0025 の不変
+                // 条件トリガーでバッチ全体が巻き戻り、応答が記録され
+                // ないまま恒久失敗になっていた（item 301 で実発生）。
+                waitingRequestId: sql<string | null>`CASE WHEN NOT EXISTS (
+              SELECT 1 FROM ${schema.subtasks} s2
+              WHERE s2.item_id = ${args.item_id} AND s2.done = 0
+            ) AND ${permanentMissionNotComplete} AND ${completedSubtaskInThisResponse} THEN NULL ELSE ${schema.items.waitingRequestId} END`,
                 updatedAt: now,
                 contentUpdatedAt: now,
               })
@@ -19284,6 +19679,15 @@ export const Actions = {
               SELECT 1 FROM ${schema.subtasks} s2
               WHERE s2.item_id = ${args.item_id} AND s2.done = 0
             ) AND ${permanentMissionNotComplete} AND ${completedSubtaskInThisResponse} THEN ${"完了"} ELSE ${schema.items.status} END`,
+                // sub 2453: 親を「完了」にする同じ UPDATE で依頼参照も
+                // 外す。対応待ちの案件では waiting_request_id が残った
+                // まま status だけ完了になると migration 0025 の不変
+                // 条件トリガーでバッチ全体が巻き戻り、応答が記録され
+                // ないまま恒久失敗になっていた（item 301 で実発生）。
+                waitingRequestId: sql<string | null>`CASE WHEN NOT EXISTS (
+              SELECT 1 FROM ${schema.subtasks} s2
+              WHERE s2.item_id = ${args.item_id} AND s2.done = 0
+            ) AND ${permanentMissionNotComplete} AND ${completedSubtaskInThisResponse} THEN NULL ELSE ${schema.items.waitingRequestId} END`,
                 updatedAt: now,
                 contentUpdatedAt: now,
               })
@@ -19874,32 +20278,119 @@ export const Actions = {
     },
   }),
 
-  // チャットでの応答も、ボードと同じバッチで記録・確定する。
+  // チャット経由の回答で対応待ちを解決する（item 139 subtask
+  // 2337、2026-12-05）。本人の希望（2026-11-19 本人確認事項）：
+  // 対応待ちの「済」「やり直し」は、ボードのボタンからでも
+  // チャットからでも、どちらの経路で回答しても対応待ちから
+  // 外れる形にしたい。しかし markWaitingDone／requestWaitingRedo
+  // は、依頼ID＋対象版＋クライアント発行の操作IDの提示を前提に
+  // 組まれており、チャットで本人が答えただけではメイン側から
+  // 依頼を閉じられなかった（item 297 で実測：本人がチャットで
+  // 回答しても依頼が対応待ちに残り続けた）。
+  // このアクションはチャット経路の入口で、次の形で既存の応答
+  // バッチへそのまま委譲する（解決処理そのものは複製しない）：
+  // - 対象の依頼はサーバー側で特定する。request_id の指定があ
+  //   ればその依頼だけを対象にし、別案件の依頼なら失敗する
+  //   （誤適用防止）。省略時は案件の open な依頼を使う。
+  // - 操作IDは、呼び出し側（メイン）が渡せばそれを使い（同じ
+  //   チャット回答の再送が同じIDで再生になる）、省略時はサー
+  //   バーが `chat-<uuid>` を発行する。発行した操作IDは応答記
+  //   録（waiting_operations）にそのまま残るため、チャット経
+  //   由の解決だと後から判別できる。
+  // - 解決は markWaitingDone／requestWaitingRedo のハンドラを
+  //   そのまま呼ぶ。依頼レコードの resolved 化（応答記録の挿
+  //   入時トリガー）、確認サブタスクの完了、案件のステータス
+  //   復帰、種別とコメントの記録、受け渡し台帳の作成とワー
+  //   カー通知まで、ボードタップ時と完全に同じ処理を通る。
+  //   提示スナップショット（presented_*）は渡さない（チャット
+  //   には「開いた画面」の概念が無く、照合は依頼ID＋対象版を
+  //   サーバー側の現在値でそろえることで足りる）。
+  // - 二重解決は冪等に捌く：対象の依頼が既に resolved なら
+  //   （ボードタップ・先行するチャット回答のいずれでも）、失敗
+  //   にせず already_resolved=true で記録済みの種別・操作ID・
+  //   完了サブタスクを返す。ただし記録済みの種別とチャット回
+  //   答の種別が食い違う場合は、冪等成功に丸めず競合エラーと
+  //   して失敗させる（あいすたんレビュー指摘1、2026-12-05）。
+  //   同じ operation_id のリプレイでも例外にしない：委譲先2
+  //   ハンドラの再生規則は、記録済み操作の種別が違う再送を
+  //   「operation_id は別の応答に使われています」の誤用エ
+  //   ラーにする設計であり（再レビュー低コメント1で実コード
+  //   確認）、種別不一致は操作IDの一致・不一致によらず常に競
+  //   合として失敗させる。委譲先の呼び出しが競合で失敗した場
+  //   合の変換も、
+  //   委譲先が「競合／既解決」を示すエラー（loadAnswerable-
+  //   WaitingRequest の「既に応答済みです」）を返し、かつ再読
+  //   みで依頼が resolved になっている場合だけに限る（指摘
+  //   2）。それ以外の例外（版不一致・未掲載・方式変更・生の制
+  //   約エラー等）は、依頼が resolved になっていても握りつぶ
+  //   さずそのまま投げる。
+  // - 呼び出し側が見た対象版（expected_target_version）を渡せ
+  //   る。渡された場合は対象依頼の現在の対象版と照合し、一
+  //   致しなければ失敗する（裏で版が差し替わった依頼を、見て
+  //   いない版のつもりで解決しない。指摘3）。照合は対象の特
+  //   定直後だけでなく、既解決・再生の結果を返す
+  //   alreadyResolvedResult の中でも行うため、operation_id
+  //   の先行確認や catch の変換から返る経路でも素通りしない
+  //   （再レビュー低コメント2）。
+  // - operation_id が指定された場合は、対象依頼の特定より前
+  //   に応答記録を先に確認する（指摘5）。その操作が既に解決
+  //   済みの依頼にひもづいていれば、その記録済みの結果を返
+  //   す（古い操作IDを、新しく発行された open な依頼へぶつけ
+  //   ない）。
+  // - 解決済みレコードの不整合（解決操作IDが無い、応答記録
+  //   が見つからない）は、空文字や既定種別へのフォールバッ
+  //   クで隠さず明示エラーにする（指摘4）。返却値の status
+  //   と完了サブタスクは、初回・既解決のどちらの経路でも応
+  //   答記録から同じ規則で組み立てる（「済み」は委譲先が初
+  //   回に確定した値を直接返すため、その記録と一致する）。
+  // - 「やり直し」は本人の回答文（comment）が必須（委譲先と
+  //   同じ規則）。「済み」の comment は任意で、本人のチャッ
+  //   ト回答の文面をそのまま渡せば応答記録のコメントに残る。
   resolveWaitingFromChat: defineAction({
     description:
-      "Records the user's chat answer to a waiting request using the same resolution and delivery flow as the board. Supply request_id to pin the request and operation_id to replay the same answer. Without request_id, use the current open request, or the latest request if none is open. A replay must match the recorded kind and comment. An already resolved request accepts a new operation only when its kind matches and any supplied comment is already recorded. A supplied expected_target_version must match the request.",
+      "Resolves a waiting request from the user's chat answer (item 139 subtask 2337): the agent records that the user answered this request in chat with 「済み」 (kind=done) or 「やり直し」 (kind=redo, comment required — the user's own words). The target request is identified server-side (the item's open request, or the exact request_id when given — a request belonging to another item is rejected), an operation id is minted server-side (`chat-<uuid>`, or the caller-supplied one so a re-sent chat answer replays), and the resolution runs through the exact same handlers as the board buttons (markWaitingDone / requestWaitingRedo): the request record resolves via the operation-insert trigger, confirmation subtasks complete, the item's status is restored, the kind and comment are recorded, and the hand-off delivery row wakes the worker — nothing about the board-tap path changes. Idempotent: when the request is already resolved with the SAME recorded kind, the call succeeds with already_resolved=true and returns the recorded kind / operation id / completed subtasks instead of failing; a recorded kind that differs from the requested kind always fails as an explicit conflict — including when the call replays the very operation that resolved it (same operation_id), matching the delegated handlers' own replay rule, which errors on a kind-mismatched reuse of an operation id (「operation_id は別の応答に使われています」). When the caller passes expected_target_version it must match the target request's current target version or the call fails without changing anything — the check also runs on the already-resolved and recorded-replay return paths, not only when identifying the target. A delegated-handler failure is converted to the already-resolved result only when the delegated handler reported the request as already answered AND the request re-reads as resolved; every other failure (version swap, unpublished, mode change, raw constraint errors) is rethrown unchanged. Unpublished requests and other genuine mismatches still fail with the delegated handler's error.",
     request: z.object({
       item_id: z.number().int().positive(),
       kind: z.enum(["done", "redo"]),
+      // 本人のチャット回答の文面。「やり直し」では必須（空・空白
+      // だけは不可）。「済み」では任意で、応答記録のコメントに
+      // そのまま残る。
       comment: z.string().nullable().optional(),
+      // 対象の確認依頼ID。省略時は案件の open な依頼を使う。指
+      // 定した場合はその依頼だけが対象で、別案件の依頼IDは失敗
+      // する。
       request_id: z.string().min(1).nullable().optional(),
+      // 呼び出し側が発行する操作ID。同じチャット回答の再送では
+      // 同じIDを渡すこと（応答記録の再生になる）。省略時はサー
+      // バーが `chat-<uuid>` を発行する。
       operation_id: z.string().min(1).nullable().optional(),
+      // 呼び出し側が見た対象版（任意）。渡された場合は、対象依
+      // 頼の現在の対象版と一致しなければ失敗し、状態は変更し
+      // ない。既解決・再生の返却でも照合する。省略時は照合し
+      // ない。
       expected_target_version: z.string().nullable().optional(),
     }),
     response: z.object({
       ok: z.literal(true),
+      // 解決に使われた操作ID（already_resolved の場合は先に記
+      // 録された応答の操作ID）。
       operation_id: z.string(),
       request_id: z.string(),
+      // 同じ操作IDの再送を再生した場合は true。
       already_recorded: z.boolean(),
+      // 呼び出し時点で依頼が既に解決済みだった場合は true。
       already_resolved: z.boolean(),
+      // 実際に記録されている解決の種別。
       resolved_kind: z.enum(["done", "redo"]),
-      // status は応答記録に保存された確定値。やり直しの null は
-      // 未記録を表し、案件の現在のステータスを表さない。
+      // 「済み」で確定した案件ステータス（それ以外は null）。
       status: statusEnum.nullable(),
       completed_subtask_ids: z.array(z.number()),
     }),
     privileged: [privileged.writePrioritySnapshot],
-    async handler(ctx, args): Promise<{
+    async handler(
+      ctx,
+      args,
+    ): Promise<{
       ok: true;
       operation_id: string;
       request_id: string;
@@ -19910,7 +20401,12 @@ export const Actions = {
       completed_subtask_ids: number[];
     }> {
       const db = ctx.db<typeof schema>();
-      const comment = args.comment?.trim() || null;
+      const comment = args.comment?.trim() ? args.comment.trim() : null;
+      // 記録済みの操作IDの流用を、種別・コメントの両方で先に検出する
+      // （あいすたん指摘1・高、sub 2245 v2 の移植）：同じ操作IDの
+      // 再送は記録済みの種別・コメントと照合し、食い違えば競合エ
+      // ラーにする。コメントの不一致を素通りさせると、呼び出し側
+      // が「記録された」と思ったコメントがサーバーに残らない。
       const assertRecordedReply = (operation: WaitingOperationRow) => {
         const sameOperation = args.operation_id === operation.operationId;
         if (operation.kind !== args.kind) {
@@ -19942,114 +20438,278 @@ export const Actions = {
         }
         assertRecordedReply(recorded);
       }
-      if (args.kind === "redo" && comment == null) {
-        throw new Error("resolveWaitingFromChat: 「やり直し」には本人の回答文（comment）が必要です");
+      if (args.kind === "redo" && !comment) {
+        throw new Error(
+          "resolveWaitingFromChat: 「やり直し」には本人の回答文（comment）が必要です",
+        );
       }
-
       const [item] = await db
         .select({ id: schema.items.id })
         .from(schema.items)
         .where(eq(schema.items.id, args.item_id))
         .limit(1);
       if (!item) {
-        throw new Error(`resolveWaitingFromChat: item ${args.item_id} not found`);
+        throw new Error(
+          `resolveWaitingFromChat: item ${args.item_id} not found`,
+        );
       }
-
-      // 記録済みの操作は、その後に新しい依頼が発行されても元の依頼に戻す。
-      const requestId = args.request_id ?? recorded?.requestId;
-      const loadRequest = async (id: string) => {
-        const [row] = await db
-          .select()
-          .from(schema.waitingRequests)
-          .where(eq(schema.waitingRequests.requestId, id))
-          .limit(1);
-        return row;
-      };
-      const request = requestId != null
-        ? await loadRequest(requestId)
-        : (await db
-            .select()
-            .from(schema.waitingRequests)
-            .where(eq(schema.waitingRequests.itemId, args.item_id))
-            .orderBy(desc(sql`${schema.waitingRequests.state} = 'open'`), desc(schema.waitingRequests.id))
-            .limit(1))[0];
-      if (!request || request.itemId !== args.item_id) {
-        throw new Error(requestId != null
-          ? "resolveWaitingFromChat: 指定された確認依頼がこの案件のものではありません"
-          : "resolveWaitingFromChat: この案件には確認依頼がありません");
-      }
-
-      const checkVersion = (row: WaitingRequestRow) => {
-        if (args.expected_target_version !== undefined &&
-            (row.targetVersion ?? null) !== (args.expected_target_version ?? null)) {
-          throw new Error("resolveWaitingFromChat: 対象版が確認依頼の現在の版と一致しません。状態は変更しませんでした");
-        }
-      };
-      const recordedFields = (operation: WaitingOperationRow) => ({
-        status: operation.resultStatusRecorded === 1
-          ? (operation.resultStatus as z.infer<typeof statusEnum> | null)
-          : null,
-        completed_subtask_ids: parseCompletedSubtaskIds(operation.completedSubtaskIds),
+      // 応答記録から返却値の status と完了サブタスクを組み立て
+      // る共通規則（指摘4）：status は確定時に記録された値
+      // （result_status_recorded=1 のときだけ。記録が無い応答
+      // ＝「やり直し」等では null）、完了サブタスクは記録され
+      // た completed_subtask_ids の解釈結果。初回・既解決のど
+      // ちらの経路でもこの規則でそろえる。
+      const recordedResultFields = (op: WaitingOperationRow) => ({
+        status:
+          op.resultStatusRecorded === 1
+            ? (op.resultStatus as z.infer<typeof statusEnum> | null)
+            : null,
+        completed_subtask_ids: parseCompletedSubtaskIds(
+          op.completedSubtaskIds,
+        ),
       });
-      const alreadyResolved = async (row: WaitingRequestRow) => {
-        checkVersion(row);
-        const operation = row.resolvedOperationId
-          ? await findWaitingOperation(ctx, row.resolvedOperationId)
-          : undefined;
+      // 既に解決済みの依頼への呼び出しを、失敗ではなく記録済み
+      // の内容で返す形（ボードタップとの二重解決・チャット回答
+      // の再送の両方を冪等に捌く）。ただし記録済みの種別と
+      // チャット回答の種別が食い違う場合は競合エラーにする
+      // （指摘1）。レコードの不整合は隠さず明示エラーにする
+      // （指摘4）。
+      const alreadyResolvedResult = async (row: WaitingRequestRow) => {
+        // 対象版の照合は既解決の返却でも効かせる（再レビュー
+        // 低コメント2）：operation_id の先行確認や catch の変
+        // 換から呼ばれた場合も、対象特定直後の照合を通らない
+        // ため、ここでも同じ照合を行う。呼び出し側が見た版と
+        // 違う依頼の解決結果を、見た版への回答として誤認させ
+        // ない。不一致なら失敗し、状態は変更しない。
         if (
-          !operation || operation.itemId !== args.item_id || operation.requestId !== row.requestId ||
-          (recorded && operation.operationId !== recorded.operationId)
+          args.expected_target_version !== undefined &&
+          (row.targetVersion ?? null) !==
+            (args.expected_target_version ?? null)
         ) {
-          throw new Error("resolveWaitingFromChat: 解決済みの確認依頼の応答記録が見つかりません");
+          throw new Error(
+            "resolveWaitingFromChat: 対象版が確認依頼の現在の版と一致しません（見ていた版とは違う依頼のため失敗しました）。状態は変更しませんでした",
+          );
         }
-        assertRecordedReply(operation);
+        if (!row.resolvedOperationId) {
+          throw new Error(
+            "resolveWaitingFromChat: 解決済みの確認依頼に解決操作IDが記録されていません（データ不整合）。状態は変更しませんでした",
+          );
+        }
+        const op = await findWaitingOperation(ctx, row.resolvedOperationId);
+        if (!op) {
+          throw new Error(
+            "resolveWaitingFromChat: 解決済みの確認依頼の応答記録が見つかりません（データ不整合）。状態は変更しませんでした",
+          );
+        }
+        const recordedKind = row.resolvedKind ?? op.kind;
+        // 種別不一致は、同じ operation_id のリプレイでも例外に
+        // せず競合として失敗させる（再レビュー低コメント1）。
+        // 委譲先2ハンドラの再生規則が根拠：markWaitingDone／
+        // requestWaitingRedo はどちらもハンドラ冒頭で応答記録
+        // を確認し、記録済み操作の種別が自ハンドラの種別と違
+        // えば「operation_id は別の応答に使われています」の誤
+        // 用エラーにする（稼働版 actions.ts の replayIfRecorded）。
+        // 同じ操作ID・同じ種別の再送だけが再生として記録済み
+        // の結果を返す。
+        if (recordedKind !== args.kind) {
+          throw new Error(
+            `resolveWaitingFromChat: この確認依頼は既に「${recordedKind === "done" ? "済み" : "やり直し"}」で応答済みです。チャット回答の種別（${args.kind === "done" ? "済み" : "やり直し"}）とは一致しないため、成功として扱いません。状態は変更しませんでした`,
+          );
+        }
+        // コメントの照合（あいすたん指摘1・高、sub 2245 v2 の移植）：
+        // 種別だけでなく記録済みのコメントも照合する。同じ操作
+        // IDの再送でコメントを変えても記録は書き換わらないため、
+        // 食い違いは競合エラーにする（上の assertRecordedReply
+        // と同じ規則）。
+        assertRecordedReply(op);
         return {
           ok: true as const,
-          operation_id: operation.operationId,
+          operation_id: row.resolvedOperationId,
           request_id: row.requestId,
           already_recorded: true,
           already_resolved: true,
-          resolved_kind: operation.kind,
-          ...recordedFields(operation),
+          resolved_kind: recordedKind,
+          ...recordedResultFields(op),
         };
       };
-      if (request.state === "resolved") return await alreadyResolved(request);
-      checkVersion(request);
-      if (request.state !== "open") {
-        throw new Error(`resolveWaitingFromChat: この確認依頼は応答なしに終了しています（${request.state}）`);
+      // operation_id が指定された場合は、対象依頼の特定より前
+      // に応答記録を確認する（指摘5）：その操作が既に解決済み
+      // の依頼にひもづいていれば、その結果を返す。案件に新し
+      // い open な依頼が発行されていても、古い操作IDをそちら
+      // へぶつけない。明示された request_id が記録と違う場合
+      // はここでは返さず、通常の経路（委譲先の再生照合で失敗）
+      // に委ねる。
+      if (args.operation_id != null) {
+        const recorded = await findWaitingOperation(ctx, args.operation_id);
+        if (
+          recorded &&
+          recorded.itemId === args.item_id &&
+          (args.request_id == null || args.request_id === recorded.requestId)
+        ) {
+          const [resolvedRow] = await db
+            .select()
+            .from(schema.waitingRequests)
+            .where(eq(schema.waitingRequests.requestId, recorded.requestId))
+            .limit(1);
+          if (
+            resolvedRow &&
+            resolvedRow.state === "resolved" &&
+            resolvedRow.resolvedOperationId === args.operation_id
+          ) {
+            return await alreadyResolvedResult(resolvedRow);
+          }
+        }
       }
-
-      const operationId = args.operation_id ?? `chat-${crypto.randomUUID()}`;
-      const responseArgs = {
-        item_id: args.item_id,
-        request_id: request.requestId,
-        target_version: request.targetVersion,
-        operation_id: operationId,
-      };
-      const result = {
-        ok: true as const,
-        operation_id: operationId,
-        request_id: request.requestId,
-        already_resolved: false,
-        resolved_kind: args.kind,
-      };
+      // 対象の依頼の特定：指定があればその依頼だけ（別案件のも
+      // のは誤適用として失敗）。省略時は open な依頼を優先し、
+      // 無ければ最新の依頼レコード（解決済みなら既解決として
+      // 返す材料）を見る。
+      let request: WaitingRequestRow | undefined;
+      if (args.request_id != null) {
+        const [row] = await db
+          .select()
+          .from(schema.waitingRequests)
+          .where(eq(schema.waitingRequests.requestId, args.request_id))
+          .limit(1);
+        if (!row || row.itemId !== args.item_id) {
+          throw new Error(
+            "resolveWaitingFromChat: 指定された確認依頼がこの案件のものではありません。状態は変更しませんでした",
+          );
+        }
+        request = row;
+      } else {
+        const [open] = await db
+          .select()
+          .from(schema.waitingRequests)
+          .where(
+            and(
+              eq(schema.waitingRequests.itemId, args.item_id),
+              eq(schema.waitingRequests.state, "open"),
+            ),
+          )
+          .orderBy(desc(schema.waitingRequests.id))
+          .limit(1);
+        if (open) {
+          request = open;
+        } else {
+          const [latest] = await db
+            .select()
+            .from(schema.waitingRequests)
+            .where(eq(schema.waitingRequests.itemId, args.item_id))
+            .orderBy(desc(schema.waitingRequests.id))
+            .limit(1);
+          request = latest;
+        }
+      }
+      if (!request) {
+        throw new Error(
+          "resolveWaitingFromChat: この案件には確認依頼がありません。状態は変更しませんでした",
+        );
+      }
+      // 対象版の照合（指摘3）：呼び出し側が見た版が渡された場
+      // 合は、対象依頼の現在の版と一致しなければ失敗する。既
+      // 解決の依頼でも照合する（見ていない版の依頼の解決結果
+      // を、見た版への回答として誤認させない）。operation_id
+      // の先行確認と catch の変換から alreadyResolvedResult
+      // 経由で返す経路はこの照合を通らないため、同関数内でも
+      // 同じ照合を行っている（再レビュー低コメント2）。
+      if (
+        args.expected_target_version !== undefined &&
+        (request.targetVersion ?? null) !==
+          (args.expected_target_version ?? null)
+      ) {
+        throw new Error(
+          "resolveWaitingFromChat: 対象版が確認依頼の現在の版と一致しません（見ていた版とは違う依頼のため失敗しました）。状態は変更しませんでした",
+        );
+      }
+      if (request.state === "resolved") {
+        return await alreadyResolvedResult(request);
+      }
+      if (request.state !== "open") {
+        throw new Error(
+          `resolveWaitingFromChat: この確認依頼は応答なしに終了しています（${request.state}）。状態は変更しませんでした`,
+        );
+      }
+      const operationId =
+        args.operation_id ?? `chat-${crypto.randomUUID()}`;
       try {
         if (args.kind === "done") {
-          const done = await Actions.markWaitingDone.handler(ctx, { ...responseArgs, comment });
-          return { ...done, ...result };
+          const result = await Actions.markWaitingDone.handler(ctx, {
+            item_id: args.item_id,
+            request_id: request.requestId,
+            target_version: request.targetVersion ?? null,
+            operation_id: operationId,
+            comment,
+          });
+          return {
+            ok: true,
+            operation_id: operationId,
+            request_id: request.requestId,
+            already_recorded: result.already_recorded,
+            already_resolved: false,
+            resolved_kind: "done",
+            status: result.status,
+            completed_subtask_ids: result.completed_subtask_ids,
+          };
         }
-        const redo = await Actions.requestWaitingRedo.handler(ctx, { ...responseArgs, comment: comment! });
-        const operation = await findWaitingOperation(ctx, operationId);
-        if (!operation) {
-          throw new Error("resolveWaitingFromChat: 確定した応答記録を読み取れませんでした");
+        const result = await Actions.requestWaitingRedo.handler(ctx, {
+          item_id: args.item_id,
+          // 上の検証で「やり直し」の comment は非空が確定している。
+          comment: comment!,
+          request_id: request.requestId,
+          target_version: request.targetVersion ?? null,
+          operation_id: operationId,
+        });
+        // 返却値は応答記録から組み立てる（指摘4）：委譲先の返
+        // 却は { ok, already_recorded } だけで status 等を持た
+        // ないが、応答記録側では「やり直し」の操作は完了サブ
+        // タスクを持たず（completed_subtask_ids は NULL）、
+        // result_status も記録されないため、既解決経路の
+        // recordedResultFields と同じ規則で null・[] になる。
+        // ハードコードで固定せず記録から読むことで、将来の記
+        // 録仕様の変更にも初回と既解決で同じ値が返る。
+        const recordedOp = await findWaitingOperation(ctx, operationId);
+        if (!recordedOp) {
+          throw new Error(
+            "resolveWaitingFromChat: 確定した応答記録を読み取れませんでした",
+          );
         }
-        return { ...result, already_recorded: redo.already_recorded, ...recordedFields(operation) };
-      } catch (error) {
-        if (error instanceof Error && error.message.includes("この確認依頼は既に応答済みです")) {
-          const current = await loadRequest(request.requestId);
-          if (current?.state === "resolved") return await alreadyResolved(current);
+        return {
+          ok: true,
+          operation_id: operationId,
+          request_id: request.requestId,
+          already_recorded: result.already_recorded,
+          already_resolved: false,
+          resolved_kind: "redo",
+          ...recordedResultFields(recordedOp),
+        };
+      } catch (e) {
+        // 変換は「委譲先が競合／既解決を示すエラー」の場合だけ
+        // に限る（指摘2）。委譲先2ハンドラの実コードで確認した
+        // 限り、既解決の競合は loadAnswerableWaitingRequest の
+        // 「この確認依頼は既に応答済みです」が文面の正であり
+        // （依頼レコードの state 照合が版照合より前に走るため、
+        // 解決済みの依頼では必ずこの文面になる。バッチ競合時
+        // も、委譲先自身の catch が読み直してこの文面を投げ直
+        // す）。この文面で、かつ再読みで依頼が resolved のとき
+        // だけ既解決として返す。それ以外の例外（版不一致・未
+        // 掲載・方式変更・操作IDの誤用・生の制約エラー等）は、
+        // 依頼が resolved になっていても握りつぶさずそのまま
+        // 投げる。
+        if (
+          e instanceof Error &&
+          e.message.includes("この確認依頼は既に応答済みです")
+        ) {
+          const [current] = await db
+            .select()
+            .from(schema.waitingRequests)
+            .where(eq(schema.waitingRequests.requestId, request.requestId))
+            .limit(1);
+          if (current && current.state === "resolved") {
+            return await alreadyResolvedResult(current);
+          }
         }
-        throw error;
+        throw e;
       }
     },
   }),
@@ -20764,10 +21424,14 @@ export const Actions = {
 
   moveItemRank: defineAction({
     description:
-      "Moves one ranked, not-completed item up or down by one position. If the ranking changes between reading and writing, the whole move fails without rank changes. Rank-only writes do not advance updated_at.",
+      "Moves one ranked item one position up or down, or into a selected position within its unlocked segment. If the ranking changes between reading and writing, the whole move fails without rank changes. Rank-only writes do not advance updated_at.",
     request: z.object({
       id: z.number().int().positive(),
       direction: z.enum(["up", "down"]),
+      position: z.object({
+        target_id: z.number().int().positive(),
+        expected_ordered_ids: z.array(z.number().int().positive()),
+      }).optional(),
       // 手動の並べ替えの学習・第1段階（item 139 subtask 1004）：
       // 1回の並べ替え操作を一意に識別する ID（クライアント発行）。
       // 応答が失われて再送された場合、同じ operation_id では記録済み
@@ -20779,10 +21443,13 @@ export const Actions = {
     response: z.object({ ok: z.literal(true), moved: z.boolean() }),
     privileged: [privileged.writePrioritySnapshot],
     async handler(ctx, args): Promise<{ ok: true; moved: boolean }> {
-      const requestFingerprint = moveItemRankRequestFingerprint(
-        args.id,
-        args.direction,
-      );
+      const position: { target_id: number; expected_ordered_ids: number[] } | undefined = args.position;
+      const adjacentFingerprint = moveItemRankRequestFingerprint(args.id, args.direction);
+      const requestFingerprint = position
+        ? `${adjacentFingerprint}
+${position.target_id}
+${position.expected_ordered_ids.join(",")}`
+        : adjacentFingerprint;
       // 再送の再生：同じ operation_id のイベントが既にあれば、順位を
       // 書き直さず成功として返す。記録済みイベントが別のリクエスト
       // （逆方向など）のものなら、流用として失敗させる。
@@ -20811,9 +21478,13 @@ export const Actions = {
         .filter(isQueueRankRow)
         .sort(compareRankThenId);
       const idx = ordered.findIndex((row) => row.id === args.id);
-      const swapIdx = args.direction === "up" ? idx - 1 : idx + 1;
-      const a = idx === -1 ? undefined : ordered[idx];
-      const b = idx === -1 ? undefined : ordered[swapIdx];
+      const targetIndex = position
+        ? ordered.findIndex((row) => row.id === position.target_id)
+        : idx + (args.direction === "up" ? -1 : 1);
+      const first = Math.min(idx, targetIndex);
+      const last = Math.max(idx, targetIndex);
+      const orderChanged = position && (position.expected_ordered_ids.length !== ordered.length ||
+        ordered.some((row, index) => row.id !== position.expected_ordered_ids[index]));
       // 動けない場合（対象がキューに無い・端にいる・固定中の案件と
       // の入れ替えになる）は moved:false を返す。固定中の案件とは
       // 入れ替えない（item 128。固定を外してから動かすのが初版の
@@ -20824,7 +21495,8 @@ export const Actions = {
       // 記録済みイベントを再照合し、同じリクエストのものがあれば
       // 再送として成功扱いにする（2026-11-22、subtask 1023、
       // Codex 再々レビュー中①）。
-      if (!a || !b || a.rankLocked !== 0 || b.rankLocked !== 0) {
+      if (first < 0 || last >= ordered.length || idx === targetIndex || orderChanged ||
+          ordered.slice(first, last + 1).some((row) => row.rankLocked !== 0)) {
         if (
           await recheckRecordedReorderEvent(ctx, {
             clientOperationId: args.operation_id ?? null,
@@ -20840,8 +21512,8 @@ export const Actions = {
       // 学習の記録用に、入れ替え前の順序を残す（ordered は下で
       // 入れ替えた後の順序になる）。
       const before = [...ordered];
-      ordered[idx] = b;
-      ordered[swapIdx] = a;
+      const [moved] = ordered.splice(idx, 1);
+      ordered.splice(targetIndex, 0, moved!);
       // 手動の並べ替えの学習・第1段階（item 139 subtask 963、subtask 1004
       // で修正）：順位の保存と学習イベントの挿入を同じトランザクション
       // で確定させる。並行送信で競合した場合は記録済みイベントを
@@ -21424,7 +22096,7 @@ export const Actions = {
 
   seedInitialItems: defineAction({
     description:
-      "Imports the bundled sample items into an empty board. No-op when the board already has items, so it never overwrites later edits.",
+      "Imports the initial 2026-11-16 snapshot of the user's projects into the board. No-op when the board already has items, so it never overwrites later edits.",
     request: z.object({}),
     response: z.object({ seeded: z.number() }),
     privileged: [privileged.writePrioritySnapshot],
@@ -22173,6 +22845,155 @@ export const Actions = {
           0,
         ),
       };
+    },
+  }),
+
+  // ---- 第4ゲーム最終仕様（item 292、subtask 2148、2026-12-02）：
+  // 完了実績台帳と報告履歴の第1フェーズ。核の処理は
+  // completionLedger.ts に置き、ここは受け口と形の検証だけ。
+  registerCompletionReport: defineAction({
+    description:
+      "Registers a result report in the completion ledger (item 292, Game 4 final spec phase 1): the report covers an explicit set of completion record ids (completion_record_ids — never a range), every id is verified to exist, belong to one item, be an uncancelled completion row and not be closed already; kind=none requires a reason, kind=formal/template require a body. Resending the same report_key returns the existing report instead of duplicating it. After the registration commits, the item's derived report cache (items.report) is refreshed from the ledger through the single cache path; a cache failure is recorded separately and never fails the registration (cache_status reports updated/current/skipped/failed/replayed).",
+    request: z.object({
+      report_key: z.string().min(1),
+      completion_record_ids: z.array(z.number().int().positive()).min(1),
+      kind: z.enum(["formal", "template", "none"]),
+      body: z.string().nullable().optional(),
+      reason: z.string().nullable().optional(),
+      author: z.string().min(1),
+      milestone_key: z.string().nullable().optional(),
+    }),
+    response: z.object({
+      report_id: z.number(),
+      covered_count: z.number(),
+      cache_status: z.enum([
+        "updated",
+        "current",
+        "skipped",
+        "failed",
+        "replayed",
+      ]),
+      replayed: z.boolean(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>() as unknown as LibSQLDatabase<
+        typeof schema
+      >;
+      const res = await registerCompletionReport(db, {
+        reportKey: args.report_key,
+        completionRecordIds: args.completion_record_ids,
+        kind: args.kind,
+        body: args.body ?? null,
+        reason: args.reason ?? null,
+        author: args.author,
+        milestoneKey: args.milestone_key ?? null,
+        now: new Date(),
+      });
+      return {
+        report_id: res.reportId,
+        covered_count: res.coveredCount,
+        cache_status: res.cacheStatus,
+        replayed: res.replayed,
+      };
+    },
+  }),
+
+  cancelCompletion: defineAction({
+    description:
+      "Cancels one completion record in the ledger (item 292, Game 4 final spec, premise B): the original completion row is never deleted or rewritten — a cancellation row is appended with a mandatory reason, the record leaves the reconciliation denominator, and reports that covered it are flagged as invalidated in getCompletionLedger. Cancelling an already-cancelled record is an error.",
+    request: z.object({
+      completion_record_id: z.number().int().positive(),
+      reason: z.string().min(1),
+      actor: z.string().min(1),
+    }),
+    response: z.object({
+      cancellation_record_id: z.number(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>() as unknown as LibSQLDatabase<
+        typeof schema
+      >;
+      const res = await cancelCompletion(db, {
+        completionRecordId: args.completion_record_id,
+        reason: args.reason,
+        actor: args.actor,
+        now: new Date(),
+      });
+      return { cancellation_record_id: res.cancellationRecordId };
+    },
+  }),
+
+  reconcileCompletionLedger: defineAction({
+    description:
+      "Watchdog recovery for the completion ledger (item 292, Game 4 final spec, premise 6): every completed subtask with no completion record at all is backfilled with origin=補記 as a provisional record (report_status=unassigned). Subtasks whose existing record key no longer matches their current end_at are only counted as key_mismatch (never auto-judged as reported from a time match — premise 15). Returns the backfilled subtask ids and counts.",
+    request: z.object({}),
+    response: z.object({
+      backfilled: z.number(),
+      backfilled_subtask_ids: z.array(z.number()),
+      covered: z.number(),
+      key_mismatch_subtask_ids: z.array(z.number()),
+      total_done_subtasks: z.number(),
+    }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>() as unknown as LibSQLDatabase<
+        typeof schema
+      >;
+      const res = await reconcileCompletionLedger(db, { now: new Date() });
+      return {
+        backfilled: res.backfilled,
+        backfilled_subtask_ids: res.backfilledSubtaskIds,
+        covered: res.covered,
+        key_mismatch_subtask_ids: res.keyMismatchSubtaskIds,
+        total_done_subtasks: res.totalDoneSubtasks,
+      };
+    },
+  }),
+
+  getCompletionLedger: defineAction({
+    description:
+      "Reconciliation read for the completion ledger (item 292, Game 4 final spec phase 1): per item (or one item when item_id is given), counts of completion records by report status over the four-state model (unlinked / unassigned / reported / none_declared), the unreported count (unlinked + unassigned — the 「未要約の完了」 figure for the report sheet), cancelled records excluded from the denominator but counted separately, and the latest reports with an invalidated flag when a report covers a since-cancelled completion. A read failure throws instead of returning zeros (agreement D: 取得失敗を0件と扱わない).",
+    request: z.object({
+      item_id: z.number().int().positive().nullable().optional(),
+    }),
+    response: z.object({
+      items: z.array(
+        z.object({
+          item_id: z.number(),
+          total: z.number(),
+          unlinked: z.number(),
+          unassigned: z.number(),
+          reported: z.number(),
+          none_declared: z.number(),
+          unreported: z.number(),
+          cancelled: z.number(),
+        }),
+      ),
+      totals: z.object({
+        total: z.number(),
+        unlinked: z.number(),
+        unassigned: z.number(),
+        reported: z.number(),
+        none_declared: z.number(),
+        unreported: z.number(),
+        cancelled: z.number(),
+      }),
+      reports: z.array(
+        z.object({
+          report_id: z.number(),
+          item_id: z.number(),
+          kind: z.string(),
+          completion_ids: z.array(z.number()),
+          author: z.string(),
+          invalidated: z.boolean(),
+          created_at: z.date(),
+        }),
+      ),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>() as unknown as LibSQLDatabase<
+        typeof schema
+      >;
+      return getCompletionLedger(db, { itemId: args.item_id ?? null });
     },
   }),
 } satisfies ActionsModule;

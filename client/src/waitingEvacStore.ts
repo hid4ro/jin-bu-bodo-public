@@ -20,6 +20,14 @@ const EVAC_DB_NAME = "jin-bu-bodo";
 const EVAC_STORE_NAME = "waiting-pending-evac";
 const EVAC_DB_VERSION = 1;
 
+// 控えの状態の進み具合（sub 2245 v2）：grace（送信猶予中）<
+// pending（同期対象）< 拒否済み pending（sendRejected、自動再送
+// を止めた控え）< 停止系（stale-request / closed-by-other /
+// comment-unrecorded、自動同期から外れた確定状態）。同じ操作ID
+// の控えが複数経路（v2・従来キー・メモリ保持・退避）に残るとき
+// は、進んだ側を正とする。waitingPendingStore.ts からも使うため
+// ここで定義して export する（waitingPendingStore からの値の
+// import は循環になるため、順序の正はこのファイルが持つ）。
 function opStateRank(op: PendingWaitingOp): number {
   if (op.state === "grace") return 0;
   if (op.state === "pending") return op.sendRejected === true ? 2 : 1;
@@ -52,11 +60,30 @@ function isValidEvacOp(v: unknown): v is PendingWaitingOp {
     ((v as PendingWaitingOp).kind === "done" ||
       (v as PendingWaitingOp).kind === "redo") &&
     typeof (v as PendingWaitingOp).requestId === "string" &&
-    ((v as PendingWaitingOp).state === "pending" ||
+    // grace も退避対象（item 139 subtask 1869、2026-11-30）：
+    // 「済」はまず grace（送信猶予中）で保存される。localStorage
+    // が使えない環境で grace のままページを閉じると、昇格する
+    // 前に控えごと消えるため、猶予中の控えも退避ストアへ逃がす。
+    ((v as PendingWaitingOp).state === "grace" ||
+      (v as PendingWaitingOp).state === "pending" ||
       (v as PendingWaitingOp).state === "stale-request" ||
       (v as PendingWaitingOp).state === "closed-by-other" ||
       (v as PendingWaitingOp).state === "comment-unrecorded")
   );
+}
+
+// 控えの状態の進み具合（waitingPendingStore.ts の opStateRank と
+// 同じ順序）：grace（送信猶予中）< pending（同期対象）< 停止系
+// （stale-request / closed-by-other / comment-unrecorded、自動同
+// 期から外れた確定状態）。同じ操作IDの控えが複数経路に残るときは
+// 進んだ側を正とする。waitingPendingStore からの値の import は
+// 循環になるため、ここで同じ順序を小さく持つ。なお sub 2245 v2
+// の順位（preferAdvancedOp）は、この順序に sendRejected の段を
+// 加えたもので、ガードでは両方を見る。
+function evacOpStateRank(state: PendingWaitingOp["state"]): number {
+  if (state === "grace") return 0;
+  if (state === "pending") return 1;
+  return 2;
 }
 
 function openEvacDb(): Promise<IDBDatabase> {
@@ -102,7 +129,13 @@ function transactionDone(tx: IDBTransaction): Promise<void> {
 
 const indexedDbBackend: WaitingEvacBackend = {
   async put(op: PendingWaitingOp, existingOnly = false): Promise<void> {
-    const { memoryOnly: _memoryOnly, ...serializable } = op;
+    // memoryOnly・evacPersisted は実行時だけのフラグで、保存する
+    // JSON には含めない（waitingPendingStore.ts と同じ扱い）。
+    const {
+      memoryOnly: _memoryOnly,
+      evacPersisted: _evacPersisted,
+      ...serializable
+    } = op;
     const db = await openEvacDb();
     try {
       const tx = db.transaction(EVAC_STORE_NAME, "readwrite");
@@ -112,8 +145,20 @@ const indexedDbBackend: WaitingEvacBackend = {
       request.onsuccess = () => {
         const current: unknown = request.result;
         if (existingOnly && !isValidEvacOp(current)) return;
-        // 別タブから古い従来キーを退避しても、再送停止を取り消さない。
-        if (isValidEvacOp(current) && preferAdvancedOp(current, op) === current) return;
+        // 進んだ状態を古い状態で上書きしない（item 139 subtask
+        // 1869）：停止系の控えへ未送信（grace／pending）の古いコ
+        // ピーを戻さない。grace → pending の昇格は前進のため通す。
+        // 拒否済み（sendRejected）の控えへ古い pending を戻さない
+        // のも同じ扱い（sub 2245 v2）：preferAdvancedOp が
+        // sendRejected まで含めた順位で判定する。evacOpStateRank
+        // による比較はその順位に含まれるため実質は冗長だが、1869
+        // の構造テストがこの式を固定しているため残す。
+        if (
+          isValidEvacOp(current) &&
+          (evacOpStateRank(current.state) > evacOpStateRank(op.state) ||
+            preferAdvancedOp(current, op) === current)
+        )
+          return;
         store.put(serializable);
       };
       await done;

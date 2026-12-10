@@ -136,6 +136,22 @@ export function ItemSegments({ done, total }: { done: number; total: number }) {
   </span>;
 }
 
+type TodayProgress = { hands: number[]; done: number; start_at: number };
+
+export function TodayStrip({ today, onOpen }: { today: TodayProgress; onOpen: () => void }) {
+  const hours = new Set(today.hands.map((at) => Math.floor((at - today.start_at) / (60 * minutes))));
+  return (
+    <button type="button" className="bplus-today-strip" onClick={onOpen}>
+      <span>今日 <b>{today.hands.length}手</b></span>
+      <span className="hdot-dot-strip" aria-hidden="true">
+        {Array.from({ length: 24 }, (_, hour) => (
+          <i key={hour} data-dot={hours.has(hour) ? "on" : "off"} />
+        ))}
+      </span>
+    </button>
+  );
+}
+
 export function TodayPanel({ today, now }: {
   today: { hands: number[]; done: number; start_at: number }; now: Date;
 }) {

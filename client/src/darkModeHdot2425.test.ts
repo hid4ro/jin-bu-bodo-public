@@ -38,7 +38,7 @@ function contrast(fg: string, bg: string): number {
 
 describe("H-dot のダークモード追従（subtask 2425）", () => {
   test("ライト側の :where(...) は暗い文字のまま（見た目を変えない）", () => {
-    const lightStart = css.indexOf(":where(div:has(> main > .hdot-home)");
+    const lightStart = css.indexOf(":where(.bplus-board,");
     expect(lightStart).toBeGreaterThanOrEqual(0);
     const lightBlock = css.slice(lightStart, css.indexOf("}", lightStart));
     expect(lightBlock).toContain("--ink: #0d0d0d;");
@@ -48,7 +48,7 @@ describe("H-dot のダークモード追従（subtask 2425）", () => {
 
   test("ダークモードでは同じ変数群が明るい文字・暗い面へ寄る", () => {
     const dark = darkBlock();
-    const hdotStart = dark.indexOf(":where(div:has(> main > .hdot-home)");
+    const hdotStart = dark.indexOf(":where(.bplus-board,");
     expect(hdotStart).toBeGreaterThanOrEqual(0);
     const hdotBlock = dark.slice(hdotStart, dark.indexOf("}", hdotStart));
     expect(hdotBlock).toContain("--bg: #0b0c10;");
@@ -56,7 +56,7 @@ describe("H-dot のダークモード追従（subtask 2425）", () => {
     expect(hdotBlock).toContain("--ink: #f2f3f7;");
     expect(hdotBlock).toContain("--ink-2: #b4b7c6;");
     expect(hdotBlock).toContain("--dim: #b4b7c6;");
-    expect(hdotBlock).toContain("--rule: #2d2d2d;");
+    expect(hdotBlock).toContain("--rule: #2d3040;");
     expect(hdotBlock).toContain("--text: var(--ink);");
     expect(hdotBlock).toContain("--surface: var(--card);");
     expect(hdotBlock).toContain("color: var(--ink);");
@@ -72,15 +72,12 @@ describe("H-dot のダークモード追従（subtask 2425）", () => {
     expect(contrast("#b4b7c6", "#232632")).toBeGreaterThanOrEqual(4.5);
   });
 
-  test("優先度・小さい赤文字も暗い面の上で 4.5:1 以上", () => {
-    const dark = darkBlock();
-    expect(dark).toContain("--prio-mid: #fbbf24;");
-    expect(dark).toContain("--prio-high: #f87171;");
-    expect(dark).toContain("color: #f87171;");
-    expect(contrast("#f87171", "#171a23")).toBeGreaterThanOrEqual(4.5);
-    expect(contrast("#fbbf24", "#171a23")).toBeGreaterThanOrEqual(4.5);
-    // --red #e1251b のままだと約3.7:1 しかない（再発防止の記録）。
-    expect(contrast("#e1251b", "#171a23")).toBeLessThan(4.5);
+  test("優先度は墨、暗いパネルには細い縁", () => {
+    expect(css).toContain("--prio-mid: var(--ink);");
+    expect(css).toContain("--prio-high: var(--ink);");
+    expect(darkBlock()).toContain("--panel-edge: #2d3040;");
+    expect(css).toContain("border: 1px solid var(--panel-edge);");
+    expect(css).toContain(".hdot-queue-note[data-signal=waiting] { color: var(--red); }");
   });
 
   test("作業中行の緑面の上書きもダーク側へ寄る", () => {

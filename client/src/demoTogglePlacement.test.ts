@@ -22,14 +22,14 @@ describe("スクショ用ダミー表示の入口（段5-4・§10.9）", () => {
       'aria-label="スクショ用ダミーデータ表示に切り替える"',
     );
     expect(buttonAt).toBeGreaterThan(-1);
-    // 検証タブのブロック内（StatsSection の後）にある。
-    const statsAt = appSource.indexOf("<StatsSection");
-    expect(statsAt).toBeGreaterThan(-1);
-    expect(buttonAt).toBeGreaterThan(statsAt);
-    // 次のタブ（報告）のブロックより前＝検証タブの中に収まる。
-    const reportsAt = appSource.indexOf('{tab === "報告"');
-    expect(reportsAt).toBeGreaterThan(-1);
-    expect(buttonAt).toBeLessThan(reportsAt);
+    // 検証タブの「詳しい数字」の最後の行（撮影用）の中身として渡す。
+    const lastRow = appSource.indexOf('{ name: "撮影用", body: tools },\n  ];');
+    expect(lastRow).toBeGreaterThan(-1);
+    expect(appSource.indexOf('aria-label="撮影用"')).toBeLessThan(buttonAt);
+    const verificationAt = appSource.indexOf('{itemsQuery.data && tab === "検証" && <BoardVerification');
+    const mainEnd = appSource.indexOf("</main>", verificationAt);
+    expect(buttonAt).toBeGreaterThan(verificationAt);
+    expect(buttonAt).toBeLessThan(mainEnd);
     // ラベル文言は従来どおり。
     expect(appSource).toContain("📷 スクショ用ダミー表示");
   });
@@ -45,7 +45,7 @@ describe("スクショ用ダミー表示の入口（段5-4・§10.9）", () => {
       'aria-label="スクショ用ダミーデータ表示に切り替える"',
     );
     // 上部の範囲（バナー開始〜概要タブ開始）にボタンが無いこと。
-    const homeAt = appSource.indexOf('{tab === "概要"');
+    const homeAt = appSource.indexOf('{route.view === "now"');
     expect(homeAt).toBeGreaterThan(bannerAt);
     expect(buttonAt).toBeGreaterThan(homeAt);
   });

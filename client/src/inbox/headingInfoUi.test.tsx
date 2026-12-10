@@ -78,11 +78,7 @@ describe("InfoButton／InfoSheet（段5-3・§8.5）", () => {
 describe("見出しからの移設（ソース検査）", () => {
   const appSource = readFileSync(join(import.meta.dir, "..", "App.tsx"), "utf8");
   const filesSource = readFileSync(join(import.meta.dir, "FilesTab.tsx"), "utf8");
-  const plansSource = readFileSync(join(import.meta.dir, "PlansTab.tsx"), "utf8");
-  const reportsSource = readFileSync(
-    join(import.meta.dir, "ReportsTab.tsx"),
-    "utf8",
-  );
+  const todaySource = readFileSync(join(import.meta.dir, "TodayTab.tsx"), "utf8");
 
   test("キュー見出しの長い説明文が消え、ⓘ に移っている（M-3）", () => {
     expect(appSource).not.toContain("「操作」から並べ替え／タップで詳細");
@@ -115,32 +111,31 @@ describe("見出しからの移設（ソース検査）", () => {
     );
   });
 
-  test("一覧の見出し説明が ⓘ に移っている（I-3）", () => {
+  test("B+ の一覧は絞り込みを畳み、順番の操作を案件に置く", () => {
     // 段6-5（§10.10、subtask 1801）で3表示モードを廃止し簡素な
     // 全案件リストにしたため、対象の見出しは「キュー順」から
     // 一覧そのものへ変わった。説明を ⓘ に置く要件は不変。
     expect(appSource).not.toContain("カードの▲▼でキューの並びを入れ替え");
-    expect(appSource).toContain('label="一覧の説明を開く"');
+    expect(appSource).toContain("<summary>案件の絞り込み</summary>");
+    expect(appSource).toContain('<summary>その他の操作</summary>');
   });
 
-  test("成果物タブの見出し説明が ⓘ に移っている", () => {
-    expect(filesSource).not.toContain(
-      "全案件のファイルを新しい順に並べています。削除は案件の詳細から行えます。",
-    );
-    expect(filesSource).toContain('label="成果物ファイルの説明を開く"');
-    expect(filesSource).toContain("削除は案件の詳細から行えます。");
+  test("横断ファイル一覧の行から案件のファイルタブを開く", () => {
+    expect(filesSource).toContain('onClick={() => openItem(itemId)}');
+    expect(appSource).toContain('openItem={(id) => openItem(id, false, "files")}');
   });
 
-  test("予定タブ・その他の予定の見出し説明が ⓘ に移っている", () => {
-    expect(plansSource).not.toContain(
-      "着手予定が決まっているものです。タップすると詳細が開きます。",
-    );
-    expect(plansSource).toContain('label="その他の予定の説明を開く"');
+  test("今日の予定を種類ごとに見出しで分けず、1本の線に並べる", () => {
+    expect(todaySource).toContain('<ul className="tl">');
+    expect(todaySource).toContain('type="button" onClick={() => openItem(row.id)}');
   });
 
-  test("報告タブの見出し説明が ⓘ に移り、未読の状態表示は残る", () => {
-    expect(reportsSource).toContain('label="結果報告の説明を開く"');
-    expect(reportsSource).toContain("全案件の報告を新しい順に並べています。");
-    expect(reportsSource).toContain("未読の報告はありません。");
+  test("報告は全件を新しい順に並べ、未読の行に印を出す", () => {
+    expect(appSource).toContain("reportSortMs(b) - reportSortMs(a)");
+    // 未読の印は行の data-new（見た目は bplus.css が題の後ろに「新」を足す）。
+    expect(appSource).toContain('<details data-new={unread ? "" : undefined}');
+    const look = readFileSync(new URL("./bplus.css", import.meta.url), "utf8");
+    expect(look).toContain('.bp .list details[data-new] b::after{content:" 新";');
+    expect(appSource).toContain("candidates.filter((item) => reportIsUnread(item, lastSeenMs)).length");
   });
 });

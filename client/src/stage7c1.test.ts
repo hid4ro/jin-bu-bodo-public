@@ -101,7 +101,7 @@ describe("出現・遷移・シート・並べ替え（7C-4）", () => {
     expect(themeSource).toContain("@keyframes vis-screen-in");
     expect(appSource).toContain('className="vis-screen-enter"');
     expect(appSource).toContain(
-      '<section aria-label="対応待ちの確認" className="vis-screen-enter">',
+      '<ActionSheet open onClose={close} ariaLabel="対応待ちの確認"',
     );
   });
 

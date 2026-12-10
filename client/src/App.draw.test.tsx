@@ -468,12 +468,10 @@ describe("WaitingList の全件参照（段3fix5、高3：検出力の穴）", (
     );
   });
 
-  test("2か所の <WaitingList> はどちらも全件を allItems に渡す", () => {
-    // 概要（先頭3件だけ表示、タブ集約T1・subtask 1975）と確認（全件表示）の両方の呼び出し箇所。
-    // 片方でも表示分だけを渡すと、そちらの画面で保持が壊れる。
+  test("確認依頼の一覧は全件を allItems に渡す", () => {
     const usages = source.match(/allItems=\{[^}]*\}/g) ?? [];
-    expect(usages.length).toBe(2);
-    expect(usages).toEqual(["allItems={items}", "allItems={items}"]);
+    expect(usages).toEqual(["allItems={items}"]);
+    expect(source).toContain('sheet === "waiting-list" && itemsQuery.data');
   });
 });
 

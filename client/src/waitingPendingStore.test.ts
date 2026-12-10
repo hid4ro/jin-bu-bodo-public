@@ -24,6 +24,7 @@ import {
   type PendingWaitingOp,
 } from "./waitingPendingStore";
 import {
+  evacuatePendingWaitingOp,
   preferAdvancedOp,
   readEvacuatedPendingWaitingOps,
   setWaitingEvacBackendForTest,
@@ -411,6 +412,176 @@ describe("commentReceiptMatches（ステージ7指摘1・高、subtask 1650）",
     expect(readPendingWaitingOp("op-comment-2")?.state).toBe("comment-unrecorded");
     removePendingWaitingOp("op-comment-2");
     expect(readPendingWaitingOp("op-comment-2")).toBeNull();
+  });
+});
+
+describe("waitingPendingStore メモリ保持 op の IndexedDB 永続化（item 139 subtask 1869）", () => {
+  const LEGACY_PREFIX = "jin-bu-bodo:waiting-pending:";
+  const V2_PREFIX = "jin-bu-bodo:waiting-pending-v2:";
+
+  // テスト用の退避ストア（メモリ実装）。本番の IndexedDB バック
+  // エンドと同じく、進んだ状態を古い状態で上書きしないガードを
+  // 持つ（順位：grace < pending < 停止系）。
+  class MemoryEvacBackend1869 implements WaitingEvacBackend {
+    private map = new Map<string, PendingWaitingOp>();
+    async put(op: PendingWaitingOp, existingOnly = false): Promise<void> {
+      const current = this.map.get(op.operationId);
+      if (existingOnly && !current) return;
+      if (current) {
+        const rank = (s: PendingWaitingOp["state"]): number =>
+          s === "grace" ? 0 : s === "pending" ? 1 : 2;
+        if (rank(current.state) > rank(op.state)) return;
+      }
+      this.map.set(op.operationId, { ...op });
+    }
+    async getAll(): Promise<PendingWaitingOp[]> {
+      return [...this.map.values()];
+    }
+    async remove(operationId: string): Promise<void> {
+      this.map.delete(operationId);
+    }
+  }
+
+  class ThrowingEvacBackend1869 implements WaitingEvacBackend {
+    async put(): Promise<void> {
+      throw new Error("IndexedDB unavailable");
+    }
+    async getAll(): Promise<PendingWaitingOp[]> {
+      throw new Error("IndexedDB unavailable");
+    }
+    async remove(): Promise<void> {
+      throw new Error("IndexedDB unavailable");
+    }
+  }
+
+  // savePendingWaitingOp の退避（非同期・キュー経由）が終わるまで
+  // 待つ。退避ストアの読み出しを1回回すと、キューに積んだ退避が
+  // 先に処理される。
+  async function flushEvac(): Promise<void> {
+    await readEvacuatedPendingWaitingOps();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+
+  test("localStorage が使えない環境では退避ストアへ逃がし、退避済みとして読める", async () => {
+    installStorage(new ThrowingStorage());
+    const evac = new MemoryEvacBackend1869();
+    setWaitingEvacBackendForTest(evac);
+    const op = { ...makeOp("op-1869-1"), comment: "退避するコメント" };
+    try {
+      expect(savePendingWaitingOp(op)).toBe(true);
+      await flushEvac();
+      const read = readPendingWaitingOp("op-1869-1");
+      expect(read?.memoryOnly).toBe(true);
+      expect(read?.evacPersisted).toBe(true);
+      // 退避ストアに操作ID・依頼ID・コメントが残っている。
+      const evacuated = await readEvacuatedPendingWaitingOps();
+      expect(evacuated).toHaveLength(1);
+      expect(evacuated[0]?.operationId).toBe("op-1869-1");
+      expect(evacuated[0]?.requestId).toBe("req-test-1");
+      expect(evacuated[0]?.comment).toBe("退避するコメント");
+      removePendingWaitingOp("op-1869-1");
+      expect(readPendingWaitingOp("op-1869-1")).toBeNull();
+      expect(readPendingWaitingOp("op-1869-1")?.evacPersisted).toBeUndefined();
+      expect(await readEvacuatedPendingWaitingOps()).toHaveLength(0);
+    } finally {
+      setWaitingEvacBackendForTest(null);
+    }
+  });
+
+  test("退避ストアも使えない環境ではメモリ保持のままで evacPersisted は立たない", async () => {
+    installStorage(new ThrowingStorage());
+    setWaitingEvacBackendForTest(new ThrowingEvacBackend1869());
+    const op = makeOp("op-1869-2");
+    try {
+      expect(savePendingWaitingOp(op)).toBe(true);
+      await flushEvac();
+      const read = readPendingWaitingOp("op-1869-2");
+      expect(read?.memoryOnly).toBe(true);
+      expect(read?.evacPersisted).toBeUndefined();
+      expect(await readEvacuatedPendingWaitingOps()).toHaveLength(0);
+      removePendingWaitingOp("op-1869-2");
+      expect(readPendingWaitingOp("op-1869-2")).toBeNull();
+    } finally {
+      setWaitingEvacBackendForTest(null);
+    }
+  });
+
+  test("grace の預かりも退避し、再水和で戻る（昇格前にページを閉じても失われない）", async () => {
+    installStorage(new ThrowingStorage());
+    setWaitingEvacBackendForTest(new MemoryEvacBackend1869());
+    const op: PendingWaitingOp = {
+      ...makeOp("op-1869-3"),
+      state: "grace",
+      graceUntil: Date.now() + 5_000,
+    };
+    try {
+      expect(savePendingWaitingOp(op)).toBe(true);
+      await flushEvac();
+      expect(readPendingWaitingOp("op-1869-3")?.evacPersisted).toBe(true);
+      expect((await readEvacuatedPendingWaitingOps())[0]?.state).toBe("grace");
+      // 次回タブを開いたとき：localStorage が使える環境では v2 へ戻る。
+      const storage = new MemoryStorage();
+      installStorage(storage);
+      expect(await rehydrateEvacuatedOps()).toBe(1);
+      expect(storage.getItem(V2_PREFIX + "op-1869-3") ?? storage.getItem(LEGACY_PREFIX + "op-1869-3")).not.toBeNull();
+      expect(await readEvacuatedPendingWaitingOps()).toHaveLength(0);
+      const read = readPendingWaitingOp("op-1869-3");
+      expect(read?.state).toBe("grace");
+      expect(read?.memoryOnly).toBeUndefined();
+      removePendingWaitingOp("op-1869-3");
+      expect(readPendingWaitingOp("op-1869-3")).toBeNull();
+    } finally {
+      setWaitingEvacBackendForTest(null);
+    }
+  });
+
+  test("退避ストアの停止状態を未送信の古いコピーで上書きしない", async () => {
+    const evac = new MemoryEvacBackend1869();
+    setWaitingEvacBackendForTest(evac);
+    try {
+      const stopped = { ...makeOp("op-1869-4"), state: "stale-request" as const };
+      await evac.put(stopped);
+      // 退避済みの停止状態へ、同じ操作IDの pending を逃がそうと
+      // しても、退避ストアは停止状態のままになる。
+      expect(
+        await evacuatePendingWaitingOp({ ...makeOp("op-1869-4"), state: "pending" }),
+      ).not.toBeNull();
+      expect((await readEvacuatedPendingWaitingOps())[0]?.state).toBe(
+        "stale-request",
+      );
+      removePendingWaitingOp("op-1869-4");
+      expect(await readEvacuatedPendingWaitingOps()).toHaveLength(0);
+    } finally {
+      setWaitingEvacBackendForTest(null);
+    }
+  });
+
+  test("grace から pending への昇格は退避ストアで通る", async () => {
+    const evac = new MemoryEvacBackend1869();
+    setWaitingEvacBackendForTest(evac);
+    try {
+      await evac.put({ ...makeOp("op-1869-5"), state: "grace" });
+      expect(
+        await evacuatePendingWaitingOp({ ...makeOp("op-1869-5"), state: "pending" }),
+      ).not.toBeNull();
+      expect((await readEvacuatedPendingWaitingOps())[0]?.state).toBe("pending");
+      removePendingWaitingOp("op-1869-5");
+      expect(await readEvacuatedPendingWaitingOps()).toHaveLength(0);
+    } finally {
+      setWaitingEvacBackendForTest(null);
+    }
+  });
+
+  test("永続化した JSON に evacPersisted は含めない", () => {
+    const storage = new MemoryStorage();
+    installStorage(storage);
+    const op = makeOp("op-1869-6");
+    expect(savePendingWaitingOp(op)).toBe(true);
+    const raw = storage.getItem(LEGACY_PREFIX + "op-1869-6");
+    expect(raw).not.toBeNull();
+    expect(raw!).not.toContain("evacPersisted");
+    removePendingWaitingOp("op-1869-6");
+    expect(readPendingWaitingOp("op-1869-6")).toBeNull();
   });
 });
 

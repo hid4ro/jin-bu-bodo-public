@@ -427,16 +427,19 @@ export function ActionSheet({
   open,
   onClose,
   ariaLabel,
+  closeLabel = "閉じる",
   header,
   children,
 }: {
   open: boolean;
   onClose: () => void;
   ariaLabel: string;
+  closeLabel?: string;
   /** ヘッダーの中身（順位数字＋案件名など）。× ボタンは部品側で出す。 */
   header: ReactNode;
   children: ReactNode;
 }) {
+  const dialogRef = useRef<HTMLDivElement>(null);
   const [dragY, setDragY] = useState(0);
   const dragStartY = useRef<number | null>(null);
   const dragCurrentY = useRef(0);
@@ -478,7 +481,11 @@ export function ActionSheet({
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key !== "Escape" || e.repeat || e.defaultPrevented) return;
+      const dialogs = document.querySelectorAll('[role="dialog"]:not([data-closing])');
+      if (dialogs[dialogs.length - 1] !== dialogRef.current) return;
+      e.preventDefault();
+      onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -511,6 +518,8 @@ export function ActionSheet({
       className={`fixed inset-0 z-50 flex items-end justify-center bg-black/40 ${
         closing ? "vis-sheet-backdrop-out" : "vis-sheet-backdrop"
       }`}
+      ref={dialogRef}
+      data-closing={closing || undefined}
       role="dialog"
       aria-modal="true"
       aria-label={ariaLabel}
@@ -541,9 +550,13 @@ export function ActionSheet({
           />
           <div className="flex items-center gap-2.5 py-2.5">
             {header}
-            <IconButton label="閉じる" onClick={onClose}>
-              <CloseIcon size={18} />
-            </IconButton>
+            {closeLabel === "閉じる" ? (
+              <IconButton label={closeLabel} onClick={onClose}>
+                <CloseIcon size={18} />
+              </IconButton>
+            ) : (
+              <button type="button" autoFocus className="bplus-back" onClick={onClose}>{closeLabel}</button>
+            )}
           </div>
         </div>
         <div className="flex flex-col gap-0.5 pb-3">{children}</div>

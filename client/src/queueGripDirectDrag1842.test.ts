@@ -62,8 +62,10 @@ describe("グリリン（行の6点グリップ）の直接ドラッグ（subtas
 
   test("当たり判定は左列全体（幅48・行の高さ）で、スクロールと競合しない指定を持つ", () => {
     expect(queueRowBlock).toContain("flex w-12 shrink-0");
-    expect(queueRowBlock).toContain("cursor-grab");
-    expect(queueRowBlock).toContain("touch-none");
+    expect(queueRowBlock).toContain("bplus-drag-handle");
+    expect(nowNextBlock).toContain('window.matchMedia("(min-width: 1100px)")');
+    const css = readFileSync(new URL("./inbox/board-progress.css", import.meta.url), "utf8");
+    expect(css).toContain(".bplus-drag-handle { cursor: grab; touch-action: none; }");
     expect(queueRowBlock).toContain("select-none");
   });
 

@@ -22,6 +22,7 @@
 // 失敗した控えは旧版タブからも見えるため、旧版がコメントなしで
 // 送信してしまう前に、本人へこの手順を伝えるのが目的。
 import { createContext, useContext, useState } from "react";
+import "./bplus.css";
 import {
   removePendingWaitingOp,
   useMigrationIncompleteOps,
@@ -104,7 +105,11 @@ export function usePendingWaitingSync(): PendingWaitingSyncValue {
 
 /** 未処理バナーの表示。預かりが無く成功表示も無ければ何も描かない
     （従来の PendingWaitingBanner と同じ条件）。 */
-export function PendingWaitingBannerDisplay() {
+export function PendingWaitingBannerDisplay({ successAs = "row" }: {
+  /** 「記録しました」の出し方。row＝この欄の一行（従来）。toast＝画面の下に浮かぶ知らせ
+      （B+ の板：一行を差し込むと、答えた直後に画面全体が上下に動いてしまうため）。 */
+  successAs?: "row" | "toast";
+} = {}) {
   const { enabled, notices, exhaustedIds, resend } =
     usePendingWaitingSync();
   const ops = usePendingWaitingOps();
@@ -122,8 +127,13 @@ export function PendingWaitingBannerDisplay() {
     .sort((a, b) => a.createdAt - b.createdAt);
   if (!enabled) return null;
   if (visibleOps.length === 0 && notices.length === 0) return null;
+  const successToasts = successAs === "toast" && notices.length > 0 && <div className="bp">
+    <p className="toast on up" role="status">✓ 『{notices.at(-1)!.title}』の応答を記録しました</p>
+  </div>;
+  if (successToasts && visibleOps.length === 0) return successToasts;
 
-  return (
+  return (<>
+    {successToasts}
     <section
       aria-label="対応待ち応答の同期待ち"
       className="mb-3 rounded-[var(--radius-md)] px-4 py-3"
@@ -132,7 +142,7 @@ export function PendingWaitingBannerDisplay() {
         boxShadow: "var(--sheet-shadow)",
       }}
     >
-      {notices.map((n) => (
+      {successAs === "row" && notices.map((n) => (
         <p
           key={n.key}
           role="status"
@@ -189,9 +199,13 @@ export function PendingWaitingBannerDisplay() {
                     {op.sendRejected
                       ? "応答を記録できなかったため、自動再送を停止しました。応答の控えは残っています。"
                       : op.memoryOnly
-                        ? exhaustedIds.has(op.operationId)
-                          ? "サーバーでの記録を確認できていません（このページを開いている間に、間隔をあけて再送します）"
-                          : "同期待ち（このページを開いている間に自動で送信・再送します）"
+                        ? op.evacPersisted
+                          ? exhaustedIds.has(op.operationId)
+                            ? "端末に控えを保存済み・サーバーでの記録を確認できていません（間隔をあけて再送します）"
+                            : "端末に控えを保存済み・同期待ち（自動で送信・再送します）"
+                          : exhaustedIds.has(op.operationId)
+                            ? "サーバーでの記録を確認できていません（このページを開いている間に、間隔をあけて再送します）"
+                            : "同期待ち（このページを開いている間に自動で送信・再送します）"
                         : exhaustedIds.has(op.operationId)
                           ? "端末に保存済み・サーバーでの記録を確認できていません（間隔をあけて再送します）"
                           : "端末に保存済み・同期待ち（自動で送信・再送します）"}
@@ -277,5 +291,5 @@ export function PendingWaitingBannerDisplay() {
         </ul>
       )}
     </section>
-  );
+  </>);
 }

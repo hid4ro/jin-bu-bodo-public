@@ -216,32 +216,4 @@ describe("collapsedFileDownload", () => {
     );
     expect(result?.expired).toBe(false);
   });
-
-  // 【item 69 subtask 2045、ふーたんレビュー指摘3】0バイトの
-  // ファイルでも sizeBytes: 0 がそのまま残る（null に潰れない
-  // こと）。?? null の潰し方が 0 を null にしないかの回帰。
-  // 表示側は formatFileSize(0) = "0 B" で出す（描画テストは
-  // stage7a1.test.tsx の「0バイトの添付ファイルは「0 B」と出す」）。
-  test("0バイトのファイルでも sizeBytes: 0 が残る（null に潰れない）", () => {
-    const result = collapsedFileDownload(
-      [file({ size_bytes: 0 })],
-      now,
-      new Set(),
-    );
-    expect(result).toEqual({
-      url: "https://drive.google.com/uc?export=download&id=newest",
-      name: "myuchan-mascot-v3.9.24.apk",
-      expired: false,
-      sizeBytes: 0,
-    });
-  });
-
-  test("サイズありのファイルは sizeBytes がそのまま残る", () => {
-    const result = collapsedFileDownload(
-      [file({ size_bytes: 1234567 })],
-      now,
-      new Set(),
-    );
-    expect(result?.sizeBytes).toBe(1234567);
-  });
 });

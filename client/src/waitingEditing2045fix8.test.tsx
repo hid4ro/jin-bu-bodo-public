@@ -172,7 +172,7 @@ function renderList(
   items: SummaryItem[],
   allItems: SummaryItem[],
   yourTurn = false,
-  onBackToOverview?: () => void,
+  detailBackLabel?: string,
 ) {
   const host = ensureRoot();
   act(() => {
@@ -184,7 +184,7 @@ function renderList(
           items,
           allItems,
           yourTurn,
-          onBackToOverview,
+          detailBackLabel,
           now: NOW,
           onEdit: () => {},
           activityMap: new Map(),
@@ -268,26 +268,18 @@ test("あなたの番は詳細を閉じて表示し、答えるで質問を開�
   expect(primary.textContent?.trim()).toBe("✓ 済み");
 });
 
-test("対応待ちの先頭ピルで詳細から一覧、一覧から概要に戻る", () => {
+test("対応待ちシート内の詳細から依頼一覧へ戻る", () => {
   const items = [makeItem(), makeItem({ id: 86, title: "次の案件" })];
-  let returned = false;
-  const host = renderList(items, items, false, () => { returned = true; });
-  const pill = () => host.querySelector<HTMLButtonElement>(
-    'button[aria-label="対応待ち"], button[aria-label="概要へ戻る"]',
-  )!;
-  expect(pill().getAttribute("aria-label")).toBe("概要へ戻る");
-  const request = host.querySelector<HTMLButtonElement>('button[aria-label$="の内容を確認する"]')!;
-  clickButton(request);
-  expect(pill().getAttribute("aria-label")).toBe("対応待ち");
+  const label = "対応待ちの一覧へ戻る";
+  const host = renderList(items, items, false, label);
+  const back = () => Array.from(host.querySelectorAll("button")).find((button) => button.textContent === label);
+  expect(back()).toBeUndefined();
+  clickButton(host.querySelector<HTMLButtonElement>('button[aria-label$="の内容を確認する"]')!);
   expect(host.querySelectorAll("li[data-flip-key]:not([hidden])")).toHaveLength(1);
-  expect(host.querySelector('button[aria-label="対応待ち一覧へ戻る"]')).toBeNull();
   expect(host.querySelector('button[aria-label="その他の操作"]')).not.toBeNull();
-  clickButton(pill());
-  expect(returned).toBe(false);
+  clickButton(back()!);
   expect(host.querySelectorAll("li[data-flip-key]:not([hidden])")).toHaveLength(2);
-  expect(pill().getAttribute("aria-label")).toBe("概要へ戻る");
-  clickButton(pill());
-  expect(returned).toBe(true);
+  expect(back()).toBeUndefined();
 });
 
 test("あなたの番の 詳細は くわしい情報メニューからも開ける", () => {

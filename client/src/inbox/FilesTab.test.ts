@@ -17,6 +17,7 @@ function row(partial: Partial<InboxFileRow> = {}): InboxFileRow {
       expires_at: null,
       created_at: "2026-11-26T21:00:00+09:00",
     },
+    itemId: 1,
     itemTitle: "常駐マスコット",
     itemCategory: "マスコット",
     ...partial,

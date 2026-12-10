@@ -155,15 +155,17 @@ describe("くろこ先生の作業中タイル（subtask 2294）", () => {
   });
 
   test("肖像のない人は img が出ず頭文字になる（対照）", () => {
+    // 対照には肖像が存在しない ひろむ を使う（いーちゃんは
+    // subtask 2479 で肖像が採用されたため対照に使えない）。
     const el = renderStrip(
-      [assignment({ name: "いーちゃん", activity: "ブラウザで確認中" })],
-      ["みゅーちゃん", "いーちゃん"],
+      [assignment({ name: "ひろむ", activity: "ブラウザで確認中" })],
+      ["みゅーちゃん", "ひろむ"],
     );
     const text = el.textContent ?? "";
-    expect(text).toContain("いーちゃん");
+    expect(text).toContain("ひろむ");
     // 肖像が無い人は PersonAvatar が頭文字サークルになる。
     expect(el.querySelector("img")).toBeNull();
-    expect(personPortrait("いーちゃん")).toBeUndefined();
+    expect(personPortrait("ひろむ")).toBeUndefined();
   });
 
   test("開始記録が無くてもプレゼンスから くろこ先生 の割り当てが足される", () => {

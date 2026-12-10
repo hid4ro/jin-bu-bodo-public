@@ -6,8 +6,6 @@
 // 日付の読み方は otherPlans.ts と同じ流儀：値は +09:00 付きの
 // ISO 文字列で保存されているため、文字列から直接読む（実行環境
 // のタイムゾーンに依らず、保存された時刻そのままを表示する）。
-import type { ReactNode } from "react";
-
 export type TodayPlanInput = {
   id: number;
   title: string;
@@ -53,6 +51,55 @@ export function localDateKey(now: Date): string {
   const mo = String(now.getMonth() + 1).padStart(2, "0");
   const d = String(now.getDate()).padStart(2, "0");
   return `${y}-${mo}-${d}`;
+}
+
+/* ---- instant（オフセット付き ISO）の東京表示 ----
+   report_updated_at / updated_at はサーバーが Date.toISOString()
+   （UTC・Z付き）で返す instant で、締切などの保存値（東京の壁時計
+   の naive 文字列）とは読み方が違う。文字列から直接読む
+   isoDateKey / isoTime では UTC の壁時計になり、日本の利用者に
+   は 9 時間早く見える（2026-12-01 本人指摘：結果報告シートの
+   時刻と日付グループがずれていた）。instant は Date として解釈
+   し、東京の壁時計に直してから読む。ゾーン指定の無い文字列は
+   従来どおり保存値そのまま（東京の壁時計）として読む。 */
+const INSTANT_ZONE_RE = /(?:Z|[+-]\d{2}:?\d{2})\s*$/i;
+const TOKYO_OFFSET_MS = 9 * 3_600_000;
+
+function tokyoWallParts(ms: number): { key: string; time: string } {
+  const d = new Date(ms + TOKYO_OFFSET_MS);
+  const y = d.getUTCFullYear();
+  const mo = String(d.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(d.getUTCDate()).padStart(2, "0");
+  const hh = String(d.getUTCHours()).padStart(2, "0");
+  const mm = String(d.getUTCMinutes()).padStart(2, "0");
+  return { key: `${y}-${mo}-${day}`, time: `${hh}:${mm}` };
+}
+
+/** now の東京での日付キー（YYYY-MM-DD）。instant 系の「今日」
+    判定は端末のローカル日付ではなく東京の暦日でそろえる。 */
+export function tokyoDateKey(now: Date): string {
+  return tokyoWallParts(now.getTime()).key;
+}
+
+/** instant の東京での日付キー（YYYY-MM-DD）。ゾーン指定が無けれ
+    ば isoDateKey と同じ（保存値そのまま）。読めなければ null。 */
+export function instantDateKey(value: string | null): string | null {
+  if (value == null) return null;
+  if (!INSTANT_ZONE_RE.test(value.trim())) return isoDateKey(value);
+  const ms = Date.parse(value);
+  if (Number.isNaN(ms)) return isoDateKey(value);
+  return tokyoWallParts(ms).key;
+}
+
+/** instant の東京での時刻（HH:MM）。時刻部分の無い値・読めない
+    値は null。ゾーン指定が無ければ isoTime と同じ。 */
+export function instantTime(value: string | null): string | null {
+  if (value == null) return null;
+  if (isoTime(value) == null) return null;
+  if (!INSTANT_ZONE_RE.test(value.trim())) return isoTime(value);
+  const ms = Date.parse(value);
+  if (Number.isNaN(ms)) return isoTime(value);
+  return tokyoWallParts(ms).time;
 }
 
 /** 今日の予定を抽出する。完了案件は出さない。1案件につき1行で、
@@ -162,65 +209,4 @@ export function groupTodayPlans(
     const group = plans.filter((p) => p.kind === kind);
     return group.length > 0 ? [{ kind, plans: group }] : [];
   });
-}
-
-// 第3章「今日」の予定の行（タブ集約T1・subtask 1975 を subtask
-// 1999、統合案 §4 第3章／§5-2 で作り直し）。予定は面で囲まず
-// 背景に直接置く。区分ラベルはグループの小見出しに1回だけ
-// （件数つき）、タイトルは全幅15px、2行目に時刻（等幅）・
-// カテゴリ・担当を12px補足で出す。以前の「左に時刻／種別の細い
-// 列＋タイトルが複数行に潰れる」形は廃止した。タップで案件の
-// 詳細を開く。0件なら空状態を1行で出す。
-export function TodayPlanRows({
-  plans,
-  onOpenItem,
-  emptyText,
-}: {
-  plans: TodayPlan[];
-  onOpenItem: (id: number) => void;
-  emptyText: string;
-}): ReactNode {
-  if (plans.length === 0) {
-    return <p className="py-2 text-sm text-[var(--dim)]">{emptyText}</p>;
-  }
-  return (
-    <div>
-      {groupTodayPlans(plans).map((group, gi) => (
-        <div key={group.kind} className={gi > 0 ? "mt-6" : undefined}>
-          <h4 className="text-[17px] font-semibold tracking-tight text-[var(--text)]">
-            {group.kind}
-            <span className="ml-2 text-xs font-medium tabular-nums text-[var(--dim)]">
-              {group.plans.length}件
-            </span>
-          </h4>
-          <ul className="mt-1 divide-y divide-[var(--border)]">
-            {group.plans.map((plan) => (
-              <li key={plan.id}>
-                <button
-                  type="button"
-                  onClick={() => onOpenItem(plan.id)}
-                  className="block w-full py-3 text-left"
-                >
-                  <span className="block text-[15px] font-semibold leading-snug text-[var(--text)] [overflow-wrap:anywhere]">
-                    {plan.title}
-                  </span>
-                  <span className="mt-1 flex flex-wrap items-baseline gap-x-2 text-xs text-[var(--dim)]">
-                    {plan.time != null && (
-                      <span className="font-bold tabular-nums text-[var(--text)]">
-                        {plan.time}
-                      </span>
-                    )}
-                    <span>{plan.category}</span>
-                    {plan.people != null && plan.people !== "" && (
-                      <span>{plan.people}</span>
-                    )}
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        </div>
-      ))}
-    </div>
-  );
 }

@@ -16,10 +16,19 @@
 // 「PCからだけ済み・やり直しが送れない（サーバーに何も届かない）」
 // 症状になっていた（スマホのスペースでは localStorage が使えるため
 // 送信できていた）。やり直しの下書きストア（waitingRedoDraft）が
-// 同じ失敗に対してメモリ保持で継続するのと揃える。メモリ保持の
-// 預かりはページを閉じると消えるが、開いている間の即時送信・再送は
-// そのまま行える。読み出しでは memoryOnly フラグで区別し、表示側は
-// 「端末に保存済み」とは言わない文言に切り替える。
+// 同じ失敗に対してメモリ保持で継続するのと揃える。
+// メモリ保持だけではページを閉じると消えるため、localStorage へ
+// の保存に失敗した預かりは IndexedDB の退避ストア
+// （waitingEvacStore）へも逃がす（item 139 subtask 1869、
+// 2026-11-30：メモリ保持 op の永続化）。退避の保存が確認できた
+// 預かりは evacPersisted が立ち、表示側は「端末に控えを保存済
+// み」と言える。退避もできない場合だけメモリ保持のままになり、
+// 表示側は「このページを開いている間に」と案内する。読み出しで
+// は memoryOnly フラグで区別し、表示側は「端末に保存済み」とは
+// 言わない文言に切り替える。退避ストアからの再水和
+// （rehydrateEvacuatedOps）はモジュール読込時に行い、localStorage
+// へ書き戻せるものは書き戻し、書き戻せないものはメモリ保持へ載
+// せる（退避行は残したままにし、evacPersisted も維持する）。
 import { useSyncExternalStore} from "react";
 import {
   evacuatePendingWaitingOp,
@@ -105,6 +114,11 @@ state: "grace" | "pending" | "stale-request" | "closed-by-other" | "comment-unre
 memoryOnly?: boolean;
 // サーバーが応答を拒否し、自動再送を停止した控え。手動で再送できる。
 sendRejected?: true;
+// IndexedDB の退避ストアへの保存が確認できた預かり（item 139
+// subtask 1869）。localStorage が使えない環境でも、ページを閉じ
+// た後に控えが残る。memoryOnly と同じく実行時だけの区別で、
+// localStorage・退避ストアへ書き出す JSON には含めない。
+evacPersisted?: boolean;
 };
 
 // 送信境界の引数組み立て（item 139 subtask 1334、Codex先生の
@@ -194,6 +208,13 @@ function pendingKeyPrefix(
 const memoryOps = new Map<string, PendingWaitingOp>();
 // 退避先の読み書きを待っている間に破棄・受領済みになった控えを戻さない。
 const removedOps = new Set<string>();
+// IndexedDB の退避ストアへの保存が確認できた操作ID（このセッシ
+// ョンで退避を確認したもの。item 139 subtask 1869）。読み出しで
+// は memoryOnly と同じく実行時フラグ（evacPersisted）として付け
+// る。再水和で localStorage へ書き戻せた控えは退避行ごと消える
+// ため、フラグも要らない。破棄・受領済みで消すときはここからも
+// 外す。
+const evacuatedOpIds = new Set<string>();
 
 /* 預かり一覧の購読（useSyncExternalStore 用）：モジュールレベルの
 リスナー集合＋スナップショットのキャッシュ。保存・削除のたびに
@@ -369,8 +390,16 @@ export function readAllPendingWaitingOps(): PendingWaitingOp[] {
     if (!byId.has(op.operationId)) byId.set(op.operationId, op);
   }
   // メモリ保持分が正（保存に失敗した時点の最新状態）なので上書きする。
+  // 退避ストアへの保存が確認できたものは evacPersisted を付ける
+  // （item 139 subtask 1869）。
   for (const op of memoryOps.values()) {
-    const memory = { ...op, memoryOnly: true };
+    const memory = {
+      ...op,
+      memoryOnly: true,
+      ...(evacuatedOpIds.has(op.operationId)
+        ? { evacPersisted: true as const }
+        : {}),
+    };
     byId.set(op.operationId, preferAdvancedOp(byId.get(op.operationId) ?? memory, memory));
   }
   const out = [...byId.values()];
@@ -382,6 +411,10 @@ function readDestinationOp(op: PendingWaitingOp): PendingWaitingOp | null {
   const raw = localStorage.getItem(pendingKeyPrefix(op) + op.operationId);
   return raw == null ? null : parseStoredOp(raw);
 }
+
+// 控えの状態の進み具合による合流（preferAdvancedOp）は
+// waitingEvacStore.ts が持つ（sub 2245 v2 で移動。循環 import
+// を避けるため順序の正は退避ストア側に置く）。
 
 // 従来キーに残っているコメント付き「済」の控えを v2 へ移す
 // （ステージ7再レビュー指摘1・高、subtask 1655）。移行時は操作ID
@@ -447,6 +480,7 @@ export async function migrateLegacyCommentedDoneOps(): Promise<number> {
           // はない（次回の移行で再度試みる）。
         }
         clearMigrationIncomplete(op.operationId);
+        evacuatedOpIds.add(op.operationId);
         // このタブでコメント付きのまま送れるようメモリ保持
         // へ載せる（退避ストアは次回タブを開いたときの再水和
         // 用の正本）。
@@ -489,9 +523,15 @@ export async function rehydrateEvacuatedOps(): Promise<number> {
       }
       memoryOps.delete(op.operationId);
       await removeEvacuatedPendingWaitingOp(op.operationId);
+      evacuatedOpIds.delete(op.operationId);
       clearMigrationIncomplete(op.operationId);
       rehydrated += 1;
     } catch {
+      // localStorage へ書き戻せない環境ではメモリ保持へ載せる。
+      // 退避行は残したままにするため、ページを閉じた後も控えは
+      // 残る（item 139 subtask 1869）。表示側には退避済みとして
+      // 知らせる。
+      evacuatedOpIds.add(op.operationId);
       memoryOps.set(op.operationId, { ...latest, memoryOnly: true });
       rehydrated += 1;
     }
@@ -563,7 +603,7 @@ export function savePendingWaitingOp(op: PendingWaitingOp): boolean {
     // pending として通常経路へ戻る）。
     void updateEvacuatedPendingWaitingOp(op);
   }
-  const { memoryOnly: _memoryOnly, ...serializable } = op;
+  const { memoryOnly: _memoryOnly, evacPersisted: _evacPersisted, ...serializable } = op;
   const prefix = pendingKeyPrefix(op);
   const otherPrefix = prefix === WAITING_PENDING_V2_PREFIX
     ? WAITING_PENDING_PREFIX
@@ -579,6 +619,21 @@ export function savePendingWaitingOp(op: PendingWaitingOp): boolean {
     }
   } catch {
     memoryOps.set(op.operationId, { ...op, memoryOnly: true });
+    // localStorage が使えない環境でも、IndexedDB の退避ストアへ
+    // 逃がしてページを閉じた後に残す（item 139 subtask 1869）。
+    // 保存が確認できたら退避済みとして表示に反映する。退避もで
+    // きない場合はメモリ保持のまま送信は続ける（表示側は「この
+    // ページを開いている間に」と案内する）。
+    void evacuatePendingWaitingOp(op).then((saved) => {
+      if (removedOps.has(op.operationId)) return;
+      // 保存された行がこの預かりと同じ状態のときだけ退避済みと
+      // する（古い状態の行が残っていた場合は、その状態が正のた
+      // め、今回の状態は退避できていない）。
+      if (saved && saved.state === op.state) {
+        evacuatedOpIds.add(op.operationId);
+        notifyPendingWaitingChanged();
+      }
+    });
   }
   notifyPendingWaitingChanged();
   return true;
@@ -587,6 +642,7 @@ export function savePendingWaitingOp(op: PendingWaitingOp): boolean {
 export function removePendingWaitingOp(operationId: string): void {
   removedOps.add(operationId);
   memoryOps.delete(operationId);
+  evacuatedOpIds.delete(operationId);
   clearMigrationIncomplete(operationId);
   // 退避ストアに残っている同じ操作IDの控えも消す（送信済み・
   // 破棄済みの控えが次回の再水和で蘇らないようにする）。失敗し

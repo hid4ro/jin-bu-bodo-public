@@ -5,16 +5,34 @@
 // - 本人・完了案件・表示対象外の案件は出さない
 // - 作業名は label → 活動文 → 既定文の順、経路は source から決まる
 //
+// subtask 2107／2122（2026-12-02、item 291、第2ゲーム最終仕様）
+// の追加分：
+// - 経路は channels にだけ入り、役割バッジ（personKindLabels）
+//   は経路から作らない（ブラウザ経由の外部AIに「ブラウザ担当」
+//   バッジが付かない）
+// - subtask_id の紐付けがあるプレゼンスは、その開始記録への
+//   参加として liveSubs に当該サブタスクを載せる
+// - stale なプレゼンスは割り当ての presenceStale に写る
+// - 開始直後でプレゼンスが無い割り当てには locating が立つ
+//
+// subtask 2107 のレビュー修正（2026-12-02）の追加分：
+// - 同じ人×案件にプレゼンス行が複数あるとき、2件目以降の行の
+//   subtask_id も参加として liveSubs へ取り込む（順番依存で
+//   紐付けが捨てられない）
+// - locating の開始時刻は naive なローカル日時文字列でも読める
+// - キュー側の件数は共通状態から linkedAssignmentCountByItem
+//   で数え、参加者を含み、プレゼンスだけの所在は数えない
+//
 // subtask 2293（2026-12-05、item 139）の追加分：
 // - source=external（自前のコンピューターで動く外部AI＝ぴーたん
-//   dot 等）もプレゼンスから足される（channel は external）
-// subtask 2122（2026-12-02、第2ゲーム最終仕様の項目8）の追加分：
-// - 経路は channels にだけ載せ、役割バッジの材料（routes）には
-//   混ぜない。プレゼンスだけの割り当ては routes が空になる
+//   dot 等）は channel=external のままマージされる
 import { describe, expect, test } from "bun:test";
 import {
+  linkedAssignmentCountByItem,
   mergeAutoWorkingAssignments,
+  personKindLabels,
   type AutoWorkingEntry,
+  type LiveSub,
   type WorkingAssignment,
 } from "./App";
 
@@ -52,13 +70,35 @@ function entry(
     source,
     label: null,
     started_at: "2026-12-01T03:00:00.000Z",
-    // channel は source と同じ材料（main は direct）。
     channel: source === "main" ? "direct" : source,
     subtask_id: null,
-    heartbeat_at: "2026-12-01T03:05:00.000Z",
+    heartbeat_at: "2026-12-01T03:00:00.000Z",
     stale: false,
     ...overrides,
   };
+}
+
+function liveSub(id: number, startAt: string): LiveSub {
+  return {
+    id,
+    title: `サブタスク${id}`,
+    people: null,
+    start_at: startAt,
+    end_at: null,
+    progress_pct: null,
+    est_minutes: null,
+    progress_done_count: null,
+    progress_total_count: null,
+    progress_anchor_at: null,
+    route: "ブラウザ",
+    first_pass: null,
+    is_returned: false,
+    paused_at: null,
+    active_since: null,
+    worked_seconds: 0,
+    updated_at: startAt,
+    content_updated_at: null,
+  } as LiveSub;
 }
 
 const items = [
@@ -81,9 +121,8 @@ describe("mergeAutoWorkingAssignments", () => {
     expect(merged[0]!.itemId).toBe(10);
     expect(merged[0]!.title).toBe("レビューの案件");
     expect(merged[0]!.activity).toBe("差分をレビュー中");
-    // プレゼンスだけの割り当ては routes を持たず、経路は
-    // channels にだけ載る（subtask 2122、第2ゲーム最終仕様の
-    // 項目8）。役割バッジの材料（routes）には混ぜない。
+    // 経路は channels にだけ入る（役割バッジの材料 routes には
+    // 混ぜない、subtask 2122）。
     expect(merged[0]!.routes).toEqual([]);
     expect(merged[0]!.channels).toEqual(["browser"]);
     expect(merged[0]!.liveSubs).toEqual([]);
@@ -151,26 +190,26 @@ describe("mergeAutoWorkingAssignments", () => {
     expect(withDefault[0]!.activity).toBe("「レビューの案件」作業中");
   });
 
-  test("経路は channels にだけ載る（main は direct、subagent は明示）", () => {
+  test("経路は source から channel へ決まる（main は direct）", () => {
     const main = mergeAutoWorkingAssignments(
       [],
       [entry("みゅーちゃん", 10, { source: "main" })],
       items,
       noStored,
     );
-    expect(main[0]!.routes).toEqual([]);
     expect(main[0]!.channels).toEqual(["direct"]);
+    expect(main[0]!.routes).toEqual([]);
     const sub = mergeAutoWorkingAssignments(
       [],
       [entry("はなちゃん", 10, { source: "subagent" })],
       items,
       noStored,
     );
-    expect(sub[0]!.routes).toEqual([]);
     expect(sub[0]!.channels).toEqual(["subagent"]);
+    expect(sub[0]!.routes).toEqual([]);
   });
 
-  test("source=external（ぴーたんdot）もプレゼンスから足される", () => {
+  test("source=external（ぴーたんdot）は channel=external で足される", () => {
     const merged = mergeAutoWorkingAssignments(
       [],
       [
@@ -185,13 +224,8 @@ describe("mergeAutoWorkingAssignments", () => {
     expect(merged.length).toBe(1);
     expect(merged[0]!.name).toBe("ぴーたん");
     expect(merged[0]!.activity).toBe("共同レビュー中");
-    // external は routes には載らず、channels に external と
-    // して載る（subtask 2122）。タイルでは「外部で作業中」の
-    // 小さな別表示になる。タイル自体はプレゼンスから足されて
-    // 点く。
-    expect(merged[0]!.routes).toEqual([]);
     expect(merged[0]!.channels).toEqual(["external"]);
-    expect(merged[0]!.liveSubs).toEqual([]);
+    expect(merged[0]!.routes).toEqual([]);
   });
 
   test("空文字・空白だけの label は次の候補へ流れる", () => {
@@ -266,5 +300,270 @@ describe("mergeAutoWorkingAssignments", () => {
       noStored,
     );
     expect(merged.length).toBe(1);
+  });
+});
+
+describe("役割と経路の分離（subtask 2122）", () => {
+  test("バッジは役割からだけ作る：ブラウザ経由の外部AIにブラウザ担当は付かない", () => {
+    // 外部AI本人（通常メンバー）は、どの経路で動いていても無印。
+    expect(personKindLabels("あいすたん")).toEqual([]);
+    expect(personKindLabels("くろにゃん")).toEqual([]);
+    expect(personKindLabels("みゅーちゃん")).toEqual([]);
+    // 窓担当ロスターの人は、役割としてブラウザ担当。
+    expect(personKindLabels("いーちゃん")).toEqual(["ブラウザ担当"]);
+    // サブエージェントロスターと孫の命名規則。
+    expect(personKindLabels("はなちゃん")).toEqual(["サブエージェント"]);
+    expect(personKindLabels("こはな5号")).toEqual(["サブエージェント"]);
+  });
+
+  test("開始記録がある割り当てへは、経路と鮮度だけが取り込まれる", () => {
+    const base = [assignment("いーちゃん", 10)];
+    const merged = mergeAutoWorkingAssignments(
+      base,
+      [
+        entry("いーちゃん", 10, {
+          heartbeat_at: "2026-12-01T03:05:00.000Z",
+          stale: true,
+        }),
+      ],
+      items,
+      noStored,
+    );
+    // 割り当ては増えず（二重表示しない）、裏付けだけが写る。
+    expect(merged).toBe(base);
+    expect(merged[0]!.channels).toEqual(["browser"]);
+    expect(merged[0]!.presenceStale).toBe(true);
+    expect(merged[0]!.presenceHeartbeatAt).toBe("2026-12-01T03:05:00.000Z");
+  });
+});
+
+describe("開始記録への参加（subtask 2107）", () => {
+  const itemsWithLive = [
+    {
+      id: 10,
+      title: "レビューの案件",
+      status: null,
+      live_subtasks: [liveSub(501, "2026-12-01T02:50:00.000Z")],
+    },
+    { id: 11, title: "終わった案件", status: "完了" },
+    { id: 12, title: "実装の案件", status: null },
+  ];
+
+  test("subtask_id の紐付けがあるプレゼンスは、そのサブタスクを liveSubs に載せる", () => {
+    const merged = mergeAutoWorkingAssignments(
+      [assignment("いーちゃん", 10)],
+      [entry("あいすたん", 10, { subtask_id: 501 })],
+      itemsWithLive,
+      noStored,
+    );
+    // 窓担当（開始記録）と外部AI（参加）で2件になる。
+    expect(merged.length).toBe(2);
+    const ai = merged.find((a) => a.name === "あいすたん")!;
+    expect(ai.liveSubs.map((s) => s.id)).toEqual([501]);
+    // 作業名の既定文は、案件名ではなくサブタスク名から作る。
+    expect(ai.activity).toBe("「サブタスク501」作業中");
+    expect(ai.channels).toEqual(["browser"]);
+  });
+
+  test("subtask_id が live_subtasks に無いプレゼンスは未紐付けの所在として足す", () => {
+    const merged = mergeAutoWorkingAssignments(
+      [],
+      [entry("あいすたん", 10, { subtask_id: 999 })],
+      itemsWithLive,
+      noStored,
+    );
+    expect(merged.length).toBe(1);
+    expect(merged[0]!.liveSubs).toEqual([]);
+    expect(merged[0]!.activity).toBe("「レビューの案件」作業中");
+  });
+
+  test("stale なプレゼンスは presenceStale として写る", () => {
+    const merged = mergeAutoWorkingAssignments(
+      [],
+      [
+        entry("ふーたん", 10, {
+          stale: true,
+          heartbeat_at: "2026-12-01T02:40:00.000Z",
+        }),
+      ],
+      items,
+      noStored,
+    );
+    expect(merged[0]!.presenceStale).toBe(true);
+    expect(merged[0]!.presenceHeartbeatAt).toBe("2026-12-01T02:40:00.000Z");
+  });
+});
+
+describe("所在確認中（subtask 2107、項目6）", () => {
+  const nowMs = Date.parse("2026-12-01T03:00:00.000Z");
+
+  test("開始から5分以内でプレゼンスが無い割り当てに locating が立つ", () => {
+    const base = [
+      assignment("いーちゃん", 10, {
+        liveSubs: [liveSub(501, "2026-12-01T02:57:00.000Z")],
+      }),
+    ];
+    const merged = mergeAutoWorkingAssignments(
+      base,
+      [],
+      items,
+      noStored,
+      nowMs,
+    );
+    expect(merged[0]!.locating).toBe(true);
+  });
+
+  test("プレゼンスが届いている割り当てには locating は立たない", () => {
+    const base = [
+      assignment("いーちゃん", 10, {
+        liveSubs: [liveSub(501, "2026-12-01T02:57:00.000Z")],
+      }),
+    ];
+    const merged = mergeAutoWorkingAssignments(
+      base,
+      [entry("いーちゃん", 10)],
+      items,
+      noStored,
+      nowMs,
+    );
+    expect(merged[0]!.locating).toBe(false);
+  });
+
+  test("開始から5分を超えた割り当てには locating は立たない", () => {
+    const base = [
+      assignment("いーちゃん", 10, {
+        liveSubs: [liveSub(501, "2026-12-01T02:40:00.000Z")],
+      }),
+    ];
+    const merged = mergeAutoWorkingAssignments(
+      base,
+      [],
+      items,
+      noStored,
+      nowMs,
+    );
+    expect(merged[0]!.locating).toBe(false);
+  });
+
+  test("start_at が naive なローカル日時文字列でも locating が立つ", () => {
+    // 実データの start_at はタイムゾーン表記の無い naive な
+    // ローカル日時（例 "2026-12-01T02:57:00"）。UTC 表記と
+    // 取り違えて9時間ずれることなく、ローカル時刻として
+    // 読めることを固定する（レビュー確認、2026-12-02）。
+    const naiveNowMs = new Date("2026-12-01T03:00:00").getTime();
+    const base = [
+      assignment("いーちゃん", 10, {
+        liveSubs: [liveSub(501, "2026-12-01T02:57:00")],
+      }),
+    ];
+    const merged = mergeAutoWorkingAssignments(
+      base,
+      [],
+      items,
+      noStored,
+      naiveNowMs,
+    );
+    expect(merged[0]!.locating).toBe(true);
+  });
+});
+
+describe("複数プレゼンス行の参加取り込み（subtask 2107 レビュー修正）", () => {
+  const itemsWithTwoLive = [
+    {
+      id: 10,
+      title: "レビューの案件",
+      status: null,
+      live_subtasks: [
+        liveSub(501, "2026-12-01T02:50:00.000Z"),
+        liveSub(502, "2026-12-01T02:55:00.000Z"),
+      ],
+    },
+    { id: 11, title: "終わった案件", status: "完了" },
+    { id: 12, title: "実装の案件", status: null },
+  ];
+
+  test("1件目が未紐付け・2件目に紐付けがあると、参加が liveSubs に載る", () => {
+    const merged = mergeAutoWorkingAssignments(
+      [],
+      [
+        entry("あいすたん", 10, { subtask_id: null }),
+        entry("あいすたん", 10, { subtask_id: 501 }),
+      ],
+      itemsWithTwoLive,
+      noStored,
+    );
+    expect(merged.length).toBe(1);
+    expect(merged[0]!.liveSubs.map((s) => s.id)).toEqual([501]);
+  });
+
+  test("逆順（1件目に紐付け・2件目が未紐付け）でも参加が liveSubs に載る", () => {
+    const merged = mergeAutoWorkingAssignments(
+      [],
+      [
+        entry("あいすたん", 10, { subtask_id: 501 }),
+        entry("あいすたん", 10, { subtask_id: null }),
+      ],
+      itemsWithTwoLive,
+      noStored,
+    );
+    expect(merged.length).toBe(1);
+    expect(merged[0]!.liveSubs.map((s) => s.id)).toEqual([501]);
+  });
+
+  test("別々のサブタスクへの2行は両方とも参加として載り、重複は入らない", () => {
+    const merged = mergeAutoWorkingAssignments(
+      [],
+      [
+        entry("あいすたん", 10, { subtask_id: 501 }),
+        entry("あいすたん", 10, { subtask_id: 502 }),
+        entry("あいすたん", 10, { subtask_id: 501 }),
+      ],
+      itemsWithTwoLive,
+      noStored,
+    );
+    expect(merged.length).toBe(1);
+    expect(merged[0]!.liveSubs.map((s) => s.id)).toEqual([501, 502]);
+  });
+
+  test("開始記録の割り当てへも、後続行の紐付けが参加として取り込まれる", () => {
+    const base = [
+      assignment("いーちゃん", 10, {
+        liveSubs: [liveSub(501, "2026-12-01T02:50:00.000Z")],
+      }),
+    ];
+    const merged = mergeAutoWorkingAssignments(
+      base,
+      [
+        entry("いーちゃん", 10, { subtask_id: null }),
+        entry("いーちゃん", 10, { subtask_id: 502 }),
+      ],
+      itemsWithTwoLive,
+      noStored,
+    );
+    expect(merged.length).toBe(1);
+    expect(merged[0]!.liveSubs.map((s) => s.id)).toEqual([501, 502]);
+  });
+});
+
+describe("linkedAssignmentCountByItem（subtask 2107 レビュー修正）", () => {
+  test("live なサブタスクを持つ割り当てだけを案件ごとに数え、参加者も含める", () => {
+    const counts = linkedAssignmentCountByItem([
+      assignment("いーちゃん", 10, {
+        liveSubs: [liveSub(501, "2026-12-01T02:50:00.000Z")],
+      }),
+      // 窓担当のサブタスクへ参加している外部AIも1件に数える。
+      assignment("あいすたん", 10, {
+        liveSubs: [liveSub(501, "2026-12-01T02:50:00.000Z")],
+      }),
+      // プレゼンスだけの所在（liveSubs なし）は作業中件数に
+      // 入れない（第2ゲーム最終仕様の項目2）。
+      assignment("ふーたん", 10),
+      assignment("はなちゃん", 12, {
+        liveSubs: [liveSub(601, "2026-12-01T02:50:00.000Z")],
+      }),
+    ]);
+    expect(counts.get(10)).toBe(2);
+    expect(counts.get(12)).toBe(1);
+    expect(counts.get(11)).toBeUndefined();
   });
 });

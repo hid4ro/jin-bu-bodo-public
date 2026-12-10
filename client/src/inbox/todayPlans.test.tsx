@@ -6,6 +6,7 @@
 // - 並びは時刻の早い順で、時刻の無い行は後ろへ。
 import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
+import { BoardTimeline, TodayTab, type TimelineRow } from "./TodayTab";
 import {
   calendarDaysUntil,
   collectTodayPlans,
@@ -13,7 +14,6 @@ import {
   groupTodayPlans,
   isoDateKey,
   localDateKey,
-  TodayPlanRows,
   type TodayPlan,
   type TodayPlanInput,
 } from "./todayPlans";
@@ -220,95 +220,42 @@ describe("groupTodayPlans", () => {
     expect(groups[0]?.plans.map((p) => p.id)).toEqual([2, 4]);
   });
 
-  test("TodayPlanRows は区分見出しを1回だけ（件数つき）出す", () => {
-    const html = renderToStaticMarkup(
-      <TodayPlanRows
-        plans={[
-          plan({ id: 1, kind: "期間中" }),
-          plan({ id: 2, kind: "期間中" }),
-        ]}
-        onOpenItem={() => {}}
-        emptyText="今日の予定はありません"
-      />,
-    );
-    expect(html.split("期間中").length - 1).toBe(1);
-    expect(html).toContain("2件");
-    // 予定は面で囲まない（背景に直接置く）。
-    expect(html).not.toContain("bg-[var(--surface)]");
+  test("B+ は予定の区分見出しを作らず線を1本にする", () => {
+    const html = renderToStaticMarkup(<BoardTimeline rows={[
+      { id: 1, title: "初稿", at: "2026-11-30T09:00", detail: "開始予定", kind: "later" },
+      { id: 2, title: "公開", at: "2026-11-30T12:00", detail: "締切", kind: "later" },
+    ]} today="2026-11-30" openItem={() => {}} />);
+    expect(html.match(/<ul class="tl">/g)).toHaveLength(1);
+    expect(html.match(/<li/g)).toHaveLength(2);
+    expect(html).not.toContain("<h4");
   });
 });
 
-describe("TodayPlanRows", () => {
-  const plans: TodayPlan[] = [
-    {
-      id: 1,
-      title: "案件1",
-      category: "テスト",
-      people: "みゅーちゃん",
-      kind: "締切",
-      time: "12:00",
-    },
-    {
-      id: 2,
-      title: "案件2",
-      category: "テスト",
-      people: null,
-      kind: "期間中",
-      time: null,
-    },
-  ];
+describe("B+ 今日の線", () => {
+  const row: TimelineRow = {
+    id: 1, title: "資料確認", at: "2026-11-30T12:00", detail: "担当者・締切・制作", kind: "later",
+  };
 
-  test("行には時刻・案件名・カテゴリ・担当が出る", () => {
-    const html = renderToStaticMarkup(
-      <TodayPlanRows
-        plans={plans}
-        onOpenItem={() => {}}
-        emptyText="今日の予定はありません"
-      />,
-    );
-    expect(html).toContain("12:00");
-    expect(html).toContain("案件1");
-    expect(html).toContain("テスト");
-    expect(html).toContain("みゅーちゃん");
-    // 時刻の無い行は種別が出る。
-    expect(html).toContain("期間中");
-    expect(html).not.toContain("今日の予定はありません");
+  test("行には時刻・案件名・区分・担当が出る", () => {
+    const html = renderToStaticMarkup(<BoardTimeline rows={[row]} today="2026-11-30" openItem={() => {}} />);
+    expect(html).toContain('<time dateTime="2026-11-30T12:00">12:00</time>');
+    expect(html).toContain("<b>資料確認</b>");
+    expect(html).toContain("<span>担当者・締切・制作</span>");
   });
 
-  test("0件なら空状態を1行出す", () => {
-    const html = renderToStaticMarkup(
-      <TodayPlanRows
-        plans={[]}
-        onOpenItem={() => {}}
-        emptyText="今日の予定はありません"
-      />,
-    );
-    expect(html).toContain("今日の予定はありません");
+  test("0件なら線は出さず、空の案内を一つだけ出す", () => {
+    const html = renderToStaticMarkup(<TodayTab timeline={{ rows: [], next: [], remaining: 0 }}
+      today="2026-11-30" nowHour={0} hands={0} hours={new Set()} reports={0}
+      openItem={() => {}} openReports={() => {}} openNow={() => {}} />);
+    expect(html).not.toContain('class="tl"');
+    expect(html.match(/class="empty"/g)).toHaveLength(1);
+    expect(html).toContain('<p class="empty">今日の予定と済んだことはまだありません</p>');
   });
 
-  // タブ集約T5指摘3件目・subtask 1981：長い案件名の専用テスト。
-  // 空白の無い長い名前でも、タイトル行は折り返して（[overflow-wrap:
-  // anywhere]）全文が出る。jsdom では実寸のはみ出しは測れないため、
-  // 折り返しクラスと全文の存在で見る。
-  test("空白の無い長い案件名でも折り返して全文が出る", () => {
+  test("長い案件名を省略せず表示する", () => {
     const longTitle = "あ".repeat(120);
-    const html = renderToStaticMarkup(
-      <TodayPlanRows
-        plans={[
-          {
-            id: 1,
-            title: longTitle,
-            category: "テスト",
-            people: null,
-            kind: "締切",
-            time: "12:00",
-          },
-        ]}
-        onOpenItem={() => {}}
-        emptyText="今日の予定はありません"
-      />,
-    );
-    expect(html).toContain(longTitle);
-    expect(html).toContain("[overflow-wrap:anywhere]");
+    const html = renderToStaticMarkup(<BoardTimeline rows={[{ ...row, title: longTitle }]}
+      today="2026-11-30" openItem={() => {}} />);
+    expect(html).toContain(`<b>${longTitle}</b>`);
   });
 });

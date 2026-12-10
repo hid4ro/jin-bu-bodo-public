@@ -24,7 +24,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
-import { InboxHome } from "./inbox/Home";
+import { NowTab } from "./inbox/NowTab";
 import {
   WAITING_DONE_GRACE_MS,
   promoteDueGraceWaitingOps,
@@ -36,10 +36,7 @@ import {
 } from "./waitingPendingStore";
 
 const appSource = readFileSync(join(import.meta.dir, "App.tsx"), "utf8");
-const homeSource = readFileSync(
-  join(import.meta.dir, "inbox/Home.tsx"),
-  "utf8",
-);
+const nowSource = readFileSync(join(import.meta.dir, "inbox/NowTab.tsx"), "utf8");
 const bannerSource = readFileSync(
   join(import.meta.dir, "inbox/PendingBanner.tsx"),
   "utf8",
@@ -173,63 +170,43 @@ describe("済の5秒取り消し（配線・ソース検査）", () => {
   });
 });
 
-function renderHome(props: {
-  waitingCount: number;
-  workingCount: number;
-  unreadReportCount: number;
-}): string {
+function renderNow(waitingCount: number, unread: number, overrides: Partial<Parameters<typeof NowTab>[0]> = {}): string {
   const noop = () => {};
   return renderToStaticMarkup(
-    <InboxHome
-      waitingCount={props.waitingCount}
-      workingCount={props.workingCount}
-      unreadReportCount={props.unreadReportCount}
-      longestWaiting={null}
-      onOpenWaiting={noop}
-      onOpenReports={noop}
-      onOpenReportsTab={noop}
-      waitingHasDisplay={false}
-      waitingSlot={null}
-      liveSlot={null}
-      queueSlot={null}
-      sectionsSlot={null}
-      onOpenList={noop}
-      onOpenValidation={noop}
-      onOpenPlans={noop}
-      onOpenFiles={noop}
-      totalReportCount={0}
-      poolHeadSlot={null}
-      queueCount={0}
-      todayPlansSlot={null}
-      poolSlot={null}
-      todayReportsSlot={null}
-      overlayOpen={false}
+    <NowTab
+      portrait={() => undefined}
+      requests={Array.from({ length: waitingCount }, (_, index) => ({
+        key: String(index), itemId: index + 1, title: `確認${index + 1}`,
+        person: "担当", ago: "5分前", createdAt: 0, body: "確認をお願いします", version: null,
+        structured: false, files: [],
+      }))}
+      oldest="5分前" work={[]} columns={[]} queue={[]} held={[]} pool={[]}
+      unread={unread} hands={0} hours={new Set()}
+      disabled={false} queueBusy={false} poolError={false}
+      openItem={noop} openSheet={noop} close={noop} openWaitingList={noop}
+      openToday={noop} openReports={noop} onDisplayed={noop} onReply={noop}
+      onRank={async () => ""} onRemove={noop} onExclude={noop}
+      onProposal={async () => ""} onPoke={async () => true}
+      onRetryPool={noop} undo={[]} onUndo={noop}
+      {...overrides}
     />,
   );
 }
 
-describe("確認依頼の残件表示（段7-C-2）", () => {
-  test("見出しに「残りN件」が出る", () => {
-    const html = renderHome({
-      waitingCount: 3,
-      workingCount: 1,
-      unreadReportCount: 2,
-    });
-    expect(html).toContain("残り3件");
-    expect(html).not.toContain("ひろむの番はゼロ");
+describe("確認依頼の残件表示", () => {
+  test("残件数と先頭の1件を表示する", () => {
+    const html = renderNow(3, 2);
+    expect(html).toContain('class="you-head"><b>3</b>');
+    expect(html).toContain("確認1");
+    expect(html).not.toContain("確認2");
+    expect(html).toContain("続けて片付ける");
   });
 
-  test("0件のときはセクションごと出ない（subtask 1828 で変更）", () => {
-    const html = renderHome({
-      waitingCount: 0,
-      workingCount: 1,
-      unreadReportCount: 0,
-    });
-    // 本人決定（2026-11-29）：0件では見出し＋空状態ごと出さない。
-    expect(html).not.toContain('aria-label="確認依頼"');
-    expect(html).not.toContain("確認依頼はありません");
-    expect(html).not.toContain("ひろむの番はゼロ");
-    expect(html).not.toContain("残り0件");
+  test("0件で白いカードを表示する", () => {
+    const html = renderNow(0, 0);
+    expect(html).toContain('class="calm"><b>0</b>');
+    expect(html).toContain("あなたの番はありません");
+    expect(html).not.toContain("続けて片付ける");
   });
 });
 
@@ -244,110 +221,82 @@ describe("詳細から戻った時の位置保持（配線・ソース検査）"
     expect(appSource).toContain("writePageScrollTop(y)");
   });
 
-  test("キューの展開行は App で保持し NowNext へ渡す", () => {
-    expect(appSource).toContain(
-      "const [queueExpandedId, setQueueExpandedId]",
-    );
-    expect(appSource).toContain("expandedId={queueExpandedId}");
-    expect(appSource).toContain(
-      "onExpandedIdChange={setQueueExpandedId}",
-    );
-    // NowNext 内部に展開行の state は残っていない。
-    expect(appSource).not.toContain(
-      "const [expandedId, setExpandedId] = useState<number | null>(null);",
-    );
+  test("キューの行から URL で案件を開く", () => {
+    expect(nowSource).toContain("openItem(row.id)");
+    expect(appSource).toContain("openItem={openItem}");
+    expect(appSource).toContain("const caseId = route.itemId;");
   });
 
-  test("報告の既読表示条件は App で保持し ReportsSection へ渡す", () => {
-    expect(appSource).toContain(
-      "const [reportShowRead, setReportShowRead] = useState(false);",
-    );
-    expect(appSource).toContain("showRead={reportShowRead}");
-    expect(appSource).toContain(
-      "onShowReadChange={setReportShowRead}",
-    );
+  test("既読を含む報告一覧は新しい順で、本文は展開時に読む", () => {
+    expect(appSource).toContain("reportSortMs(b) - reportSortMs(a)");
+    expect(appSource).toContain("const rows = candidates.filter");
+    expect(appSource).toContain("unread={reportIsUnread(item, lastSeenMs)}");
+    expect(appSource).toContain("<LazyReportText item={item} />");
+    expect(appSource).not.toContain("reportShowRead");
   });
 
-  test("一覧の展開は ItemCard の制御 props で App が保持する", () => {
-    expect(appSource).toContain(
-      "const [listExpandedId, setListExpandedId]",
-    );
-    expect(appSource).toContain(
-      "expandedOverride={listExpandedId === item.id}",
-    );
-    expect(appSource).toContain(
-      "const expanded = expandedOverride ?? expandedLocal;",
-    );
+  test("一覧から開いた案件の選択は URL が保持する", () => {
+    expect(appSource).toContain("const caseId = route.itemId;");
+    expect(appSource).toContain("onClick={() => openItem(item.id)}");
+    expect(appSource).toContain("<BoardCase key={caseId} item={selectedCase}");
   });
 });
 
-describe("要約帯のショートカット化（配線・ソース検査）", () => {
-  // 【subtask 1992 で移植時に更新】タブ集約T1で数字タップの行き先は
-  // レールと同じ章ジャンプに統一された（確認依頼・報告（未読）は
-  // 第1章、作業中は第2章へスクロール）。セルの移動は Home の内部で
-  // 完結し、App 側のコールバックは第1章の「ほか n件を見る」
-  // （確認タブ）と全文一覧シート（報告）が担う。
-  // 【subtask 2034 で更新】報告（未読）セルだけ行き先が変わった：
-  // 本人希望で、タップで全文一覧シートを直接開く（0件でも開く）。
-  // 確認依頼・作業中の章スクロールは従来どおり。
-  test("3セルの aria-label が描画される（移動先はラベルで決まる）", () => {
-    const html = renderHome({
-      waitingCount: 3,
-      workingCount: 1,
-      unreadReportCount: 2,
-    });
-    expect(html).toContain('aria-label="確認依頼 3件の章へ移動"');
-    expect(html).toContain('aria-label="報告の一覧を開く（未読 2件）"');
-    expect(html).toContain('aria-label="作業中の案件 1件の章へ移動"');
+describe("いまタブのショートカット", () => {
+  test("ミニ行に作業中と新しい報告の数が出る", () => {
+    const html = renderNow(3, 2);
+    expect(html).toContain('class="mini"');
+    expect(html).toContain("作業中<b>0</b>");
+    expect(html).toContain("新しい報告<b>2</b>");
   });
 
-  test("確認依頼の全件は確認タブへ、報告の全文一覧はシートで開く", () => {
-    expect(appSource).toContain('onOpenWaiting={() => setTab("確認")}');
-    // 【subtask 2246 で更新】報告の全文一覧シートを開く配線は
-    // openReportsSheet に集約し、開くときに未読すべてを
-    // initialExpandedIds へ渡す（item 293 のやり直し。subtask 2223
-    // では最新の未読1件だけだった）。
-    expect(appSource).toContain("onOpenReports={openReportsSheet}");
-    expect(appSource).toContain(
-      "unreadReportIds(reportItems, reportLastSeenMs)",
-    );
-    // 【subtask 2225 で追加】App が reportSheetFocusId を
-    // ReportListSheet の initialExpandedId へ渡す配線も固定する
-    // （ホームの報告行タップ経路。subtask 2246 で要約帯経路の
-    // initialExpandedIds が追加されたが、行タップ経路の配線は
-    // 変わらない）。全 App の実行時描画はこのハーネスでは行わない
-    // ため、実行時の展開は reportSheetRuntime2225.test.tsx で
-    // ReportListSheet 側から検証する。
-    expect(appSource).toContain(
-      "initialExpandedId={reportSheetFocusId}",
-    );
-    expect(appSource).toContain(
-      "initialExpandedIds={reportSheetInitialExpandedIds}",
-    );
+  test("確認依頼のステッパーと報告一覧に進める", () => {
+    expect(nowSource).toContain('openSheet("waiting")');
+    expect(appSource).toContain('openReports={() => setView("past/reports")}');
+    expect(appSource).toContain("initialExpandedIds={reportSheetInitialExpandedIds}");
   });
 
-  test("帯セルは章へスクロールする（確認依頼は第1章、作業中は第2章）", () => {
-    expect(homeSource).toContain(
-      "onClick={() => scrollToSection(nowRef)}",
-    );
-    expect(homeSource).toContain(
-      "onClick={() => scrollToSection(progressRef)}",
-    );
-    expect(homeSource).toContain(
-      "ariaLabel={`作業中の案件 ${workingCount}件の章へ移動`}",
-    );
+  test("作業中から絞り込みなしで作業中シートを開く", () => {
+    expect(nowSource).toContain('onClick={() => openWork()}');
+    expect(nowSource).toContain('openSheet("working")');
   });
 
-  test("報告セルは全文一覧シートを直接開き、0件でも無効化されない（subtask 2034）", () => {
-    // 報告セルのブロック（case "reports" から次の case まで）に、
-    // シートを開く配線があり、未読数による無効化が無いこと。
-    const start = homeSource.indexOf('case "reports":');
-    const end = homeSource.indexOf('case "working":', start);
-    expect(start).toBeGreaterThan(-1);
-    expect(end).toBeGreaterThan(start);
-    const block = homeSource.slice(start, end);
-    expect(block).toContain("onClick={onOpenReports}");
-    expect(block).not.toContain("disabled");
-    expect(block).not.toContain("scrollToSection");
+  test("未読0件でも報告に進める", () => {
+    expect(renderNow(0, 0)).toContain('<button type="button">新しい報告<b>0</b></button>');
   });
+});
+
+test("作業中シートは止まっている人を古い動きから並べる", () => {
+  const base = { itemId: 1, title: "案件", summary: "作業", ago: "3時間前", progress: 0.5 };
+  const html = renderNow(0, 0, {
+    sheet: "working",
+    work: [
+      { ...base, name: "進行中", at: 50, stalled: false },
+      { ...base, name: "停止が新しい", at: 100, stalled: true },
+      { ...base, name: "停止が古い", at: 80, stalled: true },
+    ],
+  });
+  expect(html.indexOf("停止が古い")).toBeLessThan(html.indexOf("停止が新しい"));
+  expect(html.indexOf("停止が新しい")).toBeLessThan(html.indexOf("進行中"));
+  expect(html.match(/声をかける/g)).toHaveLength(2);
+});
+
+test("並べ替え提案は「次にやる」の一覧の上に出て、今日の帯は24点", () => {
+  const base = { person: "担当", status: "順番待ち", waiting: false, removable: true };
+  const html = renderNow(0, 0, {
+    queue: [
+      { ...base, id: 1, rank: 1, title: "固定案件", locked: true },
+      { ...base, id: 2, rank: 2, title: "次の案件", locked: false },
+    ],
+    proposal: { id: 1, title: "新しい案件", rank: 2, reason: "参照操作3件" },
+  });
+  expect(html).toContain("あなたが先に");
+  // モックと同じ並び：見出し → 提案のカード → 一覧。
+  const heading = html.indexOf('<div class="sec">次にやる');
+  const proposal = html.indexOf('<div class="prop">');
+  expect(proposal).toBeGreaterThan(heading);
+  expect(proposal).toBeLessThan(html.indexOf('<ol class="queue">'));
+  expect(html).toContain("<p>AI からの並べ替えの提案<small>「新しい案件」を2番へ。参照操作3件</small></p>");
+  expect(html.indexOf("固定案件")).toBeLessThan(html.indexOf("次の案件"));
+  expect(html.match(/--n:/g)).toHaveLength(24);
 });
