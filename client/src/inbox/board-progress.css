@@ -557,3 +557,83 @@ div:has(> main > .hdot-home) { --bg-grad: none; background-color: var(--bg); }
     transition: none !important;
   }
 }
+  }
+}
+
+/* ダークモードのトークン寄せ（item 139 subtask 2425、2026-12-07）：
+   H-dot の面は上の :where(...) でライト側の値（--text #0d0d0d 等）
+   を無条件に決めているため、ダークモードで --sheet-bg／
+   --card-grad だけがダーク側へ倒れ、暗い面に暗い文字が残って
+   読めなくなっていた（2026-12-07 ひろむのスクショ2枚：自動掃除
+   で待避中のタイル／結果報告モーダル）。ダークモードでは同じ
+   変数群をダーク側の値（theme.css のダーク :root と同値）へ
+   寄せ、暗い面の文字も明るくする。ライトモードの見た目は
+   変えない（このブロックはダークのときだけ効く）。
+   --red は .hdot-you（赤面）の地でも使うため値は変えず、
+   暗い面の上の小さい赤文字だけ別途 #f87171 へ寄せる。 */
+@media (prefers-color-scheme: dark) {
+  :where(div:has(> main > .hdot-home), .hdot-home, .hdot-detail, .hdot-tile, .hdot-queue-row) {
+    --bg: #0b0c10;
+    --card: #171a23;
+    --ink: #f2f3f7;
+    --ink-2: #b4b7c6;
+    --dim: #b4b7c6;
+    --rule: #2d2d2d;
+    --dot-off: #3a3a40;
+    --text: var(--ink);
+    --sub: var(--ink-2);
+    --border: var(--rule);
+    --surface: var(--card);
+    color: var(--ink);
+  }
+  .hdot-home .vis-queue-sheet .hdot-queue-row.working-face {
+    --ink: #f2f3f7;
+    --text: var(--ink);
+    --border: var(--rule);
+    --dim: #b4b7c6;
+    --faint: var(--dim);
+    --working-ink: var(--ink-2);
+    color: var(--ink);
+  }
+  /* 優先度の文字色（ダーク側の --prio-mid／--prio-high と同値。
+     --red #e1251b のままだと暗い面の上で約3.7:1 しかなく、
+     12px の「自動掃除でキューから待避中」等が読めない）。 */
+  .hdot-queue-row {
+    --prio-mid: #fbbf24;
+    --prio-high: #f87171;
+  }
+  /* 小さい赤文字（「止まってる？」・期限超過・待機／陳腐化の
+     合図。--red のままだと暗い面の上で約3.7:1）。大きい数字
+     （.hdot-today-done b 等）は 3:1 の基準を満たすため変えない。 */
+  .hdot-mini small,
+  .hdot-over,
+  .hdot-times[data-over=true] dd,
+  .hdot-signal:is([data-signal=waiting],[data-signal=stale]),
+  .hdot-queue-note:is([data-signal=waiting],[data-signal=stale],[data-over=true]) {
+    color: #f87171;
+  }
+  /* 待機中タイルの縞（ライト側の #e9e8e2 は暗い面では浮きすぎる
+     ため、面より一段だけ明るい暗色へ）。 */
+  .hdot-tile[data-signal=stale] {
+    background: repeating-linear-gradient(135deg, var(--card) 0 6px, #20242f 6px 8px);
+  }
+  /* 肖像のイニシャル面（--ink 地＋白文字の作り。ダークでは
+     --ink が明るくなるため、地だけ暗色へ戻す）。 */
+  .hdot-portrait :is(img,span),
+  .hdot-queue-faces :is(img,span[aria-hidden]) {
+    background: #26262a !important;
+  }
+  .hdot-tile[data-signal=stale] .hdot-portrait :is(img,span) {
+    background: #3a3a40 !important;
+  }
+  /* 詳細のフォーム要素（sub 2451、2026-12-08、全体監査の追加分）：
+     .hdot-detail の textarea／input／select は地と文字色が未指定で
+     UA 既定任せだった。color-scheme 任せにせず、ダークでは面と
+     文字をトークンで明示する（ライトは従来どおり UA 既定のまま
+     変えない）。ボタンは地が透明でカード地に馴染み、文字は継承で
+     明るくなるため対象外。 */
+  .hdot-detail :is(textarea, input, select) {
+    background: var(--surface-alt);
+    color: var(--ink);
+  }
+}
