@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { LinkifiedText } from "./linkify";
-import { useLeave, usePill } from "./motion";
+import { useIntro, useLeave, usePill } from "./motion";
 import "./bplus.css";
 
 const caseTabs = [["act", "動き"], ["talk", "やりとり"], ["files", "ファイル"], ["log", "記録"]] as const;
@@ -39,6 +39,8 @@ export function CasePage({ title, subtitle, backLabel, close, waiting, openReque
   const tabs = useRef<HTMLDivElement>(null);
   usePill(tabs, "[aria-pressed=true]", tab);
   const [out, leave] = useLeave(close, 200);
+  // 段（tab）を切り替えた時は、その中の行の入る動きをもう一度。
+  const intro = useIntro(tab);
   useLayoutEffect(() => {
     const previous = document.activeElement;
     back.current?.focus({ preventScroll: true });
@@ -50,7 +52,7 @@ export function CasePage({ title, subtitle, backLabel, close, waiting, openReque
   if (bare) return null;
   return <div className="bp" inert={inert}>
     <div className={out ? "shade out" : "shade"} onClick={leave} />
-    <section className="page" data-out={out ? "" : undefined} data-board-case role="dialog" aria-modal="true" aria-label={title}>
+    <section className="page" data-out={out ? "" : undefined} data-in={intro} data-board-case role="dialog" aria-modal="true" aria-label={title}>
       <button ref={back} className="back" type="button" onClick={leave}>
         <svg width="10" height="16" viewBox="0 0 10 16" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
           <path d="M8 2L2 8l6 6" />

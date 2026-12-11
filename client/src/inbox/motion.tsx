@@ -35,6 +35,20 @@ export function Num({ tag: Tag, value, count = false, children }: { tag: "b" | "
   return <Tag ref={host}>{shown}{children}</Tag>;
 }
 
+/** 入る動きは、画面（や key が変わった時）の最初の一度だけ。返す値を data-in に置くと、その間だけ bplus.css の入る動きが付く。
+    5秒ごとの読み直しで行や顔が作り直されても、入る動きはやり直さない（読み込み直したように見えるため）。 */
+export function useIntro(key?: unknown, span = 1500): "" | undefined {
+  const [on, setOn] = useState(true);
+  const [seen, setSeen] = useState(key);
+  if (seen !== key) { setSeen(key); setOn(true); }
+  useEffect(() => {
+    if (!on) return;
+    const timer = window.setTimeout(() => setOn(false), span);
+    return () => window.clearTimeout(timer);
+  }, [on, key, span]);
+  return on ? "" : undefined;
+}
+
 /** 選んだボタンの下を滑る印。箱に --px・--pw・--py・--ph を置き、測れた時だけ data-pill を付ける。 */
 export function usePill(box: RefObject<HTMLElement | null>, selector: string, key: unknown) {
   useLayoutEffect(() => {

@@ -1,5 +1,5 @@
 import type { CSSProperties } from "react";
-import { Num } from "./motion";
+import { Num, useIntro } from "./motion";
 import { instantDateKey, instantTime, isoDateKey, isoTime, type TodayPlanInput } from "./todayPlans";
 
 /* 今日すすんだ手：時計と「いま」の点は東京の時刻なので、数える日も、点を置く時間も東京にそろえる。
@@ -130,8 +130,9 @@ export function TodayTab({ timeline, today, nowHour, hands, hours, reports, open
   openReports: () => void;
   openNow: () => void;
 }) {
+  const intro = useIntro();
   return <div className="bp">
-    <div className="view today-grid">
+    <div className="view today-grid" data-in={intro}>
       <div className="stack12">
         <TodayPanel hands={hands} hours={hours} nowHour={nowHour} />
         <div className="mini">

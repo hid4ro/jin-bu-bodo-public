@@ -457,6 +457,13 @@
 .bp .att div{flex:1 1 120px;padding:8px;gap:6px;text-align:center;align-content:center}
 .bp .att a{color:var(--ink);font-weight:700;text-decoration:underline;text-underline-offset:3px;overflow-wrap:anywhere}
 .bp .att strong{font-size:11px;font-weight:700;background:var(--red);color:var(--paper);border-radius:999px;padding:2px 9px}
+/* 添付が多い時：版の合う物だけ並べ、残りは「ほか N件の添付」の中へ。開いても高さは決まった分まで。 */
+.bp .att-more{flex-basis:100%;font-size:12px;color:var(--dim)}
+.bp .att-more summary{cursor:pointer;font-weight:700;text-decoration:underline dotted 1px;text-underline-offset:3px;padding:2px 0}
+.bp .att-more ul{display:grid;gap:4px;margin:6px 0 0;padding:0;list-style:none;max-height:168px;overflow:auto;overscroll-behavior:contain}
+.bp .att-more a{font-weight:400}
+.bp .you .att-more{color:var(--paper)}
+.bp .you .att-more a{font-weight:400}
 .bp .req p{white-space:pre-line}
 .bp .links{display:flex;justify-content:center;gap:20px;font-size:13px;color:var(--ink-2)}
 .bp .links button{min-height:32px;text-decoration:underline;text-underline-offset:3px}
@@ -593,41 +600,45 @@
 @keyframes fade-out{to{opacity:0}}
 @keyframes ask-out{to{opacity:0;translate:40px 0;filter:blur(4px)}}
 @keyframes ask-in{from{opacity:0;translate:-16px 0;filter:blur(4px)}}
-/* 画面の入り方：全体をまとめて動かす代わりに、かたまりごとに少しずつ遅らせて入れる。 */
+/* 画面の入り方：全体をまとめて動かす代わりに、かたまりごとに少しずつ遅らせて入れる。
+   入る動きは data-in の間（画面を開いた最初の一度）だけ。5秒ごとの読み直しで作り直された行や顔は、動かさずにそのまま出す。 */
 .bp .view{animation:none}
-.bp .view>*{animation:enter .3s cubic-bezier(.2,0,0,1) both}
-.bp .view>:nth-child(2){animation-delay:.07s}
-.bp .view>:nth-child(3){animation-delay:.14s}
-.bp .view>:nth-child(n+4){animation-delay:.21s}
+.bp .view[data-in]>*{animation:enter .3s cubic-bezier(.2,0,0,1) both}
+.bp .view[data-in]>:nth-child(2){animation-delay:.07s}
+.bp .view[data-in]>:nth-child(3){animation-delay:.14s}
+.bp .view[data-in]>:nth-child(n+4){animation-delay:.21s}
 @media (min-width:1100px){
 /* 広い画面で箱を作らない包み（display:contents）は動かせないので、その中身を順に入れる。 */
-.bp .now-grid>:is(.rail,.day)>*,.bp .today-grid>.stack12>*{animation:enter .3s cubic-bezier(.2,0,0,1) both}
-.bp .now-grid>:is(.rail,.day)>:nth-child(2),.bp .today-grid>.stack12>:nth-child(2){animation-delay:.07s}
+.bp .now-grid[data-in]>:is(.rail,.day)>*,.bp .today-grid[data-in]>.stack12>*{animation:enter .3s cubic-bezier(.2,0,0,1) both}
+.bp .now-grid[data-in]>:is(.rail,.day)>:nth-child(2),.bp .today-grid[data-in]>.stack12>:nth-child(2){animation-delay:.07s}
 }
 /* 行：案件の行・時刻の盤・一覧・やりとりは、上から順に。 */
-.bp :is(.cols>.col,.tl>li,.list>*,.msgs>.msg,.live>li,.lcard){animation:lift .3s cubic-bezier(.2,0,0,1) both;animation-delay:.12s}
+.bp [data-in] :is(.cols>.col,.tl>li,.list>*,.msgs>.msg,.live>li,.lcard){animation:lift .3s cubic-bezier(.2,0,0,1) both;animation-delay:.12s}
 .bp :is(.cols>.col,.tl>li,.list>*,.msgs>.msg,.live>li):nth-child(2){animation-delay:.15s}
 .bp :is(.cols>.col,.tl>li,.list>*,.msgs>.msg,.live>li):nth-child(3){animation-delay:.18s}
 .bp :is(.cols>.col,.tl>li,.list>*,.msgs>.msg,.live>li):nth-child(4){animation-delay:.21s}
 .bp :is(.cols>.col,.tl>li,.list>*,.msgs>.msg,.live>li):nth-child(5){animation-delay:.24s}
 .bp :is(.cols>.col,.tl>li,.list>*,.msgs>.msg,.live>li):nth-child(6){animation-delay:.27s}
 .bp :is(.cols>.col,.tl>li,.list>*,.msgs>.msg,.live>li):nth-child(n+7){animation-delay:.3s}
-.bp .live li[data-focus]{animation:lift .3s cubic-bezier(.2,0,0,1) both}
+.bp [data-in] .live li[data-focus]{animation:lift .3s cubic-bezier(.2,0,0,1) both}
 /* 「次にやる」の行は入る動きを付けない（並べ替えで行を置き直すと、入る動きがやり直されてしまうため）。
    順番を変えた行は、すべって移る間だけ薄く光る。 */
 .bp .queue li.moved{position:relative;z-index:1;border-radius:12px;background:var(--card);animation:flash 1.1s ease-out}
 /* だれが何を：顔は 主担当 → 任された人 → レビューする人 の順に出て、線は根元から先へ引かれる。 */
-.bp .pp .ring{animation:face .45s cubic-bezier(.2,0,0,1) .18s both}
-.bp .pp[data-live] .ring{animation:face .45s cubic-bezier(.2,0,0,1) .18s both,breathe 2.4s ease-in-out .7s infinite}
-.bp .pp[data-node=help] .ring{animation-delay:.3s,.8s}
-.bp .pp[data-node=review] .ring{animation-delay:.42s,.9s}
-.bp .wire:not(.up) path:first-child{stroke-dasharray:1;animation:draw .55s cubic-bezier(.4,0,.2,1) .4s both}
-.bp .wire:not(.up) path:nth-child(2){animation:fade .2s ease-out .9s both}
-.bp .wire.up path:not(.dot){animation:fade .35s ease-out .75s both}
-.bp .wire .dot{animation-delay:1.1s;animation-fill-mode:backwards}
-.bp .tree .tag,.bp .edge span{animation:fade .3s ease-out .7s both}
+.bp .pp[data-live] .ring{animation:breathe 2.4s ease-in-out .7s infinite}
+.bp [data-in] .pp .ring{animation:face .45s cubic-bezier(.2,0,0,1) .18s both}
+.bp [data-in] .pp[data-live] .ring{animation:face .45s cubic-bezier(.2,0,0,1) .18s both,breathe 2.4s ease-in-out .7s infinite}
+.bp [data-in] .pp[data-node=help] .ring{animation-delay:.3s,.8s}
+.bp [data-in] .pp[data-node=review] .ring{animation-delay:.42s,.9s}
+.bp .wire:not(.up) path:first-child{stroke-dasharray:1}
+.bp [data-in] .wire:not(.up) path:first-child{animation:draw .55s cubic-bezier(.4,0,.2,1) .4s both}
+.bp [data-in] .wire:not(.up) path:nth-child(2){animation:fade .2s ease-out .9s both}
+.bp [data-in] .wire.up path:not(.dot){animation:fade .35s ease-out .75s both}
+.bp [data-in] .wire .dot{animation-delay:1.1s;animation-fill-mode:backwards}
+.bp [data-in] :is(.tree .tag,.edge span){animation:fade .3s ease-out .7s both}
 .bp .tabs-top .badge{animation:ping .5s ease-out}
-.bp .g24 i.cur{animation:pop .35s ease-out both,pulse 2.4s ease-in-out infinite;animation-delay:calc(var(--n)*22ms),1.2s}
+.bp .g24 i.cur{animation:pulse 2.4s ease-in-out 1.2s infinite}
+.bp [data-in] .g24 i.cur{animation:pop .35s ease-out both,pulse 2.4s ease-in-out infinite;animation-delay:calc(var(--n)*22ms),1.2s}
 .bp .tl li.now::before{animation:halo 2.4s ease-in-out infinite}
 .bp .tl li.now~li.now::before{animation:none}
 /* 選んだ印：測れた時（data-pill）は、選んだボタンの下を印が滑る。測れない所では元の塗りのまま。 */

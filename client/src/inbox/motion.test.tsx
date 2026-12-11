@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 setupHappyDomGlobals();
 const { act, createElement } = await import("react");
 const { createRoot } = await import("react-dom/client");
-const { calm, Num, useLeave } = await import("./motion");
+const { calm, Num, useIntro, useLeave } = await import("./motion");
 const { CasePage } = await import("./CasePage");
 const { NowSheet } = await import("./NowTab");
 
@@ -70,4 +70,28 @@ test("動きは「動きを減らす」設定の区切りより後ろに足し�
   expect(block).toContain(".bp :is(.tabs,.tabs-top,.seg,.ptabs)[data-pill]::before{");
   expect(block).toContain(".bp .sheet.out{animation:sheet-down .18s ease-in forwards}");
   expect(block).toContain("):active:not(:disabled){scale:.96}");
+});
+
+test("入る動きは最初の一度だけ：data-in は少し経つと外れ、key が変わるとまた付く", async () => {
+  const Probe = ({ k }: { k: string }) => createElement("div", { "data-in": useIntro(k, 20) });
+  const view = await mount(createElement(Probe, { k: "a" }));
+  try {
+    const box = () => view.host.firstElementChild!;
+    expect(box().hasAttribute("data-in")).toBe(true);
+    await act(async () => { await new Promise((done) => setTimeout(done, 60)); });
+    expect(box().hasAttribute("data-in")).toBe(false);
+    // 同じ key で描き直しても（5秒ごとの読み直し）付かない。
+    await act(async () => view.root.render(createElement(Probe, { k: "a" })));
+    expect(box().hasAttribute("data-in")).toBe(false);
+    await act(async () => view.root.render(createElement(Probe, { k: "b" })));
+    expect(box().hasAttribute("data-in")).toBe(true);
+  } finally { await view.done(); }
+});
+
+test("画面の入る動きは data-in の間だけ（読み直しで作り直された行や顔はやり直さない）", () => {
+  const css = readFileSync(new URL("./bplus.css", import.meta.url), "utf8");
+  const motion = css.slice(css.indexOf("@keyframes enter"), css.indexOf("/* ── モックと変えた所"));
+  for (const rule of motion.split("\n").filter((line) => /animation:(enter|lift|face|draw|fade)[ ,]/.test(line) && !/\.(sheet|shade|req|page|pbody|sent)\b/.test(line))) {
+    expect(rule).toContain("[data-in]");
+  }
 });

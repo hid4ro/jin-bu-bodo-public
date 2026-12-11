@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { attachmentVersionMismatch, previewLines } from "./nowText";
+import { attachmentVersionMismatch, pickAttachments, previewLines } from "./nowText";
 import { BoardTimeline, TodayPanel, type TimelineRow } from "./TodayTab";
-import { calm, Num, useFlip, useLeave } from "./motion";
+import { calm, Num, useFlip, useIntro, useLeave } from "./motion";
 import "./bplus.css";
 
 /* いまタブ。入れ子とクラス名は mock-bplus.html の viewNow・youCard・column・queueList・sheet・liveSheet
@@ -66,13 +66,21 @@ export function Progress({ value }: { value: number }) {
   </span>;
 }
 
+const fileLink = (file: NowRequest["files"][number]) => /^(https?:\/\/|\/(?![/\\]))/i.test(file.url) ?
+  <a href={file.url} target="_blank" rel="noreferrer">{file.name}</a> : <span>{file.name}</span>;
+
+/** 添付は、本文の版に合うもの（無ければいちばん新しい1件）だけを出し、残りは「ほか N件」に畳む。 */
 export function Attachments({ request }: { request: NowRequest }) {
   if (!request.files.length) return null;
-  return <div className="att">{request.files.map((file) => <div key={file.id}>
-    {/^(https?:\/\/|\/(?![/\\]))/i.test(file.url) ?
-      <a href={file.url} target="_blank" rel="noreferrer">{file.name}</a> : <span>{file.name}</span>}
+  const { shown, rest } = pickAttachments(request.files, request.version, request.body);
+  return <div className="att">{shown.map((file) => <div key={file.id}>
+    {fileLink(file)}
     {attachmentVersionMismatch(request.version, request.body, file.name) && <strong>本文と版が違います</strong>}
-  </div>)}</div>;
+  </div>)}
+    {rest.length > 0 && <details className="att-more"><summary>ほか {rest.length}件の添付</summary>
+      <ul>{rest.map((file) => <li key={file.id}>{fileLink(file)}</li>)}</ul>
+    </details>}
+  </div>;
 }
 
 /* モックの .shade + .sheet。閉じるのは、外を押す・Escape・ブラウザの戻る。
@@ -82,6 +90,7 @@ export function NowSheet({ label, heading, close: done, leaving, children }: { l
   const dialog = useRef<HTMLElement>(null);
   // 閉じる時は、出ていく動きの分だけ待ってから本当に閉じる（done）。
   const [out, close] = useLeave(done);
+  const intro = useIntro();
   useEffect(() => { if (leaving) close(); }, [leaving]); // eslint-disable-line react-hooks/exhaustive-deps
   // 中身が入れ替わって高さが変わる時（答えたあとの「送りました」など）は、前の高さから今の高さへなめらかに。
   useLayoutEffect(() => {
@@ -117,7 +126,7 @@ export function NowSheet({ label, heading, close: done, leaving, children }: { l
   }, []);
   return <>
     <div className={out ? "shade out" : "shade"} onClick={close} />
-    <section ref={dialog} tabIndex={-1} className={out ? "sheet out" : "sheet"} role="dialog" aria-modal="true" aria-label={label}
+    <section ref={dialog} tabIndex={-1} className={out ? "sheet out" : "sheet"} data-in={intro} role="dialog" aria-modal="true" aria-label={label}
       onKeyDown={(event) => {
         if (event.key === "Escape") {
           event.preventDefault();
@@ -324,6 +333,7 @@ export function CaseTree({ column, portrait, onPerson, flat, across }: {
 export function NowTab(props: Props) {
   const { requests, columns, work, queue, sheet, close, openItem, openSheet } = props;
   const [step, setStep] = useState(0);
+  const intro = useIntro();
   const [focus, setFocus] = useState<WorkFocus>();
   const [fix, setFix] = useState<{ key: string; text: string; sheet: boolean }>();
   const [out, setOut] = useState<{ request: NowRequest; sheet: boolean }>();
@@ -433,7 +443,7 @@ export function NowTab(props: Props) {
   const [heading, ...rest] = (shown?.body ?? "").trim().split(/\r?\n/).filter((line) => line.trim());
 
   return <div className="bp">
-    <div className="view now-grid" inert={Boolean(sheet)}>
+    <div className="view now-grid" data-in={intro} inert={Boolean(sheet)}>
       <div className="stack14 rail">
         <div className="stack14 mine">
         {first ? <section className="you" aria-label="あなたの番">
