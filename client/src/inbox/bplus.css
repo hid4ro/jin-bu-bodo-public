@@ -145,11 +145,12 @@
 @keyframes pop{from{transform:scale(0)}}
 .bp .axis{display:flex;justify-content:space-between;font:500 10px/1 var(--mono);color:var(--panel-ink)}
 .bp .tl{list-style:none;display:grid;position:relative;padding-left:70px}
+/* 縦線（59〜61px、中心 60px）と点（10px、left -15px で中心 60px）の中心をそろえる */
 .bp .tl::before{content:"";position:absolute;left:59px;top:8px;bottom:8px;border-left:2px solid var(--rule)}
 .bp .tl li{position:relative}
 .bp .tl li>*{display:grid;gap:1px;width:100%;padding:8px 0 10px}
 .bp .tl time{position:absolute;left:-70px;top:9px;width:46px;text-align:right;font:500 12px/1.4 var(--mono);color:var(--dim)}
-.bp .tl li::before{content:"";position:absolute;left:-16px;top:13px;width:10px;height:10px;border-radius:50%;background:var(--bg);border:2px solid var(--ink)}
+.bp .tl li::before{content:"";position:absolute;left:-15px;top:13px;width:10px;height:10px;border-radius:50%;background:var(--bg);border:2px solid var(--ink)}
 .bp .tl li.done::before{background:var(--ink)}
 .bp .tl li.now::before{background:var(--red);border-color:var(--red);box-shadow:0 0 0 4px color-mix(in srgb,var(--red) 25%,transparent)}
 .bp .tl li.later::before{border-color:var(--off)}
