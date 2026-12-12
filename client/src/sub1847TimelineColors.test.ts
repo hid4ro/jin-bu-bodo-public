@@ -5,9 +5,8 @@
 //   色相を離した配色（青／橙／紫／灰）にし、両テーマで実効色同士
 //   の色差（CIE Lab ΔE）が十分に大きいこと。完了は従来どおり
 //   不透明度で薄めるため、実効色は地と合成して評価する。
-// - 期間の種類は形でも区別する：日付のみは塗りなし＋点線の輪郭
-//   （作業中の経過＝薄い塗り＋実線と塗りの有無でも分かれる）。
-//   凡例の見本も実際の描画と一致させる。
+// - 期間の種類は濃さの2つだけ：記録＝濃い塗り、見込み（推定）＝薄い塗り
+//   （2026-12-12 に斜線・点線・光る枠をやめた）。凡例の見本も実際の描画と一致させる。
 // - 検証グラフの経路色（--graph-1〜4）は色相＋明度で分かれ、
 //   割合文字（--graph-N-fg）とのコントラストが全セグメントで
 //   4.5:1 以上あること。
@@ -170,20 +169,24 @@ describe("タイムラインの状態色は色相を離す（subtask 1847）", (
   });
 });
 
-describe("期間の種類は形でも区別する（subtask 1847）", () => {
-  test("日付のみの区間は塗りなし＋1.5px 点線で描く", () => {
-    const start = appSource.indexOf("export function renderTimelineTrack(");
-    const end = appSource.indexOf("// テスト用に公開", start);
-    const block = appSource.slice(start, end);
-    expect(block).toContain('? "transparent"');
-    expect(block).toContain("`1.5px dotted ${color}`");
+describe("期間の種類は濃さの2つだけ（2026-12-12、斜線・点線・光る枠をやめた）", () => {
+  const start = appSource.indexOf("export function renderTimelineTrack(");
+  const block = appSource.slice(start, appSource.indexOf("// テスト用に公開", start));
+
+  test("記録は濃い塗り、見込みは同じ色の薄い塗りで、線の種類では分けない", () => {
+    expect(block).toContain("`color-mix(in srgb, ${color} 32%, transparent)`");
+    expect(block).not.toContain("repeating-linear-gradient");
+    expect(block).not.toContain("dotted");
+    expect(block).not.toContain("dashed");
   });
 
-  test("凡例の日付のみ見本は実際の描画（点線の輪郭のみ）と一致する", () => {
-    const start = appSource.indexOf("日付のみ（時刻未記録）");
-    const block = appSource.slice(Math.max(0, start - 400), start);
-    expect(block).toContain('border: "1.5px dotted var(--bar-queue)"');
-    expect(block).not.toContain("opacity: 0.75");
+  test("凡例は 記録・見込み の見本だけで、実際の描画と同じ薄さ", () => {
+    const legend = appSource.slice(appSource.indexOf('aria-label="バーの色の凡例"'));
+    const end = legend.indexOf("現在時刻");
+    expect(legend.slice(0, end)).toContain('"color-mix(in srgb, var(--bar-queue) 32%, transparent)"');
+    for (const gone of ["推定の期間（斜線）", "日付のみ（時刻未記録）", "作業中の経過（終了未記録）", "作業中（光る枠）", "記録上の期間"]) {
+      expect(legend.slice(0, legend.indexOf("</div>"))).not.toContain(gone);
+    }
   });
 });
 

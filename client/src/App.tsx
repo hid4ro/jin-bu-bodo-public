@@ -14299,10 +14299,11 @@ function RecentActivity({
 
 type ZoomKey = "時間" | "日" | "週" | "月";
 const ZOOMS: Array<{ key: ZoomKey; label: string; days: number }> = [
-  { key: "時間", label: "時間 · 1日", days: 1 },
-  { key: "日", label: "日 · 3日", days: 3 },
-  { key: "週", label: "週 · 3週間", days: 21 },
-  { key: "月", label: "月 · 3か月", days: 92 },
+  // 見せる幅だけを短く書く（狭い画面でボタンの字が折れないように。目盛りの単位は目盛りを見ればわかる）。
+  { key: "時間", label: "1日", days: 1 },
+  { key: "日", label: "3日", days: 3 },
+  { key: "週", label: "3週間", days: 21 },
+  { key: "月", label: "3か月", days: 92 },
 ];
 
 // 完了の案件・サブタスクは、2026-11-17 の本人指示で新旧を問わず
@@ -14380,7 +14381,7 @@ export function renderTimelineTrack(
       )}
       {visible.map((seg) => {
         const marker = seg.start === seg.end;
-        const label = seg.estimated ? "推定" : seg.open ? "作業中の経過（終了未記録）" : "記録";
+        const label = seg.estimated ? "見込み" : seg.open ? "記録（作業中）" : "記録";
         const format = (ms: number) =>
           timelinePointLabel({ ms, dateOnly: seg.dateOnly });
         const description = marker
@@ -14395,32 +14396,24 @@ export function renderTimelineTrack(
                 ? `clamp(0px, calc(${pct(seg.start)}% - 3px), calc(100% - 6px))`
                 : `${pct(seg.start)}%`,
               width: marker ? "6px" : `${pct(seg.end) - pct(seg.start)}%`,
-              // 期間の種類は色だけでなく形でも区別する【subtask
-              // 1847】：記録＝塗りつぶし、作業中の経過＝薄い塗り
-              // ＋実線の輪郭、推定＝斜線＋破線の輪郭、日付のみ＝
-              // 塗りなし＋点線の輪郭（従来は作業中の経過と日付
-              // のみが同じ薄い塗りで、輪郭の線種だけで区別して
-              // いたため判別しづらかった）。
+              // 期間の種類は2つだけ（2026-12-12、ひろむ「斜線が凡例と違って
+              // わからん」）：やった記録＝濃い塗り、見込み（推定）＝同じ色の
+              // 薄い塗り。作業中の経過・日付のみは記録と同じ濃い塗りにし、
+              // 区別は title（時刻未記録など）だけに残す。斜線・破線・点線・
+              // 光る枠はやめた。
               background: seg.estimated
-                ? `repeating-linear-gradient(45deg, ${color} 0, ${color} 4px, transparent 4px, transparent 8px)`
-                : seg.dateOnly
-                  ? "transparent"
-                  : seg.open
-                    ? `color-mix(in srgb, ${color} 25%, transparent)`
-                    : color,
-              border: seg.estimated ? `1px dashed ${color}`
-                : seg.dateOnly ? `1.5px dotted ${color}`
-                  : seg.open ? `1px solid ${color}` : undefined,
+                ? `color-mix(in srgb, ${color} 32%, transparent)`
+                : color,
               // 完了バーの薄さはテーマ依存の --bar-done-opacity
               // （.vis-tl-done、theme.css）で決める（段3fix2、中9）。
             }}
             title={description}
             aria-label={description}
           >
-            {/* 日付のみの区間は塗りが無いため、はみ出し印は
+            {/* 見込みの区間は塗りが薄いため、はみ出し印は
                 バーの色で出す（白では地に埋もれる）。 */}
-            <span className={chevronCls} style={seg.dateOnly ? { color } : undefined} aria-hidden="true">{seg.start < winStart ? "◂" : ""}</span>
-            <span className={chevronCls} style={seg.dateOnly ? { color } : undefined} aria-hidden="true">{seg.end > winEnd ? "▸" : ""}</span>
+            <span className={chevronCls} style={seg.estimated ? { color } : undefined} aria-hidden="true">{seg.start < winStart ? "◂" : ""}</span>
+            <span className={chevronCls} style={seg.estimated ? { color } : undefined} aria-hidden="true">{seg.end > winEnd ? "▸" : ""}</span>
           </div>
         );
       })}
@@ -14610,9 +14603,6 @@ export function Timeline({
           const headerParts = [fromSubtasks || ownSegments.length === 0
             ? timelineRangeLabel(segments)
             : `案件の登録期間 ${timelineRangeLabel(ownSegments)}`];
-          if (fromSubtasks && ownSegments.length > 0) {
-            headerParts.push(`案件の登録期間 ${timelineRangeLabel(ownSegments)}`);
-          }
           if (deadline) headerParts.push(`締切 ${timelinePointLabel(deadline)}`);
 
           const isOpen = expanded.has(item.id);
@@ -14663,12 +14653,6 @@ export function Timeline({
                 </span>
                 {hiddenIds.has(item.id) && (
                   <span className="font-bold text-[var(--dim)]">非表示中</span>
-                )}
-                {segments.some((seg) => seg.estimated) && (
-                  <span className="font-bold text-[var(--dim)]">推定を含む</span>
-                )}
-                {segments.some((seg) => seg.dateOnly) && (
-                  <span className="font-bold text-[var(--dim)]">時刻未記録</span>
                 )}
                 {windowHasToday && (liveSub ? (
                   <span
@@ -14765,12 +14749,6 @@ export function Timeline({
                         {s.done && !s.end_at && (
                           <span className="text-[var(--dim)]">終了時刻未記録</span>
                         )}
-                        {subSegments.some((seg) => seg.estimated) && (
-                          <span className="font-bold text-[var(--dim)]">推定を含む</span>
-                        )}
-                        {subSegments.some((seg) => seg.dateOnly) && (
-                          <span className="font-bold text-[var(--dim)]">時刻未記録</span>
-                        )}
                         <span className="ml-auto text-[var(--dim)]">
                           {timelineRangeLabel(subSegments)}
                         </span>
@@ -14783,18 +14761,7 @@ export function Timeline({
                         </span>
                       </div>
                       <BoardSubtaskDetail s={s} now={now} itemTitle={item.title} />
-                      <div
-                        className="mt-0.5"
-                        style={
-                          working
-                            ? {
-                                outline: "1.5px solid var(--working)",
-                                outlineOffset: "1px",
-                                borderRadius: "6px",
-                              }
-                            : undefined
-                        }
-                      >
+                      <div className="mt-0.5">
                         {renderTimelineTrack(subSegments, null, color, {
                           winStart,
                           winEnd,
@@ -14858,7 +14825,7 @@ export function Timeline({
                 setZoom(z.key);
                 setOffsetDays(0);
               }}
-              className="rounded-md px-2 py-1 text-xs font-bold"
+              className="whitespace-nowrap rounded-md px-2 py-1 text-xs font-bold"
               style={
                 zoom === z.key
                   ? { background: "var(--text)", color: "var(--bg)" }
@@ -14952,43 +14919,21 @@ export function Timeline({
             {s.label}
           </span>
         ))}
+        <span className="text-[var(--text)]">濃さは</span>
         <span className="inline-flex items-center gap-1.5">
           <span
             className="inline-block h-3 w-7 rounded-full bg-[var(--bar-queue)]"
             aria-hidden="true"
           />
-          記録上の期間
+          記録
         </span>
         <span className="inline-flex items-center gap-1.5">
           <span
             className="inline-block h-3 w-7 rounded-full"
-            style={{
-              background: "color-mix(in srgb, var(--bar-queue) 25%, transparent)",
-              border: "1px solid var(--bar-queue)",
-            }}
+            style={{ background: "color-mix(in srgb, var(--bar-queue) 32%, transparent)" }}
             aria-hidden="true"
           />
-          作業中の経過（終了未記録）
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span
-            className="inline-block h-3 w-7 rounded-full"
-            style={{
-              background:
-                "repeating-linear-gradient(45deg, var(--bar-queue) 0, var(--bar-queue) 4px, color-mix(in srgb, var(--bar-queue) 32%, transparent) 4px, color-mix(in srgb, var(--bar-queue) 32%, transparent) 8px)",
-              border: "1.5px dashed var(--bar-queue)",
-            }}
-            aria-hidden="true"
-          />
-          推定の期間（斜線）
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span
-            className="inline-block h-3 w-7 rounded-full"
-            style={{ border: "1.5px dotted var(--bar-queue)" }}
-            aria-hidden="true"
-          />
-          日付のみ（時刻未記録）
+          見込み
         </span>
         <span className="inline-flex items-center gap-1.5">
           <span
@@ -15009,17 +14954,6 @@ export function Timeline({
             aria-hidden="true"
           />
           締切
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span
-            className="inline-block h-3 w-7 rounded"
-            style={{
-              boxShadow:
-                "0 0 0 2px var(--working), 0 0 8px 0 var(--working)",
-            }}
-            aria-hidden="true"
-          />
-          作業中（光る枠）
         </span>
       </div>
       <div className="relative mt-2 h-9 border-b border-[var(--border)] pb-1" aria-label="日付と現在時刻（日本時間）">
@@ -21232,11 +21166,12 @@ export function App() {
             openReports={() => { setView("past/reports"); setReportsTodayOnly(true); }} openNow={() => setView("now")} />
           <div className="bp stack10 fold-group"><details className="fold">
             <summary>最近の動き</summary>
-            <RecentActivity entries={itemsQuery.data.recent_entries} visibleIds={baseIds} now={now} />
+            {/* 前の画面の部品は .legacy で包み、B+ の「余白・枠を消す」決まりから外す（ボタンやカードが詰まるため）。 */}
+            <div className="legacy"><RecentActivity entries={itemsQuery.data.recent_entries} visibleIds={baseIds} now={now} /></div>
           </details>
           <details className="fold">
             <summary>作業期間の詳細を見る</summary>
-            {fullQuery.data ? <Timeline items={fullBaseItems} now={now} hiddenIds={hiddenIds} /> :
+            {fullQuery.data ? <div className="legacy"><Timeline items={fullBaseItems} now={now} hiddenIds={hiddenIds} /></div> :
               fullQuery.isError ? <button type="button" onClick={() => void fullQuery.refetch()}>再読み込み</button> :
                 <p>読み込み中…</p>}
           </details></div>
