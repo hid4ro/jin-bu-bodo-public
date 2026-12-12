@@ -590,7 +590,8 @@
 @keyframes face{from{opacity:0;scale:.6}}
 @keyframes draw{0%{stroke-dashoffset:1;opacity:0}12%{opacity:1}}
 @keyframes flash{0%,35%{background:color-mix(in srgb,var(--ink) 8%,var(--card));box-shadow:0 0 0 6px color-mix(in srgb,var(--ink) 8%,var(--card))}to{box-shadow:0 0 0 6px var(--card)}}
-@keyframes pulse{50%{box-shadow:0 0 0 2px var(--panel),0 0 0 6px color-mix(in srgb,var(--paper) 40%,transparent)}}
+/* 今の時刻の点は、自分の丸の中だけで脈打つ（となりの点との間は 3〜4px しかないので、外へ光を出すと重なる）。 */
+@keyframes pulse{50%{scale:1.12}}
 @keyframes halo{50%{box-shadow:0 0 0 8px color-mix(in srgb,var(--ink) 7%,transparent)}}
 @keyframes sheet-up{from{translate:0 100%}}
 @keyframes sheet-in{from{opacity:0;scale:.98;translate:0 16px}}
@@ -701,7 +702,7 @@
 .bp .col>button em.st{color:var(--ink);padding:1px 8px;box-shadow:inset 0 0 0 1px var(--ink);outline:1px dashed var(--ink);outline-offset:1px}
 .bp .pp[data-stall] .ring,.bp .live li[data-stall] .ring{box-shadow:none;outline:2px dashed var(--ink)}
 .bp .pp[data-stall] span,.bp .live li[data-stall] .lc{color:var(--ink)}
-.bp .g24 i.cur{background:var(--paper);box-shadow:0 0 0 2px var(--panel),0 0 0 3.5px var(--paper)}
+.bp .g24 i.cur{background:radial-gradient(closest-side,var(--paper) 0 50%,var(--panel) 54% 70%,var(--paper) 74%);box-shadow:none}
 .bp .tl li.now::before{background:var(--ink);border-color:var(--ink);box-shadow:0 0 0 4px color-mix(in srgb,var(--ink) 18%,transparent)}
 .bp .tl em{color:var(--ink)}
 .bp .list .st.x{border:1.5px dashed var(--ink);color:var(--ink)}
