@@ -118,8 +118,8 @@ describe("見出し階梯の統一（段6-4・§9.8）", () => {
     // 案件名（ItemCard／報告行、leading-snug 付き）の2件は、キュー
     // 行の案件名（span の font-bold）と太さを揃えるための据え置き
     // （段6-3 の部品統一を優先）。
-    // 【subtask 1999 で追加】ホーム下部の章見出し（アクション／
-    // 最近の動き／締切が近い）は、キュー以下デザイン統合案 §2 の
+    // 【subtask 1999 で追加】ホーム下部の章見出し（最近の動き／
+    // 締切が近い。アクションは 2026-12-12 に画面から外した）は、キュー以下デザイン統合案 §2 の
     // 収束値「章見出し22px/700」に合わせて font-bold（700）へ
     // 寄せた3件。段6-4 の「font-bold は案件名だけ」は、この3件に
     // 限って統合案の新しい決定で置き換える。
@@ -136,7 +136,7 @@ describe("見出し階梯の統一（段6-4・§9.8）", () => {
     for (const ln of itemNames) {
       expect(ln).toContain("text-base");
     }
-    expect(chapterHeads.length).toBe(2);
+    expect(chapterHeads.length).toBe(1);
     expect(boldHeadings.length).toBe(itemNames.length + chapterHeads.length);
   });
 

@@ -168,7 +168,6 @@ import {
   InfoSheet,
   HideIcon,
   IconButton,
-  InfoButton,
   MoreIcon,
   PencilIcon,
   QueueInIcon,
@@ -464,7 +463,6 @@ function CollapsedItemLinks({ item, now }: { item: SummaryItem; now: Date }) {
 }
 
 type Priority = NonNullable<Item["priority"]>;
-type ActionGroup = ApiResponse<typeof api, "listItems">["action_groups"][number];
 type SubtaskT = Item["subtasks"][number];
 // サマリ（初期表示・5秒ポーリング用）。全サブタスクも含むので、
 // 案件の展開は追加リクエストなしで即時に表示できる（以前は展開時に
@@ -586,11 +584,6 @@ function naiveLocal(d: Date): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
-const ActionGroupsContext = createContext<ActionGroup[]>([]);
-function useActionGroups(): ActionGroup[] {
-  return useContext(ActionGroupsContext);
-}
-
 // スクショ用ダミー表示中かどうか（2026-11-18）。ダミー表示中は、
 // 実データを遅延取得するクエリ（失敗記録の詳細・ブラウザ作業の
 // 一覧など）を止めて、実データがスクショに混ざらないようにする。
@@ -599,17 +592,11 @@ function useDemoMode(): boolean {
   return useContext(DemoModeContext);
 }
 
-// 実効優先度（サブタスク単位）：アクション＞サブ＞メイン（旧優先度）の順で
-// 設定されている一番細かいものを採用する。
-function subtaskEffectivePriority(
-  item: Item,
-  s: SubtaskT,
-  groups: ActionGroup[],
-): Priority | null {
-  if (s.action_id != null) {
-    const g = groups.find((x) => x.id === s.action_id);
-    if (g?.priority) return g.priority;
-  }
+// 実効優先度（サブタスク単位）：サブ＞メイン（旧優先度）の順で
+// 設定されている細かいほうを採用する。アクション（サブタスクの束）は
+// 2026-12-12 に画面から外した（ひろむ「使わないからなくしていい」）。
+// 記録（action_groups・subtasks.action_id）とサーバーの操作は残してある。
+function subtaskEffectivePriority(item: Item, s: SubtaskT): Priority | null {
   return s.priority ?? item.priority ?? null;
 }
 
@@ -626,34 +613,21 @@ function compareByRank(
 
 const PRIORITY_ORDER: Priority[] = ["高", "中", "低"];
 
-// 完了サブタスクの「隠す／表示」トグルは、完了がこの件数以上あって
-// リストが長くなる場合だけ出す（2026-11-18 本人指示、全箇所共通）。
-// 未満のときはボタンを出さず、完了分は常に見える状態にする。ボタン
-// は完了リストの上と下の両方に出す：長いリストでも、スクロール
-// し直さずにいる場所から畳める／開けるようにするため。
-const DONE_COLLAPSE_THRESHOLD = 10;
-
 // 長いリストの上下に同じ操作ボタンを重ねて出す場合、追加側
 // （下側など）を出すのはリストが長い時だけにする（2026-11-23
 // 本人指示、subtask 1320「10件以上なかったら一個でいい」）。
-// 閾値は DONE_COLLAPSE_THRESHOLD や成果物ファイル側の
+// 閾値は成果物ファイル側の
 // OLDER_FILES_BOTTOM_TOGGLE_THRESHOLD、サブタスク欄側の
 // SUBTASK_BOTTOM_TOGGLE_THRESHOLD と同値の10に揃える。
 const DUPLICATE_TOGGLE_MIN_COUNT = 10;
 
-const PRIORITY_RANK: Record<Priority, number> = { 高: 0, 中: 1, 低: 2 };
-
-function priorityRank(p: Priority | null | undefined): number {
-  return p ? (PRIORITY_RANK[p] ?? 3) : 3;
-}
 
 
 /* ---- 表示の文法（刷新後） ----
    バッジ／チップは廃止。意味は「色」と「文字の大きさ」で運ぶ：
    - キュー番号は大きな数字（InboxRankNumber、inbox/QueueRow.tsx）
    - 状態は色ドット＋色文字（StatusLabel）
-   - 優先度は色文字（PriorityText）
-   - アクションは ⚑ つきの紫文字（ActionText） */
+   - 優先度は色文字（PriorityText） */
 
 const PRIORITY_COLOR: Record<Priority, string> = {
   高: "var(--prio-high)",
@@ -688,23 +662,6 @@ function RankText({ rank }: { rank: Item["rank"]; small?: boolean }) {
   return (
     <span className="shrink-0 font-bold tabular-nums text-[var(--dim)]">
       {rank}位
-    </span>
-  );
-}
-
-function ActionText({
-  group,
-  small,
-}: {
-  group: ActionGroup;
-  small?: boolean;
-}) {
-  return (
-    <span
-      className={`shrink-0 font-bold ${small ? "text-[11px]" : "text-xs"}`}
-      style={{ color: "var(--action)" }}
-    >
-      ⚑ {group.name}
     </span>
   );
 }
@@ -3845,12 +3802,10 @@ export function SubtaskList({
   expandableRows?: boolean;
 }) {
   const queryClient = useQueryClient();
-  const groups = useActionGroups();
   const [draft, setDraft] = useState("");
   // 空のまま追加しようとしたときの理由表示（黙って弾かない）。
   const [draftError, setDraftError] = useState<string | null>(null);
   const [draftPriority, setDraftPriority] = useState("");
-  const [draftActionId, setDraftActionId] = useState("");
   const [draftPeople, setDraftPeople] = useState("");
   const [draftStart, setDraftStart] = useState("");
   // 先頭側挿入（front）の明示選択（2026-11-21、再レビュー指摘対応）：
@@ -4133,7 +4088,6 @@ export function SubtaskList({
     onSuccess: (data) => {
       setDraft("");
       setDraftPriority("");
-      setDraftActionId("");
       setDraftPeople("");
       setDraftStart("");
       setDraftInsertFront(false);
@@ -4333,16 +4287,7 @@ export function SubtaskList({
                     <PriorityText priority={s.priority} small />
                   </span>
                   {(() => {
-                    const g = s.action_id != null ? groups.find((x) => x.id === s.action_id) : undefined;
-                    if (!g) return null;
-                    return (
-                      <span className="ml-1.5 inline-flex align-middle" style={{ textDecoration: "none" }}>
-                        <ActionText group={g} small />
-                      </span>
-                    );
-                  })()}
-                  {(() => {
-                    const eff = subtaskEffectivePriority(item, s, groups);
+                    const eff = subtaskEffectivePriority(item, s);
                     if (!eff || eff === s.priority) return null;
                     return (
                       <span className="ml-1.5 align-middle text-[11px] font-bold" style={{ color: "var(--dim)", textDecoration: "none" }}>
@@ -4555,7 +4500,7 @@ export function SubtaskList({
         title: t,
         people: draftPeople.trim() || null,
         priority: (draftPriority === "高" || draftPriority === "中" || draftPriority === "低" ? draftPriority : null) as Priority | null,
-        action_id: draftActionId ? Number(draftActionId) : null,
+        action_id: null,
         start_at: draftStart || null,
         end_at: draftEnd || null,
         est_start_at: draftEstStart || null,
@@ -4870,17 +4815,6 @@ export function SubtaskList({
                 <option value="">優先度：未設定</option>
                 {PRIORITY_ORDER.map((p) => (
                   <option key={p} value={p}>優先度：{p}</option>
-                ))}
-              </select>
-              <select
-                aria-label="サブタスクの所属アクションを編集"
-                className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]"
-                value={editActionId}
-                onChange={(e) => setEditActionId(e.target.value)}
-              >
-                <option value="">アクション：なし</option>
-                {groups.map((g) => (
-                  <option key={g.id} value={g.id}>アクション：{g.name}</option>
                 ))}
               </select>
               <input
@@ -5231,7 +5165,7 @@ export function SubtaskList({
                           aria-label={`サブタスク「${s.title}」の確認用テキストをコピー`}
                           onClick={async () => {
                             const ok = await copyToClipboard(
-                              subtaskCheckText(item, s, now, groups),
+                              subtaskCheckText(item, s, now),
                             );
                             setMenuCopied(ok);
                             clearMenuCopyTimer();
@@ -5555,17 +5489,6 @@ export function SubtaskList({
                 <option value="">優先度：未設定</option>
                 {PRIORITY_ORDER.map((p) => (
                   <option key={p} value={p}>優先度：{p}</option>
-                ))}
-              </select>
-              <select
-                aria-label="追加するサブタスクの所属アクション"
-                className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-sm text-[var(--text)]"
-                value={draftActionId}
-                onChange={(e) => setDraftActionId(e.target.value)}
-              >
-                <option value="">アクション：なし</option>
-                {groups.map((g) => (
-                  <option key={g.id} value={g.id}>アクション：{g.name}</option>
                 ))}
               </select>
             </div>
@@ -10729,32 +10652,6 @@ function itemCheckTextSummary(item: SummaryItem, now: Date): string {
   return lines.join("\n");
 }
 
-// サマリ版のアクション確認用コピー（所属サブタスクは
-// action_subtasks で代替する）。
-function actionCheckTextSummary(
-  group: ActionGroup,
-  items: SummaryItem[],
-): string {
-  const lines: string[] = [];
-  lines.push("【確認お願い】進捗ボードのアクションを確認してほしい");
-  lines.push(`■ アクション：${group.name}`);
-  lines.push(`優先度：${group.priority ?? "未設定"}`);
-  const members: Array<{ item: SummaryItem; s: SubtaskT }> = [];
-  for (const item of items)
-    for (const s of item.action_subtasks)
-      if (s.action_id === group.id) members.push({ item, s });
-  // コピー文面内の並びも画面表示と統一（未完了は手動順、完了は新しい順）。
-  members.sort((a, b) => compareSubtaskOrder(a.s, b.s));
-  if (members.length > 0) {
-    lines.push("所属サブタスク：");
-    for (const m of members)
-      lines.push(
-        `- ${m.s.title}（${m.item.title} / ${m.s.done ? "完了" : "未完了"}）`,
-      );
-  }
-  return lines.join("\n");
-}
-
 function subtaskStatusText(s: Subtask, now: Date): string {
   if (s.done) return "完了";
   const eff = subtaskEffectiveStatus(s, now);
@@ -10763,7 +10660,7 @@ function subtaskStatusText(s: Subtask, now: Date): string {
   return "未完了";
 }
 
-function subtaskCheckText(item: Item, s: Subtask, now: Date, groups: ActionGroup[] = []): string {
+function subtaskCheckText(item: Item, s: Subtask, now: Date): string {
   const lines: string[] = [];
   lines.push("【確認お願い】進捗ボードのサブタスクを確認してほしい");
   lines.push(
@@ -10772,10 +10669,8 @@ function subtaskCheckText(item: Item, s: Subtask, now: Date, groups: ActionGroup
   lines.push(`キュー：${item.rank != null ? `${item.rank}番目` : "未設定"}`);
   lines.push(`サブタスク：${s.title}`);
   lines.push(`サブタスク優先度：${s.priority ?? "未設定"}`);
-  const grp = s.action_id != null ? groups.find((g) => g.id === s.action_id) : undefined;
-  if (grp) lines.push(`アクション：${grp.name}（優先度：${grp.priority ?? "未設定"}）`);
-  const effP = subtaskEffectivePriority(item, s, groups);
-  lines.push(`実効優先度：${effP ?? "未設定"}（アクション＞サブ＞メインの順で一番細かい設定）`);
+  const effP = subtaskEffectivePriority(item, s);
+  lines.push(`実効優先度：${effP ?? "未設定"}（サブ＞メインの順で細かいほうの設定）`);
   lines.push(`状態：${subtaskStatusText(s, now)}`);
   if (s.people) {
     lines.push(`担当：${canonicalPeopleLabel(s.people)}`);
@@ -11682,311 +11577,6 @@ function statusPriority(s: Status | null): number {
 }
 
 /* ---- いま・次にやること（今日の分＋作業中の「いま → 次」） ---- */
-
-/* ---- アクション（サブタスクの束） ---- */
-/* ---- アクション（サブタスクの束） ----
-   案件をまたぐ作業の束を1ブロックとして見せる：見出し行に名前と
-   進捗バー、配下に所属サブタスクのチェックリスト。 */
-function ActionGroupsSection({
-  items,
-  now,
-}: {
-  items: SummaryItem[];
-  now: Date;
-}) {
-  const queryClient = useQueryClient();
-  const groups = useActionGroups();
-  const [name, setName] = useState("");
-  // 作成フォームの開閉（subtask 1999、統合案 §4 第5章）：普段は
-  // 「＋ 新しいアクション」の静かな1行だけを出し、タップで入力欄
-  // を開く。閉じても name／priority の下書きは state に残るため、
-  // 入力途中で閉じても内容は失われない。
-  const [createOpen, setCreateOpen] = useState(false);
-  // 空のまま作成しようとしたときの理由表示（黙って弾かない）。
-  const [nameError, setNameError] = useState<string | null>(null);
-  const [priority, setPriority] = useState("");
-  const [editingId, setEditingId] = useState<number | null>(null);
-  const [editName, setEditName] = useState("");
-  const [editPriority, setEditPriority] = useState("");
-  const [assignSel, setAssignSel] = useState<Record<number, string>>({});
-  // グループ内の完了した所属サブタスクは既定で畳む（行自体を描か
-  // ない）。完了分を開いているグループの id だけを持つ（2026-11-18、
-  // 他の完了分の折りたたみと同じ方針）。
-  const [doneOpenIds, setDoneOpenIds] = useState<ReadonlySet<number>>(
-    new Set(),
-  );
-  const invalidate = () => void queryClient.invalidateQueries({ queryKey: ["items"] });
-  const create = useMutation({
-    mutationFn: async () => await api.createActionGroup({ name: name.trim(), priority: (priority === "高" || priority === "中" || priority === "低" ? priority : null) as Priority | null }),
-    onSuccess: () => { setName(""); setPriority(""); setCreateOpen(false); invalidate(); },
-  });
-  const update = useMutation({
-    mutationFn: async (g: ActionGroup) => await api.updateActionGroup({ id: g.id, name: editName.trim() || g.name, priority: (editPriority === "高" || editPriority === "中" || editPriority === "低" ? editPriority : null) as Priority | null }),
-    onSuccess: () => { setEditingId(null); invalidate(); },
-  });
-  const remove = useMutation({
-    mutationFn: async (id: number) => await api.deleteActionGroup({ id }),
-    onSuccess: invalidate,
-  });
-  const assign = useMutation({
-    mutationFn: async (v: { subtask_id: number; action_id: number | null }) => await api.setSubtaskAction(v),
-    onSuccess: invalidate,
-  });
-  const toggleSub = useMutation({
-    mutationFn: async (v: { id: number; done: boolean }) => await api.updateSubtask(v),
-    onSuccess: invalidate,
-  });
-  // アクション内での優先度の即時変更（編集フォームを開かずに保存する）。
-  const setGroupPriority = useMutation({
-    mutationFn: async (v: { id: number; priority: Priority | null }) => await api.updateActionGroup(v),
-    onSuccess: invalidate,
-  });
-  const setSubPriority = useMutation({
-    mutationFn: async (v: { id: number; priority: Priority | null }) => await api.updateSubtask(v),
-    onSuccess: invalidate,
-  });
-  const sorted = [...groups].sort((a, b) => priorityRank(a.priority) - priorityRank(b.priority) || a.name.localeCompare(b.name));
-  // 所属サブタスクの表示も割り当て用ドロップダウンの全件リストも、
-  // サマリが全サブタスクを含むようになったので追加取得なしで賄える
-  // （以前はドロップダウン操作時に listItems を遅延読み込みしていた）。
-  const memberSubs: Array<{ item: SummaryItem; s: SubtaskT }> = [];
-  for (const item of items)
-    for (const s of item.action_subtasks) memberSubs.push({ item, s });
-  const allSubs: Array<{ item: SummaryItem; s: SubtaskT }> = items.flatMap(
-    (item) => item.subtasks.map((s) => ({ item, s })),
-  );
-  return (
-    <section aria-label="アクション" className="mb-7">
-      {/* 段5（§8.5、subtask 1797）：見出しの説明「案件をまたいで
-          束ねた作業」と、空状態の作り方の案内は ⓘ の説明シートへ
-          移す。見出しには名前だけ、空状態は一文だけを残す。 */}
-      <h2 className="flex flex-wrap items-center gap-x-1 text-[22px] font-bold tracking-tight text-[var(--text)]">
-        アクション
-        <InfoButton
-          label="アクションの説明を開く"
-          title="アクションとは"
-          lines={[
-            "案件をまたいで束ねた作業のグループです。",
-            "下の欄から作れます（例：記事まとめて口調変更）。",
-          ]}
-        />
-      </h2>
-      {sorted.length === 0 && (
-        <p className="mt-2 text-sm text-[var(--dim)]">まだアクションはありません。</p>
-      )}
-      <div className="mt-3 space-y-3">
-        {sorted.map((g) => {
-          const members = allSubs
-            .filter((m) => m.s.action_id === g.id)
-            .sort((a, b) => compareSubtaskOrder(a.s, b.s));
-          const doneCount = members.filter((m) => m.s.done).length;
-          const openCount = members.length - doneCount;
-          // 畳みトグルは完了が DONE_COLLAPSE_THRESHOLD 件以上のとき
-          // だけ。未満では完了分も常に表示する（2026-11-18 本人指示）。
-          const canCollapseDone = doneCount >= DONE_COLLAPSE_THRESHOLD;
-          const showDoneMembers = !canCollapseDone || doneOpenIds.has(g.id);
-          const visibleMembers = showDoneMembers
-            ? members
-            : members.filter((m) => !m.s.done);
-          return (
-            <div
-              key={g.id}
-              className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-3.5"
-              style={{ borderLeft: "4px solid var(--action)" }}
-            >
-              {editingId === g.id ? (
-                <form className="flex flex-wrap items-center gap-1.5" onSubmit={(e) => { e.preventDefault(); update.mutate(g); }}>
-                  <input {...FIELDS.updateActionGroup.name} aria-label="アクション名を編集" className="min-w-0 flex-1 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]" value={editName} onChange={(e) => setEditName(e.target.value)} autoFocus />
-                  <select aria-label="アクションの優先度を編集" className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]" value={editPriority} onChange={(e) => setEditPriority(e.target.value)}>
-                    <option value="">優先度：未設定</option>
-                    {PRIORITY_ORDER.map((p) => (<option key={p} value={p}>優先度：{p}</option>))}
-                  </select>
-                  <button type="submit" disabled={update.isPending} className="rounded-md px-2 py-1 text-xs font-bold disabled:opacity-50 vis-btn-primary">保存</button>
-                  <button type="button" onClick={() => setEditingId(null)} className="rounded-md px-2 py-1 text-xs text-[var(--dim)]">取消</button>
-                </form>
-              ) : (
-                <>
-                  <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-                    <span className="text-base font-bold text-[var(--text)]">
-                      <span style={{ color: "var(--action)" }}>⚑ </span>
-                      {g.name}
-                    </span>
-                    <select
-                      aria-label={`アクション「${g.name}」の優先度`}
-                      className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 text-xs font-bold"
-                      style={{ color: g.priority === "高" ? "var(--prio-high)" : g.priority === "中" ? "var(--prio-mid)" : "var(--dim)" }}
-                      value={g.priority ?? ""}
-                      disabled={setGroupPriority.isPending}
-                      onChange={(e) => {
-                        const v = e.target.value;
-                        setGroupPriority.mutate({ id: g.id, priority: (v === "高" || v === "中" || v === "低" ? v : null) as Priority | null });
-                      }}
-                    >
-                      <option value="">優先度：未設定</option>
-                      {PRIORITY_ORDER.map((p) => (<option key={p} value={p}>優先度：{p}</option>))}
-                    </select>
-                    <span className="ml-auto flex items-center gap-1">
-                      <CopyButton text={() => actionCheckTextSummary(g, items)} label="コピー" ariaLabel={`アクション「${g.name}」の確認用テキストをコピー`} />
-                      <button type="button" aria-label={`アクション「${g.name}」を編集`} onClick={() => { setEditingId(g.id); setEditName(g.name); setEditPriority(g.priority ?? ""); }} className="rounded-md px-1.5 py-0.5 text-xs text-[var(--dim)]">編集</button>
-                      <button type="button" aria-label={`アクション「${g.name}」を削除`} onClick={() => remove.mutate(g.id)} className="rounded-md px-1.5 py-0.5 text-xs" style={{ color: "var(--prio-high)" }}>削除</button>
-                    </span>
-                  </div>
-                  <div className="mt-2 flex items-center gap-2">
-                    <div
-                      className="h-1.5 flex-1 overflow-hidden rounded-full"
-                      style={{ background: "var(--bg)" }}
-                      role="progressbar"
-                      aria-valuenow={doneCount}
-                      aria-valuemax={members.length}
-                      aria-label={`アクション「${g.name}」の進捗 ${doneCount}/${members.length}`}
-                    >
-                      <AnimatedBarFill
-                        pct={
-                          members.length > 0
-                            ? (doneCount / members.length) * 100
-                            : 0
-                        }
-                        background="var(--action)"
-                      />
-                    </div>
-                    <span className="shrink-0 text-xs font-bold tabular-nums text-[var(--dim)]">
-                      {doneCount}/{members.length} 完了
-                      {openCount > 0 ? `・残り${openCount}` : ""}
-                    </span>
-                  </div>
-                </>
-              )}
-              {canCollapseDone && (
-                <button
-                  type="button"
-                  aria-expanded={showDoneMembers}
-                  aria-label={`アクション「${g.name}」の完了したサブタスク${doneCount}件を${showDoneMembers ? "隠す" : "表示する"}`}
-                  onClick={() =>
-                    setDoneOpenIds((prev) => {
-                      const next = new Set(prev);
-                      if (next.has(g.id)) next.delete(g.id);
-                      else next.add(g.id);
-                      return next;
-                    })
-                  }
-                  className="mt-2 w-full rounded-lg border border-dashed border-[var(--border)] px-3 py-2 text-sm font-medium text-[var(--dim)]"
-                >
-                  完了したサブタスク {doneCount}件を
-                  {showDoneMembers ? "隠す" : "表示"}
-                </button>
-              )}
-              {members.length > 0 && (
-                <ul className="mt-2.5 space-y-1.5">
-                  {visibleMembers.map(({ item, s }) => (
-                    <Fragment key={s.id}>
-                    <li className="flex flex-wrap items-center gap-x-2 gap-y-0 text-sm">
-                      <input type="checkbox" checked={s.done} aria-label={`サブタスク「${s.title}」を${s.done ? "未完了に" : "完了に"}する`} onChange={(e) => toggleSub.mutate({ id: s.id, done: e.target.checked })} className="h-4 w-4 shrink-0" style={{ accentColor: "var(--done)" }} />
-                      <span className="min-w-0 flex-1 leading-snug" style={s.done ? { color: "var(--dim)", textDecoration: "line-through" } : { color: "var(--text)" }}>
-                        {s.title}
-                        <span className="ml-1.5 text-xs text-[var(--dim)]" style={{ textDecoration: "none" }}>「{item.title}」{item.rank != null ? `・${item.rank}位` : ""}</span>
-                      </span>
-                      <select
-                        aria-label={`サブタスク「${s.title}」の優先度`}
-                        className="shrink-0 rounded-md border border-[var(--border)] bg-[var(--surface)] px-1 py-0.5 text-xs font-bold"
-                        style={{ color: s.priority === "高" ? "var(--prio-high)" : s.priority === "中" ? "var(--prio-mid)" : "var(--dim)" }}
-                        value={s.priority ?? ""}
-                        disabled={setSubPriority.isPending}
-                        onChange={(e) => {
-                          const v = e.target.value;
-                          setSubPriority.mutate({ id: s.id, priority: (v === "高" || v === "中" || v === "低" ? v : null) as Priority | null });
-                        }}
-                      >
-                        <option value="">優先度：未設定</option>
-                        {PRIORITY_ORDER.map((p) => (<option key={p} value={p}>優先度：{p}</option>))}
-                      </select>
-                      <button type="button" aria-label={`サブタスク「${s.title}」をアクション「${g.name}」から外す`} onClick={() => assign.mutate({ subtask_id: s.id, action_id: null })} className="shrink-0 rounded-md px-1.5 py-0.5 text-xs text-[var(--dim)]">外す</button>
-                      <div className="min-w-0 basis-full">
-                        <BoardSubtaskDetail s={s} now={now} itemTitle={item.title} />
-                      </div>
-                    </li>
-                    </Fragment>
-                  ))}
-                </ul>
-              )}
-              {/* 下側のトグルは展開中だけ出す（畳んでいる時は上側の
-                  1個だけ。2026-11-18 本人指示）。 */}
-              {canCollapseDone && showDoneMembers && (
-                <button
-                  type="button"
-                  aria-expanded={showDoneMembers}
-                  aria-label={`アクション「${g.name}」の完了したサブタスク${doneCount}件を${showDoneMembers ? "隠す" : "表示する"}`}
-                  onClick={() =>
-                    setDoneOpenIds((prev) => {
-                      const next = new Set(prev);
-                      if (next.has(g.id)) next.delete(g.id);
-                      else next.add(g.id);
-                      return next;
-                    })
-                  }
-                  className="mt-2 w-full rounded-lg border border-dashed border-[var(--border)] px-3 py-2 text-sm font-medium text-[var(--dim)]"
-                >
-                  完了したサブタスク {doneCount}件を
-                  {showDoneMembers ? "隠す" : "表示"}
-                </button>
-              )}
-              <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-                <select aria-label={`アクション「${g.name}」に追加するサブタスク`} className="min-w-0 flex-1 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]" value={assignSel[g.id] ?? ""} onChange={(e) => setAssignSel({ ...assignSel, [g.id]: e.target.value })}>
-                  <option value="">サブタスクを追加…</option>
-                  {allSubs.filter((m) => m.s.action_id !== g.id).map(({ item, s }) => (
-                    <option key={s.id} value={s.id}>{item.title}：{s.title}</option>
-                  ))}
-                </select>
-                <button type="button" disabled={!assignSel[g.id]} onClick={() => { const sid = Number(assignSel[g.id]); if (sid) assign.mutate({ subtask_id: sid, action_id: g.id }); setAssignSel({ ...assignSel, [g.id]: "" }); }} className="shrink-0 rounded-md px-2 py-1 text-xs font-bold disabled:opacity-40 vis-btn-primary">追加</button>
-              </div>
-            </div>
-          );
-        })}
-      </div>
-      {/* 作成の入口（subtask 1999、統合案 §4 第5章）：普段は
-          「＋ 新しいアクション」の静かな1行。タップで全幅の凹み
-          入力欄（角丸10px）が開き、次段に優先度と作成ボタンを
-          出す。入力途中で閉じても下書き（name／priority）は
-          残る。既存アクションの一覧と空表示は従来どおり。 */}
-      {!createOpen ? (
-        <button
-          type="button"
-          onClick={() => setCreateOpen(true)}
-          aria-expanded={false}
-          aria-label="新しいアクションを作る"
-          className="mt-3 flex min-h-[48px] w-full items-center gap-2 text-left text-sm font-semibold text-[var(--dim)]"
-        >
-          <span aria-hidden="true" className="text-base leading-none">
-            ＋
-          </span>
-          新しいアクション
-          {name.trim() !== "" && (
-            <span className="min-w-0 flex-1 truncate text-xs font-medium">
-              下書き：{name}
-            </span>
-          )}
-        </button>
-      ) : (
-        <form className="mt-3" onSubmit={(e) => { e.preventDefault(); if (!name.trim()) { setNameError("アクション名を入力してください"); return; } setNameError(null); create.mutate(); }}>
-          <input {...FIELDS.createActionGroup.name} aria-label="新しいアクション名" className="w-full rounded-[10px] border border-[var(--border)] bg-[var(--surface-alt)] px-3 py-2.5 text-sm text-[var(--text)]" value={name} onChange={(e) => { setName(e.target.value); setNameError(null); }} placeholder="新しいアクション（例：記事まとめて口調変更）" autoFocus />
-          <div className="mt-2 flex flex-wrap items-center gap-1.5">
-            <select aria-label="新しいアクションの優先度" className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-sm text-[var(--text)]" value={priority} onChange={(e) => setPriority(e.target.value)}>
-              <option value="">優先度：未設定</option>
-              {PRIORITY_ORDER.map((p) => (<option key={p} value={p}>優先度：{p}</option>))}
-            </select>
-            <button type="submit" disabled={!name.trim() || create.isPending} className="shrink-0 rounded-md px-3 py-1.5 text-sm font-bold disabled:opacity-40 vis-btn-primary">アクションを作る</button>
-            <button type="button" onClick={() => setCreateOpen(false)} className="rounded-md px-2 py-1.5 text-sm text-[var(--dim)]">閉じる</button>
-          </div>
-          {nameError && (
-            <p className="mt-1.5 w-full text-xs font-bold" style={{ color: "var(--prio-high)" }} role="alert">
-              {nameError}
-            </p>
-          )}
-        </form>
-      )}
-    </section>
-  );
-}
-
 
 /* ---- 詳細ヘッダー（段7-A-4 で共通化、subtask 1834 で統合案イへ
    作り直し。仕様の正は sub1821 の統合案、2026-11-29 本人確定） ----
@@ -14861,7 +14451,6 @@ export function Timeline({
   now: Date;
   hiddenIds: ReadonlySet<number>;
 }) {
-  const groups = useActionGroups();
   const [zoom, setZoom] = useState<ZoomKey>("時間");
   const [offsetDays, setOffsetDays] = useState(0);
   const [periodFilter, setPeriodFilter] = useState<"全部" | TimelinePeriod>(
@@ -15169,11 +14758,7 @@ export function Timeline({
                             {canonicalPeopleLabel(s.people)}
                           </span>
                         )}
-                        <PriorityText priority={subtaskEffectivePriority(item, s, groups)} small />
-                        {(() => {
-                          const g = s.action_id != null ? groups.find((x) => x.id === s.action_id) : undefined;
-                          return g ? <ActionText group={g} small /> : null;
-                        })()}
+                        <PriorityText priority={subtaskEffectivePriority(item, s)} small />
                         {!s.done && s.paused_at != null && (
                           <span className="font-bold text-[var(--dim)]">中断中</span>
                         )}
@@ -15191,7 +14776,7 @@ export function Timeline({
                         </span>
                         <span className="shrink-0">
                           <CopyButton
-                            text={() => subtaskCheckText(item, s, now, groups)}
+                            text={() => subtaskCheckText(item, s, now)}
                             label="コピー"
                             ariaLabel={`サブタスク「${s.title}」の確認用テキストをコピー`}
                           />
@@ -20870,10 +20455,6 @@ export function App() {
     () => items.map(itemFromSummary),
     [items],
   );
-  const actionGroups = useMemo(
-    () => itemsQuery.data?.action_groups ?? [],
-    [itemsQuery.data],
-  );
 
   // 完了＋予定なしの案件は既定では表示から外す（sIsHiddenItem）。
   // 「非表示 N件を表示」を開いたときだけ、バッジ付きで全画面に戻す。
@@ -21496,7 +21077,6 @@ export function App() {
 
   return (
     <PendingWaitingSyncEngine enabled={!demoMode}>
-    <ActionGroupsContext.Provider value={actionGroups}>
     <DemoModeContext.Provider value={demoMode}>
     <div
       className="bplus-board min-h-screen bg-[var(--bg)]"
@@ -21651,8 +21231,7 @@ export function App() {
             hours={todayHours} reports={todayReportItems.length} openItem={openSummaryItem}
             openReports={() => { setView("past/reports"); setReportsTodayOnly(true); }} openNow={() => setView("now")} />
           <div className="bp stack10 fold-group"><details className="fold">
-            <summary>アクションと最近の動き</summary>
-            <ActionGroupsSection items={baseItems} now={now} />
+            <summary>最近の動き</summary>
             <RecentActivity entries={itemsQuery.data.recent_entries} visibleIds={baseIds} now={now} />
           </details>
           <details className="fold">
@@ -21844,7 +21423,6 @@ export function App() {
       )}
     </div>
     </DemoModeContext.Provider>
-    </ActionGroupsContext.Provider>
     </PendingWaitingSyncEngine>
   );
 }

@@ -96,13 +96,9 @@ describe("見出しからの移設（ソース検査）", () => {
     expect(appSource).not.toContain("キュー外・あなたの対応待ち");
   });
 
-  test("アクションの見出し説明と空状態の案内が ⓘ に移っている（I-3）", () => {
-    expect(appSource).not.toContain(
-      "まだアクションはありません。下の欄から作れます",
-    );
-    expect(appSource).toContain('label="アクションの説明を開く"');
-    expect(appSource).toContain("案件をまたいで束ねた作業のグループです。");
-    expect(appSource).toContain("まだアクションはありません。");
+  test("アクションの見出しと説明は、アクションを画面から外したので無い（2026-12-12）", () => {
+    expect(appSource).not.toContain('label="アクションの説明を開く"');
+    expect(appSource).not.toContain("まだアクションはありません。");
   });
 
   test("確認タブの見出し下の重複説明が消えている", () => {

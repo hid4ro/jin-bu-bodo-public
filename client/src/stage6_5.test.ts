@@ -74,9 +74,10 @@ describe("一覧の簡素化（段6-5・§10.10）", () => {
     expect(appSource).toContain('baseItems.length : counts[value]');
   });
 
-  test("アクションの作成・編集は概要の1か所だけ（一覧に複製しない）", () => {
-    const uses = appSource.match(/<ActionGroupsSection/g) ?? [];
-    expect(uses.length).toBe(1);
+  test("アクション（サブタスクの束）は画面から外した（2026-12-12、使わないため）", () => {
+    expect(appSource).not.toContain("<ActionGroupsSection");
+    expect(appSource).not.toContain("アクション：なし");
+    expect(appSource).not.toContain("⚑");
   });
 
   test("要約帯の結果待ちチップ導線は廃止し、一覧の結果待ちフィルタは残る（subtask 1840）", () => {
