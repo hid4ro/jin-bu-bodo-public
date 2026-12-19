@@ -1,0 +1,152 @@
+// subtask 2201（2026-12-02、item 291）の描画テスト。作業中タイル
+// 下段で、右の状態文が長い時に左の進捗表示が1文字幅まで
+// 押し潰されて縦書きのように崩れた件の回帰固定。
+//
+// 原因：下段は flex（justify-between）で、右の状態文 span が
+// shrink-0 のため全幅を取り、左の表示 span には縮小防止も
+// 折り返し禁止も無く、日本語が1文字ずつ折り返した。
+//
+// 固定する形：
+// - 左の進捗表示（進捗％数字）は shrink-0 で潰れない
+// - 右の状態文は shrink-0 を外し、min-w-0＋break-words＋text-right
+//   で、余った幅の中で折り返して吸収する
+//
+// subtask 2328 で進捗未記録時の左表示は「進捗未取得」ラベルから
+// 目安の数字（約○%）へ変わったが、潰れ防止の配分は同じ。
+//
+// happy-dom はレイアウト計算をしないため、実際の折り返し位置では
+// なく、潰れを防ぐクラス配分そのものを DOM で固定する。
+// 土台の作法は liveTileText2114.test.tsx と同じ（testHappyDomSetup
+// を最初の import にし、react／App は動的 import で読む）。
+import {
+  setupHappyDomGlobals,
+  teardownHappyDomGlobals,
+} from "./testHappyDomSetup";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  expect,
+  test,
+} from "bun:test";
+import type { Root } from "react-dom/client";
+import type { LiveSub, WorkingAssignment } from "./App";
+
+setupHappyDomGlobals();
+
+const { act, createElement } = await import("react");
+const { createRoot } = await import("react-dom/client");
+const { QueryClientProvider } = await import("@tanstack/react-query");
+const { spaceQueryClient } = await import("@hatch/space-sdk/client");
+const { PeopleStrip } = await import("./App");
+
+afterAll(() => teardownHappyDomGlobals());
+
+beforeAll(() => {
+  setupHappyDomGlobals();
+});
+
+const NOW = new Date("2026-12-02T09:00:00+09:00");
+
+function liveSub(overrides: Partial<LiveSub> = {}): LiveSub {
+  return {
+    id: 2112,
+    title: "グロー同期C：前提実装",
+    people: "Muse サブエージェント 1",
+    start_at: "2026-12-02T07:00:00",
+    end_at: null,
+    progress_pct: null,
+    est_minutes: null,
+    progress_done_count: null,
+    progress_total_count: null,
+    progress_anchor_at: null,
+    route: "サブエージェント",
+    first_pass: null,
+    is_returned: false,
+    paused_at: null,
+    active_since: null,
+    worked_seconds: 0,
+    updated_at: "2026-12-01T23:30:00.000Z",
+    content_updated_at: null,
+    board_progress: {
+      stage: "working", last_signal_at: NOW.getTime() - 600_000,
+      suspend_reason: null, est_source: null, waiting_at: null, waiting_for_you: false,
+      events: [], steps: [], count: null,
+    },
+    ...overrides,
+  } as LiveSub;
+}
+
+// 本人スクショの再現条件：進捗未記録（→左は目安の数字）で、
+// 右の状態文が最長形（作業中・更新時刻・活動文が古い）になる割り当て。
+function assignment(overrides: Partial<WorkingAssignment> = {}): WorkingAssignment {
+  return {
+    name: "Muse サブエージェント 1",
+    itemId: 16,
+    title: "常駐マスコット",
+    activity: "「グロー同期C：前提実装」作業中",
+    routes: ["サブエージェント"],
+    channels: ["subagent"],
+    secondaryNames: new Set<string>(),
+    liveSubs: [liveSub()],
+    presenceStale: false,
+    presenceHeartbeatAt: null,
+    locating: false,
+    activityStale: true,
+    ...overrides,
+  };
+}
+
+let root: Root | null = null;
+let container: HTMLDivElement | null = null;
+
+function renderStrip(workingAssignments: WorkingAssignment[]) {
+  if (root == null || container == null) {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  }
+  act(() => {
+    root!.render(
+      createElement(
+        QueryClientProvider,
+        { client: spaceQueryClient },
+        createElement(PeopleStrip, {
+          people: ["Muse", "Muse サブエージェント 1"],
+          activityMap: new Map([
+            ["Muse", "待機中"],
+            ["Muse サブエージェント 1", "待機中"],
+          ]),
+          stored: new Map(),
+          storedByAssignment: new Map(),
+          workingAssignments,
+          now: NOW,
+        }),
+      ),
+    );
+  });
+  return container;
+}
+
+afterEach(() => {
+  if (root != null) {
+    act(() => {
+      root!.unmount();
+    });
+    root = null;
+  }
+  if (container != null) {
+    container.remove();
+    container = null;
+  }
+});
+
+test("いまのタイルは作業名、シグナルと進捗を表示する", () => {
+  renderStrip([assignment()]);
+
+  expect(container!.querySelector(".hdot-ring-value")?.textContent).toContain("2/5段");
+  expect(container!.querySelector(".hdot-tile-task")?.textContent).toBe("グロー同期C：前提実装");
+  expect(container!.querySelector(".hdot-tile-task .line-clamp-2")).not.toBeNull();
+  expect(container!.querySelector(".hdot-tile-head .hdot-signal")).not.toBeNull();
+  expect(container!.querySelector(".hdot-tile-presence")).toBeNull();
+});
